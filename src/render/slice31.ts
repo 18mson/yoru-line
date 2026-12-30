@@ -242,8 +242,11 @@ function buildSliceChunk(pbr: PbrMaterialSet, usePbr: boolean, usePlanarRefl: bo
   }
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
   addInstanced(g, unitBox, CLAY_MATERIALS.buildingNear, pbr.buildingNear, usePbr, nearB);
+  g.children[g.children.length - 1].userData.isBuilding = true;
   addInstanced(g, unitBox, CLAY_MATERIALS.buildingMid, pbr.buildingMid, usePbr, midB);
+  g.children[g.children.length - 1].userData.isBuilding = true;
   addInstanced(g, unitBox, CLAY_MATERIALS.buildingFar, pbr.buildingFar, usePbr, farB);
+  g.children[g.children.length - 1].userData.isBuilding = true;
 
   return g;
 }
@@ -325,17 +328,22 @@ export function buildSlice31World(
   let reflNoWindows = true;
   let benchOv: { ibl: boolean; pt: boolean; fog: boolean } | null = null;
 
-  scene.onBeforeRender = (_r, _s, cam) => {
-    const inRefl = cam === vCam;
-    pbr.isReflPass.value = inRefl ? 1.0 : 0.0;
-    pbr.winReflMask.value = inRefl && reflNoWindows ? 0.0 : 1.0;
-  };
-
   const sliceGroup = new THREE.Group();
   const chunk0 = buildSliceChunk(pbr, pbrActive, reflMode === 'planar');
   const chunk1 = buildSliceChunk(pbr, pbrActive, reflMode === 'planar');
   sliceGroup.add(chunk0, chunk1);
   scene.add(sliceGroup);
+
+  // Mask jendela ditetapkan per gedung tepat sebelum gedung digambar, bukan di level scene:
+  // pass refleksi berjalan di tengah pass utama, jadi callback scene-level akan bocor ke objek sesudahnya.
+  sliceGroup.traverse((o) => {
+    if (!o.userData.isBuilding) return;
+    o.onBeforeRender = (_r, _s, cam) => {
+      const inRefl = cam === vCam;
+      pbr.isReflPass.value = inRefl ? 1.0 : 0.0;
+      pbr.winReflMask.value = inRefl && reflNoWindows ? 0.0 : 1.0;
+    };
+  });
 
   const trafficGroup = new THREE.Group();
   scene.add(trafficGroup);
