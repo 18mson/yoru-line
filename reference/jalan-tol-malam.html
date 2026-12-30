@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Jalan Tol Malam</title>
+<meta name="claude:search" content="A night highway driving prototype with simulator-style tire and suspension physics. Drive an oval test track with keyboard or gamepad, tune the car live, and swap in your own GLB car model. Also known as a No Hesi or Shutoko style driving game.">
+<style>
+:root{--ink:#e8edf2;--panel:rgba(14,24,34,.82);--amber:#ffb547;color-scheme:dark;box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#060b14;color:var(--ink);font:14px/1.4 system-ui,sans-serif}
+canvas{display:block}
+.box{position:fixed;background:var(--panel);border-radius:6px;padding:10px 12px}
+#hud{left:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));min-width:190px}
+#spd{font:700 52px/1 system-ui;font-variant-numeric:tabular-nums;color:var(--amber)}
+#rpmbar{height:6px;background:#2a3846;margin-top:6px}#rpm{height:6px;width:0;background:var(--amber)}
+#tune{right:12px;top:calc(12px + env(safe-area-inset-top,0px));width:220px;max-height:75%;overflow:auto}
+#tune label{display:block;margin-top:8px}#tune input[type=range]{width:100%;accent-color:var(--amber)}
+#help{left:12px;top:calc(12px + env(safe-area-inset-top,0px));max-width:260px;font-size:12px}
+summary{cursor:pointer}
+</style>
+</head>
+<body>
+<details class="box" id="help" open><summary>Kontrol</summary>
+Klik layar dulu. W/S gas dan rem, A/D belok, Spasi rem tangan, Q/E turun/naik gigi (Q saat berhenti untuk mundur), C ganti kamera, R reset. Gamepad: stik kiri, RT gas, LT rem, A rem tangan.</details>
+<details class="box" id="tune" open><summary>Tuning</summary>
+<label>Grip ban <input type="range" id="grip" min="0.6" max="1.8" step="0.05" value="1.2"></label>
+<label>Tenaga <input type="range" id="power" min="0.5" max="2" step="0.05" value="1"></label>
+<label>Rem depan <input type="range" id="bias" min="0.45" max="0.8" step="0.01" value="0.62"></label>
+<label><input type="checkbox" id="abs" checked> ABS</label>
+<label><input type="checkbox" id="tc" checked> Traction control</label>
+<label><input type="checkbox" id="auto" checked> Transmisi otomatis</label>
+<label>Model mobil (.glb)<input type="file" id="file" accept=".glb"></label>
+<div id="info"></div>
+</details>
+<div class="box" id="hud"><div id="spd">0</div>km/jam, gigi <b id="gear">1</b><div id="rpmbar"><div id="rpm"></div></div></div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/loaders/GLTFLoader.js"></script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+// Manifest aset: ubah angka di sini saat mengganti model
+const CAR={scale:1,rotationY:0,offset:[0,0,0],size:[1.8,1.3,4.5],wheelbase:2.6,track:1.55,wheelRadius:0.33,
+ nodes:['wheel_fl','wheel_fr','wheel_rl','wheel_rr']};
+const R=160,L=350,W=18; // lintasan oval
+
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.outputEncoding=THREE.sRGBEncoding;
+document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x0a1424);scene.fog=new THREE.Fog(0x0a1424,60,650);
+const cam=new THREE.PerspectiveCamera(65,1,0.1,1500);
+function resize(){renderer.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+if(innerWidth<600){$('tune').open=$('help').open=false}
+
+// environment map untuk pantulan cat dan aspal
+const env=new THREE.Scene();env.background=new THREE.Color(0x0c1626);
+for(let i=0;i<14;i++){const p=new THREE.Mesh(new THREE.PlaneGeometry(3,1),new THREE.MeshBasicMaterial({color:i%3?0xffc27a:0x9fd0ff,side:2}));
+ const a=i/14*6.283;p.position.set(Math.cos(a)*12,3+(i%4),Math.sin(a)*12);p.lookAt(0,0,0);env.add(p)}
+scene.environment=new THREE.PMREMGenerator(renderer).fromScene(env,0.03).texture;
+scene.add(new THREE.HemisphereLight(0x6f8fc0,0x14100c,0.7));
+const moon=new THREE.DirectionalLight(0xbcd2ff,0.5);moon.position.set(3,8,2);scene.add(moon);
+
+function tex(w,h,draw){const c=document.createElement('canvas');c.width=w;c.height=h;draw(c.getContext('2d'));
+ const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.encoding=THREE.sRGBEncoding;return t}
+const noise=tex(256,256,g=>{for(let i=0;i<65536;i++){const v=38+Math.random()*30;g.fillStyle=`rgb(${v},${v},${v+4})`;g.fillRect(i%256,i>>8,1,1)}});
+noise.repeat.set(200,200);
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(1600,1600),new THREE.MeshStandardMaterial({map:noise,color:0x555a60,roughness:.95}));
+ground.rotation.x=-Math.PI/2;ground.position.y=-.02;scene.add(ground);
+
+// titik pada garis tengah: s sepanjang oval, off = geser ke luar
+const LEN=4*L+2*Math.PI*R;
+function path(s,off){s=((s%LEN)+LEN)%LEN;const r=R+off,A=Math.PI*R;
+ if(s<2*L)return[r,-L+s,0];
+ if(s<2*L+A){const a=(s-2*L)/R;return[r*Math.cos(a),L+r*Math.sin(a),-a]}
+ if(s<4*L+A)return[-r,L-(s-2*L-A),Math.PI];
+ const a=Math.PI+(s-4*L-A)/R;return[r*Math.cos(a),-L+r*Math.sin(a),-a]}
+function ribbon(o1,o2,y1,y2,mat,map){const p=[],uv=[],ix=[],N=600;
+ for(let i=0;i<=N;i++){const s=i/N*LEN,a=path(s,o1),b=path(s,o2);p.push(a[0],y1,a[1],b[0],y2,b[1]);uv.push(0,s/4,1,s/4);
+  if(i<N){const k=i*2;ix.push(k,k+2,k+1,k+1,k+2,k+3)}}
+ const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(p,3));
+ g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(ix);g.computeVertexNormals();
+ mat.side=2;scene.add(new THREE.Mesh(g,mat))}
+const asphalt=noise.clone();asphalt.needsUpdate=true;asphalt.repeat.set(4,1);
+ribbon(-W/2,W/2,0,0,new THREE.MeshStandardMaterial({map:asphalt,roughness:.42,metalness:.25}));
+const white=()=>new THREE.MeshBasicMaterial({color:0x9a9d99});
+for(const o of[-8.5,8.5])ribbon(o-.08,o+.08,.01,.01,white());
+const dash=tex(4,64,g=>{g.fillStyle='#bbb';g.fillRect(0,0,4,28)});
+for(const o of[-3,3])ribbon(o-.07,o+.07,.012,.012,new THREE.MeshBasicMaterial({map:dash,transparent:true}));
+for(const o of[-W/2-.3,W/2+.3]){ribbon(o,o,0,1,new THREE.MeshStandardMaterial({color:0x8b9096,roughness:.7}));
+ ribbon(o,o,1,1.07,new THREE.MeshBasicMaterial({color:0xff9a2e}))}
+
+function inst(geo,mat,n,f){const m=new THREE.InstancedMesh(geo,mat,n),d=new THREE.Object3D();
+ for(let i=0;i<n;i++){d.scale.set(1,1,1);d.rotation.set(0,0,0);f(d,i);d.updateMatrix();m.setMatrixAt(i,d.matrix)}scene.add(m);return m}
+const NL=Math.floor(LEN/35);
+const lamp=(off,y)=>(d,i)=>{const p=path(i*35,off);d.position.set(p[0],y,p[1]);d.rotation.y=p[2]};
+inst(new THREE.CylinderGeometry(.12,.18,9,6),new THREE.MeshStandardMaterial({color:0x444c55}),NL,lamp(W/2+1,4.5));
+inst(new THREE.BoxGeometry(2.4,.18,.5),new THREE.MeshBasicMaterial({color:0xffd9a0}),NL,lamp(W/2,9));
+const glow=tex(64,64,g=>{const r=g.createRadialGradient(32,32,0,32,32,32);r.addColorStop(0,'#fff');r.addColorStop(1,'#000');g.fillStyle=r;g.fillRect(0,0,64,64)});
+const pool=new THREE.PlaneGeometry(16,20);pool.rotateX(-Math.PI/2);
+inst(pool,new THREE.MeshBasicMaterial({map:glow,color:0x5a3c1c,blending:THREE.AdditiveBlending,transparent:true,depthWrite:false}),NL,lamp(3,.03));
+const win=tex(64,128,g=>{g.fillStyle='#05070b';g.fillRect(0,0,64,128);for(let y=4;y<124;y+=8)for(let x=4;x<60;x+=8)if(Math.random()<.3){g.fillStyle=Math.random()<.7?'#ffcf8a':'#a8d4ff';g.fillRect(x,y,4,4)}});
+const box=new THREE.BoxGeometry(1,1,1);box.translate(0,.5,0);
+inst(box,new THREE.MeshBasicMaterial({map:win}),260,(d,i)=>{const p=path(i/260*LEN,(i%3?1:-1)*(30+Math.random()*70));
+ d.position.set(p[0],0,p[1]);d.scale.set(12+Math.random()*14,15+Math.random()*60,12+Math.random()*14)});
+
+// mobil placeholder
+const car=new THREE.Group(),body=new THREE.Group();car.add(body);scene.add(car);
+let visual=new THREE.Group();body.add(visual);
+function extrude(pts,width,mat){const s=new THREE.Shape(pts.map(p=>new THREE.Vector2(p[0],p[1])));
+ const g=new THREE.ExtrudeGeometry(s,{depth:width-.16,bevelSize:.08,bevelThickness:.08,bevelSegments:3});
+ g.translate(0,0,-(width-.16)/2);g.rotateY(-Math.PI/2);visual.add(new THREE.Mesh(g,mat))}
+extrude([[-2.2,.3],[2.15,.3],[2.25,.55],[2,.72],[.8,.86],[-1.6,.92],[-2.22,.85]],1.8,new THREE.MeshPhysicalMaterial({color:0xb3121f,metalness:.5,roughness:.28,clearcoat:1}));
+extrude([[-1.45,.9],[.8,.86],[.15,1.3],[-.8,1.32]],1.5,new THREE.MeshStandardMaterial({color:0x0a1118,metalness:.9,roughness:.05}));
+for(const[z,c]of[[2.24,0xfff2d0],[-2.25,0xff2020]])for(const x of[-.6,.6]){const m=new THREE.Mesh(new THREE.BoxGeometry(.38,.1,.06),new THREE.MeshBasicMaterial({color:c}));m.position.set(x,.66,z);visual.add(m)}
+const head=new THREE.SpotLight(0xfff0d0,2.2,90,.5,.6,1);head.position.set(0,.8,2);head.target.position.set(0,0,20);car.add(head,head.target);
+
+const A=1.2,B=CAR.wheelbase-A,HT=CAR.track/2,RW=CAR.wheelRadius;
+const POS=[[A,HT],[A,-HT],[-B,HT],[-B,-HT]]; // [depan, kiri]
+let wheels=POS.map(([f,l])=>{const g=new THREE.Group();
+ const tire=new THREE.CylinderGeometry(RW,RW,.25,24);tire.rotateZ(Math.PI/2);
+ const rim=new THREE.BoxGeometry(.27,RW*1.3,.07);
+ g.add(new THREE.Mesh(tire,new THREE.MeshStandardMaterial({color:0x0c0c0c,roughness:.9})));
+ const s=new THREE.MeshStandardMaterial({color:0xc8ccd0,metalness:1,roughness:.3});
+ for(let i=0;i<3;i++){const m=new THREE.Mesh(rim,s);m.rotation.x=i*Math.PI/3;g.add(m)}
+ g.position.set(l,RW,f);car.add(g);return{node:g,base:g.quaternion.clone()}});
+
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.blur();
+ try{new THREE.GLTFLoader().parse(await f.arrayBuffer(),'',gltf=>{
+  const m=gltf.scene;m.rotation.y=CAR.rotationY;
+  let size=new THREE.Box3().setFromObject(m).getSize(new THREE.Vector3());
+  m.scale.multiplyScalar(CAR.size[2]/size.z*CAR.scale);
+  const bb=new THREE.Box3().setFromObject(m),c=bb.getCenter(new THREE.Vector3());
+  m.position.set(-c.x+CAR.offset[0],-bb.min.y+CAR.offset[1],-c.z+CAR.offset[2]);
+  body.remove(visual);visual=m;body.add(m);
+  let tri=0;m.traverse(o=>{if(o.isMesh)tri+=(o.geometry.index||o.geometry.attributes.position).count/3});
+  const found=CAR.nodes.map(n=>m.getObjectByName(n));
+  if(found.every(Boolean)){wheels.forEach(w=>w.node.visible=false);wheels=found.map(n=>({node:n,base:n.quaternion.clone()}))}
+  size=new THREE.Box3().setFromObject(m).getSize(new THREE.Vector3());
+  $('info').textContent=`${Math.round(tri)} segitiga, ${size.x.toFixed(2)} × ${size.y.toFixed(2)} × ${size.z.toFixed(2)} m, roda ${found.filter(Boolean).length}/4`;
+ },()=>$('info').textContent='Model gagal dibaca. Ekspor ulang sebagai GLB tanpa kompresi.')}
+ catch(err){$('info').textContent='Model gagal dibaca. Ekspor ulang sebagai GLB tanpa kompresi.'}};
+
+const keys={};let camMode=0;
+addEventListener('keydown',e=>{if(e.code==='Space'||e.code.startsWith('Arrow'))e.preventDefault();
+ if(!e.repeat){if(e.code==='KeyE')shift(1);if(e.code==='KeyQ')shift(-1);if(e.code==='KeyC')camMode^=1;if(e.code==='KeyR')reset()}keys[e.code]=true});
+addEventListener('keyup',e=>keys[e.code]=false);addEventListener('blur',()=>{for(const k in keys)keys[k]=false});
+document.querySelectorAll('input:not([type=file])').forEach(i=>i.addEventListener('change',()=>i.blur()));
+
+const S={},GEARS={'-1':-3.2,1:3.4,2:2.2,3:1.6,4:1.25,5:1,6:.82},FINAL=3.9,M=1300,IZ=2000;
+function reset(){Object.assign(S,{x:R,z:-L+20,psi:0,u:0,v:0,r:0,gear:1,rpm:1000,steer:0,pitch:0,dp:0,roll:0,dr:0,cool:0,w:[0,0,0,0]})}
+function shift(d){if(S.gear===-1){if(d>0)S.gear=1}else if(S.gear===1&&d<0){if(Math.abs(S.u)<1)S.gear=-1}else S.gear=clamp(S.gear+d,1,6);S.cool=.4}
+reset();
+
+function step(dt,inp){
+ const grip=+$('grip').value,bias=+$('bias').value,speed=Math.hypot(S.u,S.v);
+ const target=inp.steer*.6/(1+speed/22);S.steer+=clamp(target-S.steer,-1.8*dt,1.8*dt);
+ const ratio=GEARS[S.gear]*FINAL,rear=(S.w[2]+S.w[3])/2;
+ S.rpm=clamp(Math.abs(rear*ratio)*9.549,1000,7800);
+ S.cool-=dt;
+ if($('auto').checked&&S.gear>0&&S.cool<0){if(S.rpm>7000&&S.gear<6){S.gear++;S.cool=.5}else if(S.rpm<3200&&S.gear>1){S.gear--;S.cool=.5}}
+ let thr=inp.thr;
+ if($('tc').checked){const slip=(rear*RW-S.u)*Math.sign(ratio)/Math.max(Math.abs(S.u),3);if(slip>.12)thr*=clamp(1-(slip-.12)*8,.1,1)}
+ const x=(S.rpm-4800)/4200,torque=(340-150*x*x)*+$('power').value;
+ let drive=thr*torque*ratio*.9/2;
+ if(S.rpm>=7800)drive=0;
+ if(!inp.thr&&S.rpm>1100)drive=-S.rpm*.006*ratio/2;
+ const down=.3*S.u*S.u,hL=M*S.pitch*.5/CAR.wheelbase,hT=M*S.roll*.5/CAR.track;
+ let Fu=0,Fv=0,Mz=0;
+ for(let i=0;i<4;i++){
+  const[lx,ly]=POS[i],front=i<2,d=front?S.steer:0,cs=Math.cos(d),sn=Math.sin(d);
+  const Fz=Math.max(100,(M*9.81*(front?B:A)/CAR.wheelbase+down/2)/2+(front?-hL:hL)/2+(ly>0?-1:1)*hT*(front?.55:.45));
+  const uw=S.u-S.r*ly,vw=S.v+S.r*lx,wx=uw*cs+vw*sn,wy=-uw*sn+vw*cs,den=Math.max(Math.abs(wx),3);
+  const k=(S.w[i]*RW-wx)/den,al=Math.atan(wy/den),sk=k/.1,sa=al/.14,s=Math.hypot(sk,sa)||1e-6;
+  const mu=grip*(1-.00002*(Fz-3200))*(!front&&inp.hand?.75:1),F=mu*Fz*Math.sin(1.4*Math.atan(2.07*s));
+  const Fx=F*sk/s,Fy=-F*sa/s;
+  // integrasi roda semi-implisit agar stabil
+  const I=front?1.3:1.3+.08*ratio*ratio/2,stiff=mu*Fz*2.9/.1/den;
+  let T=-Fx*RW;if(!front)T+=drive-60*(S.w[i]-rear);
+  let w=S.w[i]+dt*T/(I+dt*stiff*RW*RW);
+  let brake=inp.brk*4800*(front?bias:1-bias);
+  if($('abs').checked&&k*Math.sign(wx)<-.12)brake*=.25;
+  if(inp.hand&&!front)brake+=2500;
+  S.w[i]=Math.sign(w)*Math.max(0,Math.abs(w)-brake*dt/I);
+  const fu=Fx*cs-Fy*sn,fv=Fx*sn+Fy*cs;Fu+=fu;Fv+=fv;Mz+=lx*fv-ly*fu;
+ }
+ const du=.42*S.u*speed+Math.sign(S.u)*Math.min(Math.abs(S.u)*400,190),dv=1.5*S.v*speed;
+ const ax=(Fu-du)/M,ay=(Fv-dv)/M;
+ S.u+=(ax+S.r*S.v)*dt;S.v+=(ay-S.r*S.u)*dt;S.r+=Mz/IZ*dt;S.psi+=S.r*dt;
+ // suspensi: pitch dan roll sebagai pegas-peredam
+ S.dp+=(120*(ax-S.pitch)-16*S.dp)*dt;S.pitch+=S.dp*dt;
+ S.dr+=(120*(ay-S.roll)-16*S.dr)*dt;S.roll+=S.dr*dt;
+ const sp=Math.sin(S.psi),cp=Math.cos(S.psi);
+ S.x+=(S.u*sp+S.v*cp)*dt;S.z+=(S.u*cp-S.v*sp)*dt;
+ // pembatas jalan
+ const cz=clamp(S.z,-L,L),dx=S.x,dz=S.z-cz,dist=Math.hypot(dx,dz)||1,off=dist-R,lim=W/2-1;
+ if(Math.abs(off)>lim){const nx=dx/dist*Math.sign(off),nz=dz/dist*Math.sign(off);
+  S.x-=nx*(Math.abs(off)-lim);S.z-=nz*(Math.abs(off)-lim);
+  let vx=S.u*sp+S.v*cp,vz=S.u*cp-S.v*sp;const vn=vx*nx+vz*nz;
+  if(vn>0){vx=(vx-1.3*vn*nx)*(1-Math.min(.3,vn*.02));vz=(vz-1.3*vn*nz)*(1-Math.min(.3,vn*.02));
+   S.u=vx*sp+vz*cp;S.v=vx*cp-vz*sp;S.r*=.9}}
+}
+
+function input(){
+ const k=(a,b)=>keys[a]||keys[b]?1:0;
+ let thr=k('KeyW','ArrowUp'),brk=k('KeyS','ArrowDown'),steer=k('KeyA','ArrowLeft')-k('KeyD','ArrowRight'),hand=k('Space','Space');
+ const p=navigator.getGamepads?[...navigator.getGamepads()].find(Boolean):null;
+ if(p){if(Math.abs(p.axes[0])>.08)steer=-p.axes[0];thr=Math.max(thr,p.buttons[7]?.value||0);brk=Math.max(brk,p.buttons[6]?.value||0);if(p.buttons[0]?.pressed)hand=1}
+ return{thr,brk,steer,hand}}
+
+const DT=1/240,qs=new THREE.Quaternion(),qy=new THREE.Quaternion(),X=new THREE.Vector3(1,0,0),Y=new THREE.Vector3(0,1,0);
+let last=performance.now(),acc=0,spin=[0,0,0,0],look=0,prev;
+reset();
+function frame(now){
+ requestAnimationFrame(frame);
+ const el=Math.min(.05,(now-last)/1000);last=now;acc+=el;const inp=input();
+ while(acc>=DT){prev={x:S.x,z:S.z,psi:S.psi};step(DT,inp);acc-=DT}
+ const a=acc/DT,p=prev||S,x=p.x+(S.x-p.x)*a,z=p.z+(S.z-p.z)*a,psi=p.psi+(S.psi-p.psi)*a;
+ car.position.set(x,0,z);car.rotation.y=psi;
+ body.rotation.set(-S.pitch*.004,0,S.roll*.005);
+ wheels.forEach((w,i)=>{spin[i]+=S.w[i]*el;qs.setFromAxisAngle(X,spin[i]);qy.setFromAxisAngle(Y,i<2?S.steer:0);
+  w.node.quaternion.copy(qy).multiply(qs).multiply(w.base)});
+ const speed=Math.abs(S.u),sh=Math.max(0,speed-30)*.0004;
+ look+=(psi-look)*Math.min(1,el*7);
+ const h=camMode?psi:look,fx=Math.sin(h),fz=Math.cos(h),back=camMode?-.3:-6.2;
+ cam.position.set(x+fx*back+(Math.random()-.5)*sh,(camMode?1.45:2.2)+(Math.random()-.5)*sh,z+fz*back);
+ cam.lookAt(x+fx*12,camMode?1.2:.9,z+fz*12);
+ cam.fov=65+Math.min(22,speed*.3);cam.updateProjectionMatrix();
+ $('spd').textContent=Math.round(speed*3.6);$('gear').textContent=S.gear<0?'R':S.gear;$('rpm').style.width=S.rpm/78+'%';
+ renderer.render(scene,cam);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

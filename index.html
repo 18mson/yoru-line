@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Yoru Express</title>
+<style>
+:root{--ink:#e8edf2;--panel:rgba(14,24,34,.82);--amber:#ffb547;color-scheme:dark;box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#060b14;color:var(--ink);font:14px/1.4 system-ui,sans-serif}
+canvas{display:block}
+.box{position:fixed;background:var(--panel);border-radius:6px;padding:10px 12px}
+#hud{left:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));min-width:190px}
+#spd{font:700 52px/1 system-ui;font-variant-numeric:tabular-nums;color:var(--amber)}
+#rpmbar{height:6px;background:#2a3846;margin-top:6px}#rpm{height:6px;width:0;background:var(--amber)}
+#tune{right:12px;top:calc(12px + env(safe-area-inset-top,0px));width:236px;max-height:75%;overflow-x:hidden;overflow-y:auto;box-sizing:border-box}
+#tune label{display:block;margin-top:8px;max-width:100%}#tune input[type=range]{width:100%;accent-color:var(--amber);box-sizing:border-box}#tune input[type=file]{width:100%;max-width:100%;box-sizing:border-box}#info{overflow-wrap:anywhere}
+#help{left:12px;top:calc(12px + env(safe-area-inset-top,0px));max-width:260px;font-size:12px}
+#debug{right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));font:12px/1.5 ui-monospace,monospace;white-space:pre;min-width:260px}
+summary{cursor:pointer}
+</style>
+</head>
+<body>
+<details class="box" id="help" open><summary>Kontrol</summary>
+Klik layar dulu. W/S gas dan rem, A/D belok, Spasi rem tangan, Q/E turun/naik gigi (Q saat berhenti untuk mundur), C ganti kamera, R reset, F3 overlay debug. Gamepad: stik kiri, RT gas, LT rem, A rem tangan.</details>
+<details class="box" id="tune" open><summary>Tuning</summary>
+<label>Grip ban <input type="range" id="grip" min="0.6" max="1.8" step="0.05" value="1.1"></label>
+<label>Tenaga <input type="range" id="power" min="0.5" max="2" step="0.05" value="1"></label>
+<label>Rem depan <input type="range" id="bias" min="0.45" max="0.8" step="0.01" value="0.62"></label>
+<label><input type="checkbox" id="abs" checked> ABS</label>
+<label><input type="checkbox" id="tc" checked> Traction control</label>
+<label><input type="checkbox" id="auto" checked> Transmisi otomatis</label>
+<label><input type="checkbox" id="layer31" checked> Lapisan 3.1 Mesh (Clay)</label>
+<label>Model mobil (.glb)<input type="file" id="file" accept=".glb"></label>
+<div id="info"></div>
+<div style="margin-top:8px">Backend: <b id="backendName">...</b> <button type="button" id="toggleBackend"></button></div>
+<div style="margin-top:8px;font-size:11px;opacity:.8"><a href="/preview.html" style="color:var(--amber)">Pratinjau 10 mobil</a> · Kredit: <a href="https://sketchfab.com/3d-models/generic-passenger-car-pack-20f9af9b8a404d5cb022ac6fe87f21f5" target="_blank" rel="noopener" style="color:var(--amber)">Generic passenger car pack</a> oleh Comrade1280 (CC BY 4.0, model diubah)</div>
+</details>
+<div class="box" id="hud"><div id="spd">0</div>km/jam, gigi <b id="gear">1</b><div id="rpmbar"><div id="rpm"></div></div></div>
+<div class="box" id="debug"></div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

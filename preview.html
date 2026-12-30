@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pratinjau Mobil — Yoru Express</title>
+<style>
+:root{--ink:#e8edf2;--panel:rgba(14,24,34,.86);--amber:#ffb547;color-scheme:dark;box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#09101a;color:var(--ink);font:13px/1.45 system-ui,sans-serif}
+canvas{display:block}
+#ui{position:fixed;left:12px;top:12px;width:270px;background:var(--panel);border-radius:8px;padding:12px;max-height:calc(100vh - 24px);overflow:auto}
+h1{font-size:15px;margin:0 0 8px;color:var(--amber)}
+.list{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:10px}
+button{background:#182635;color:var(--ink);border:1px solid #2b3e52;border-radius:5px;padding:6px 8px;cursor:pointer;font-size:12px}
+button.active{border-color:var(--amber);color:var(--amber);font-weight:600}
+label{display:block;margin-top:6px}
+#meta{margin-top:8px;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap;color:#b8c7d9}
+.credit{margin-top:10px;font-size:11px;opacity:.85;border-top:1px solid #253647;padding-top:8px}
+a{color:var(--amber)}
+</style>
+</head>
+<body>
+<div id="ui">
+  <h1>Pratinjau 10 Mobil</h1>
+  <div class="list" id="cars"></div>
+  <label><input type="checkbox" id="spin" checked> Putar roda (uji pivot poros)</label>
+  <label><input type="checkbox" id="steer" checked> Belok roda depan</label>
+  <label><input type="checkbox" id="orbit" checked> Putar kamera</label>
+  <div id="meta">Memuat...</div>
+  <div class="credit">
+    Panah hijau besar = depan (+Z). Sumbu di tengah bawah (0,0,0).<br>
+    Kredit: <a href="https://sketchfab.com/3d-models/generic-passenger-car-pack-20f9af9b8a404d5cb022ac6fe87f21f5" target="_blank" rel="noopener">Generic passenger car pack</a> oleh Comrade1280 (CC BY 4.0, model diubah).<br>
+    <a href="/">Kembali ke game</a>
+  </div>
+</div>
+<script type="module" src="/src/preview.ts"></script>
+</body>
+</html>
