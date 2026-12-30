@@ -113,6 +113,13 @@ async function main(): Promise<void> {
     const el = $<HTMLInputElement>(id);
     el.addEventListener('change', () => { el.blur(); uiStore.getState().setTuning({ [key]: el.checked }); });
   }
+  const cameraShakeEl = $<HTMLInputElement>('cameraShake');
+  cameraShakeEl.checked = uiStore.getState().cameraShake;
+  cameraShakeEl.addEventListener('change', () => {
+    cameraShakeEl.blur();
+    uiStore.getState().toggleCameraShake();
+  });
+
   const layer31El = $<HTMLInputElement>('layer31');
   layer31El.checked = uiStore.getState().layer31Mesh;
   layer31El.addEventListener('change', () => {
@@ -306,13 +313,19 @@ async function main(): Promise<void> {
       });
     }
 
-    const camMode = uiStore.getState().cameraMode;
-    const speed = Math.abs(S.u), sh = Math.max(0, speed - 30) * 0.0004;
+    const camState = uiStore.getState();
+    const camMode = camState.cameraMode;
+    const speed = Math.abs(S.u);
+    const sh = camState.cameraShake ? Math.max(0, speed - 30) * 0.0004 : 0;
+    // Noise halus berbasis waktu (bukan acak per frame) agar getaran tidak memicu crawl texel refleksi.
+    const t = now * 0.001;
+    const shakeX = (Math.sin(t * 7.3) + Math.sin(t * 13.7 + 1.3) + Math.sin(t * 23.1 + 4.1)) / 3;
+    const shakeY = (Math.sin(t * 9.1 + 2.2) + Math.sin(t * 17.3 + 0.7) + Math.sin(t * 27.9 + 5.0)) / 3;
     look += (psi - look) * Math.min(1, el * 7);
     const h = camMode ? psi : look, fx = Math.sin(h), fz = Math.cos(h), back = camMode ? -0.3 : -6.2;
     cam.position.set(
-      x + fx * back + (Math.random() - 0.5) * sh,
-      (camMode ? 1.45 : 2.2) + (Math.random() - 0.5) * sh,
+      x + fx * back + shakeX * 0.5 * sh,
+      (camMode ? 1.45 : 2.2) + shakeY * 0.5 * sh,
       z + fz * back,
     );
     cam.lookAt(x + fx * 12, camMode ? 1.2 : 0.9, z + fz * 12);

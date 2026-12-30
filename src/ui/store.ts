@@ -5,6 +5,7 @@ import type { GraphicsPreset, ReflDebugView } from '../render/pipeline';
 export interface UiState {
   tuning: Tuning;
   cameraMode: 0 | 1;
+  cameraShake: boolean;
   debugVisible: boolean;
   preset: GraphicsPreset;
   layer31Mesh: boolean;
@@ -20,6 +21,7 @@ export interface UiState {
   assetInfo: string;
   setTuning: (patch: Partial<Tuning>) => void;
   toggleCamera: () => void;
+  toggleCameraShake: () => void;
   toggleDebug: () => void;
   setPreset: (preset: GraphicsPreset) => void;
   toggleLayer31: () => void;
@@ -35,6 +37,7 @@ export interface UiState {
 export const uiStore = createStore<UiState>((set) => ({
   tuning: { ...DEFAULT_TUNING },
   cameraMode: 0,
+  cameraShake: true,
   debugVisible: true,
   preset: 'high',
   layer31Mesh: true,
@@ -50,6 +53,7 @@ export const uiStore = createStore<UiState>((set) => ({
   assetInfo: '',
   setTuning: (patch) => set((s) => ({ tuning: { ...s.tuning, ...patch } })),
   toggleCamera: () => set((s) => ({ cameraMode: s.cameraMode ? 0 : 1 })),
+  toggleCameraShake: () => set((s) => ({ cameraShake: !s.cameraShake })),
   toggleDebug: () => set((s) => ({ debugVisible: !s.debugVisible })),
   setPreset: (preset) => set({ preset }),
   toggleLayer31: () => set((s) => ({ layer31Mesh: !s.layer31Mesh })),
