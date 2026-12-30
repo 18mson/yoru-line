@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { reflector } from 'three/tsl';
 import { loadCar } from '../assets/loader';
 import { MANIFEST, type AssetId } from '../assets/manifest';
 import { HIGHWAY, OUTER_BARRIER_X, leftLaneCenterX, rightLaneCenterX } from '../road/slice500';
@@ -59,28 +60,34 @@ function addInstanced(
   parent.add(m);
 }
 
+/** Layer render khusus jalan/marka/contact shadow agar dilewati oleh pass refleksi planar. */
+export const ROAD_ONLY_LAYER = 2;
+
 /** Bangun satu potongan jalan tol 500 m (z = 0..500) beserta pembatas, lampu, gantry, dan gedung. */
-function buildSliceChunk(pbr: PbrMaterialSet, usePbr: boolean): THREE.Group {
+function buildSliceChunk(pbr: PbrMaterialSet, usePbr: boolean, usePlanarRefl: boolean): THREE.Group {
   const g = new THREE.Group();
   const rnd = mulberry32(2026);
   const deckW = OUTER_BARRIER_X * 2 + 1.4; // 28.05 m
 
-  // 1. Dek jalan layang
+  // 1. Dek jalan layang (layer 2 -> dilewati pass refleksi)
   const deck = tagMat(
     new THREE.Mesh(new THREE.BoxGeometry(deckW, HIGHWAY.deckThickness, SLICE_LEN), CLAY_MATERIALS.road),
     CLAY_MATERIALS.road,
-    pbr.road,
+    usePlanarRefl ? pbr.roadRefl : pbr.road,
     usePbr,
   );
   deck.position.set(0, -HIGHWAY.deckThickness / 2, SLICE_LEN / 2);
+  deck.layers.set(ROAD_ONLY_LAYER);
+  deck.userData.isRoadDeck = true;
   g.add(deck);
 
-  // Sambungan ekspansi jembatan tiap 25 m (tipis)
+  // Sambungan ekspansi jembatan tiap 25 m (tipis, layer 2)
   const joints: { x: number; y: number; z: number }[] = [];
   for (let z = 12.5; z < SLICE_LEN; z += 25) joints.push({ x: 0, y: 0.006, z });
   addInstanced(g, new THREE.BoxGeometry(OUTER_BARRIER_X * 2, 0.01, 0.11), CLAY_MATERIALS.concrete, pbr.joint, usePbr, joints);
+  g.children[g.children.length - 1].layers.set(ROAD_ONLY_LAYER);
 
-  // Marka lajur (tepi solid + garis putus-putus antar 3 lajur tiap arah)
+  // Marka lajur (tepi solid + garis putus-putus, layer 2)
   const edgeX = [
     HIGHWAY.medianHalfW + HIGHWAY.innerShoulder,
     OUTER_BARRIER_X - HIGHWAY.outerShoulder,
@@ -95,6 +102,7 @@ function buildSliceChunk(pbr: PbrMaterialSet, usePbr: boolean): THREE.Group {
       usePbr,
     );
     line.position.set(x, 0.008, SLICE_LEN / 2);
+    line.layers.set(ROAD_ONLY_LAYER);
     g.add(line);
   }
   const dashX = [
@@ -108,14 +116,16 @@ function buildSliceChunk(pbr: PbrMaterialSet, usePbr: boolean): THREE.Group {
     for (const x of dashX) dashes.push({ x, y: 0.008, z });
   }
   addInstanced(g, new THREE.BoxGeometry(0.14, 0.015, 4), CLAY_MATERIALS.marking, pbr.marking, usePbr, dashes);
+  g.children[g.children.length - 1].layers.set(ROAD_ONLY_LAYER);
 
-  // Pilar beton di bawah dek tiap 25 m
+  // Pilar beton di bawah dek tiap 25 m (layer 2)
   const piers: { x: number; y: number; z: number }[] = [];
   for (let z = 12.5; z < SLICE_LEN; z += 25) {
     piers.push({ x: 6.5, y: -HIGHWAY.deckThickness - 9, z });
     piers.push({ x: -6.5, y: -HIGHWAY.deckThickness - 9, z });
   }
   addInstanced(g, new THREE.BoxGeometry(2.2, 18, 2.2), CLAY_MATERIALS.concrete, pbr.concrete, usePbr, piers);
+  g.children[g.children.length - 1].layers.set(ROAD_ONLY_LAYER);
 
   // 2. Pembatas tengah (median barrier) di X = 0
   const medBase = tagMat(
@@ -257,6 +267,8 @@ export function applyClayOverride(root: THREE.Object3D, enable: boolean): void {
   });
 }
 
+export type ReflectionMode = 'off' | 'planar' | 'analytic';
+
 export interface Slice31World {
   scene: THREE.Scene;
   sliceGroup: THREE.Group;
@@ -267,14 +279,17 @@ export interface Slice31World {
   setLightingEnabled: (enabled: boolean) => void;
   setLightingStage: (stage: 'off' | 'sky' | 'pool' | 'full') => void;
   setBenchOverrides: (opts: { ibl: boolean; pt: boolean; fog: boolean } | null) => void;
+  setReflectionMode: (mode: ReflectionMode) => void;
   setContactShadowVisible: (visible: boolean) => void;
   setBraking: (braking: boolean) => void;
 }
 
 export function buildSlice31World(
   renderer: THREE.WebGPURenderer,
+  camera: THREE.PerspectiveCamera,
   initialUsePbr = true,
   initialUseLighting = true,
+  initialReflMode: ReflectionMode = 'planar',
 ): Slice31World {
   const scene = new THREE.Scene();
   const neutralBg = new THREE.Color(0x1a1e24);
@@ -292,14 +307,23 @@ export function buildSlice31World(
   scene.add(hemi, key, fill);
 
   const rollingLights = new RollingStreetLights(scene);
-  const pbr = createPbrMaterials();
+
+  // Reflektor planar bidang datar Y=0 (Opsi B): resolusi 0.3x, tanpa bounces, pakai mipmap
+  const refl = reflector({ resolutionScale: 0.3, bounces: false, generateMipmaps: true });
+  refl.target.rotation.x = -Math.PI / 2;
+  scene.add(refl.target);
+  const vCam = refl.reflector.getVirtualCamera(camera);
+  vCam.layers.disable(ROAD_ONLY_LAYER);
+
+  const pbr = createPbrMaterials(refl);
   let pbrActive = initialUsePbr;
   let lightingStage: 'off' | 'sky' | 'pool' | 'full' = initialUseLighting ? 'full' : 'off';
+  let reflMode: ReflectionMode = initialReflMode;
   let benchOv: { ibl: boolean; pt: boolean; fog: boolean } | null = null;
 
   const sliceGroup = new THREE.Group();
-  const chunk0 = buildSliceChunk(pbr, pbrActive);
-  const chunk1 = buildSliceChunk(pbr, pbrActive);
+  const chunk0 = buildSliceChunk(pbr, pbrActive, reflMode === 'planar');
+  const chunk1 = buildSliceChunk(pbr, pbrActive, reflMode === 'planar');
   sliceGroup.add(chunk0, chunk1);
   scene.add(sliceGroup);
 
@@ -324,6 +348,7 @@ export function buildSlice31World(
     const [w, , l] = MANIFEST[s.id].size;
     const shd = createContactShadowMesh(w, l);
     shd.userData.isContactShadow = true;
+    shd.layers.set(ROAD_ONLY_LAYER);
     shd.position.set(s.x, shd.position.y, s.z);
     shd.rotation.y = s.ry;
     shadowGroup.add(shd);
@@ -371,8 +396,17 @@ export function buildSlice31World(
       key.intensity = 2.0;
       fill.intensity = 0.9;
     }
-    pbr.roadPoolIntensity.value = pbrActive && isPool ? 0.28 : 0;
+    // Redam kolam cahaya saat refleksi 3.5 aktif agar pantulan memanjang tidak tenggelam
+    const poolBase = reflMode === 'off' ? 0.28 : 0.12;
+    pbr.roadPoolIntensity.value = pbrActive && isPool ? poolBase : 0;
+    pbr.roadAnalyticIntensity.value = pbrActive && isSky && reflMode === 'analytic' ? 1.0 : 0.0;
     sliceGroup.traverse((o) => {
+      if (o.userData.isRoadDeck) {
+        const m = o as THREE.Mesh;
+        const pbrRoad = reflMode === 'planar' && isSky ? pbr.roadRefl : pbr.road;
+        m.userData.matPair = { clay: CLAY_MATERIALS.road, pbr: pbrRoad };
+        m.material = pbrActive ? pbrRoad : CLAY_MATERIALS.road;
+      }
       if (o.userData.isLampHead) {
         (o as THREE.Mesh).material = pbrActive
           ? (isSky ? pbr.lampHead : pbr.metal)
@@ -407,6 +441,7 @@ export function buildSlice31World(
       });
       for (const t of loadedTraffic) applyClayOverride(t, !usePbr);
       if (playerModel) applyClayOverride(playerModel, !usePbr);
+      applyLightingState();
     },
     setLightingEnabled(enabled: boolean) {
       lightingStage = enabled ? 'full' : 'off';
@@ -418,6 +453,10 @@ export function buildSlice31World(
     },
     setBenchOverrides(opts: { ibl: boolean; pt: boolean; fog: boolean } | null) {
       benchOv = opts;
+      applyLightingState();
+    },
+    setReflectionMode(mode: ReflectionMode) {
+      reflMode = mode;
       applyLightingState();
     },
     setContactShadowVisible(visible: boolean) {

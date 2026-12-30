@@ -5,7 +5,7 @@ import { DEFAULT_TUNING, bodySlip, clamp } from './physics/car';
 import { createContactShadowMesh } from './render/contactShadow';
 import { createScenePipeline, type AoStage, type GraphicsPreset } from './render/pipeline';
 import { computePixelRatio, createRenderer } from './render/renderer';
-import { applyClayOverride, buildSlice31World } from './render/slice31';
+import { ROAD_ONLY_LAYER, applyClayOverride, buildSlice31World, type ReflectionMode } from './render/slice31';
 import { createCurvedTaillightBarGeometry, upgradeCarMaterials } from './render/materials33';
 import { PhysicsClient } from './game/physicsClient';
 import { InputController } from './game/input';
@@ -29,13 +29,21 @@ async function main(): Promise<void> {
     location.href = url.toString();
   };
 
+  const cam = new THREE.PerspectiveCamera(65, 1, 0.1, 1500);
+  cam.layers.enable(ROAD_ONLY_LAYER);
+  const activeReflMode = (): ReflectionMode => {
+    const st = uiStore.getState();
+    if (!st.layer35Reflection) return 'off';
+    return st.preset === 'high' ? 'planar' : 'analytic';
+  };
   const world = buildSlice31World(
     renderer,
+    cam,
     uiStore.getState().layer33Materials,
     uiStore.getState().layer34Lighting,
+    activeReflMode(),
   );
   const { scene } = world;
-  const cam = new THREE.PerspectiveCamera(65, 1, 0.1, 1500);
   function applyPixelRatioAndSize(): void {
     renderer.setPixelRatio(computePixelRatio(uiStore.getState().preset, backend, devicePixelRatio));
     renderer.setSize(innerWidth, innerHeight);
@@ -52,6 +60,7 @@ async function main(): Promise<void> {
   car.add(body);
   const [pw, , pl] = MANIFEST['car.player'].size;
   const playerShadow = createContactShadowMesh(pw, pl);
+  playerShadow.layers.set(ROAD_ONLY_LAYER);
   car.add(playerShadow);
   scene.add(car);
   const head = new THREE.SpotLight(0xfff2dc, uiStore.getState().layer34Lighting ? 65 : 0, 95, 0.52, 0.65, 1.3);
@@ -125,6 +134,10 @@ async function main(): Promise<void> {
   const layer34El = $<HTMLInputElement>('layer34');
   layer34El.checked = uiStore.getState().layer34Lighting;
   layer34El.addEventListener('change', () => { layer34El.blur(); uiStore.getState().toggleLayer34(); });
+
+  const layer35El = $<HTMLInputElement>('layer35');
+  layer35El.checked = uiStore.getState().layer35Reflection;
+  layer35El.addEventListener('change', () => { layer35El.blur(); uiStore.getState().toggleLayer35(); });
 
   const presetEl = $<HTMLSelectElement>('preset');
   presetEl.value = uiStore.getState().preset;
@@ -210,6 +223,9 @@ async function main(): Promise<void> {
     }
     if (s.layer32AO !== prevState.layer32AO) {
       layer32AoEl.checked = s.layer32AO;
+    }
+    if (s.layer35Reflection !== prevState.layer35Reflection || s.preset !== prevState.preset) {
+      world.setReflectionMode(activeReflMode());
     }
     if (s.preset !== prevState.preset) {
       presetEl.value = s.preset;
@@ -353,7 +369,7 @@ async function main(): Promise<void> {
           }
         }
       } else {
-        debug.recordGpu(ms, aoEnabled, st.layer34Lighting);
+        debug.recordGpu(ms, aoEnabled, st.layer34Lighting, st.layer35Reflection);
       }
     });
 
@@ -362,7 +378,7 @@ async function main(): Promise<void> {
     const layer31Ms = st.layer31Mesh ? nowEnd - meshStart : null;
     debug.tick(rawDt, cpuMs, {
       yawRate: S.r, beta: bodySlip(S), slipFront: S.slipFront, slipRear: S.slipRear, slipRatio: S.slipRatio,
-      layer31Ms, contactShadow: st.layer32ContactShadow, aoEnabled, materialsEnabled: st.layer33Materials, lightingEnabled: st.layer34Lighting, preset: st.preset, pixelRatio: renderer.getPixelRatio(),
+      layer31Ms, contactShadow: st.layer32ContactShadow, aoEnabled, materialsEnabled: st.layer33Materials, lightingEnabled: st.layer34Lighting, reflectionMode: activeReflMode(), preset: st.preset, pixelRatio: renderer.getPixelRatio(),
     });
   }
   requestAnimationFrame(frame);

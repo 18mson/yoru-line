@@ -12,6 +12,7 @@ export interface UiState {
   layer32AO: boolean;
   layer33Materials: boolean;
   layer34Lighting: boolean;
+  layer35Reflection: boolean;
   assetInfo: string;
   setTuning: (patch: Partial<Tuning>) => void;
   toggleCamera: () => void;
@@ -22,6 +23,7 @@ export interface UiState {
   toggleAO: () => void;
   toggleLayer33: () => void;
   toggleLayer34: () => void;
+  toggleLayer35: () => void;
   setAssetInfo: (s: string) => void;
 }
 
@@ -35,6 +37,7 @@ export const uiStore = createStore<UiState>((set) => ({
   layer32AO: false, // default mati di semua preset; evaluasi ulang setelah 3.7
   layer33Materials: true,
   layer34Lighting: true,
+  layer35Reflection: true,
   assetInfo: '',
   setTuning: (patch) => set((s) => ({ tuning: { ...s.tuning, ...patch } })),
   toggleCamera: () => set((s) => ({ cameraMode: s.cameraMode ? 0 : 1 })),
@@ -45,5 +48,6 @@ export const uiStore = createStore<UiState>((set) => ({
   toggleAO: () => set((s) => ({ layer32AO: !s.layer32AO })),
   toggleLayer33: () => set((s) => ({ layer33Materials: !s.layer33Materials })),
   toggleLayer34: () => set((s) => ({ layer34Lighting: !s.layer34Lighting })),
+  toggleLayer35: () => set((s) => ({ layer35Reflection: !s.layer35Reflection })),
   setAssetInfo: (assetInfo) => set({ assetInfo }),
 }));

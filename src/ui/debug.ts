@@ -1,6 +1,7 @@
 import type * as THREE from 'three/webgpu';
 import type { GraphicsPreset } from '../render/pipeline';
 import type { ActiveBackend } from '../render/renderer';
+import type { ReflectionMode } from '../render/slice31';
 
 export interface Metrics {
   /** rad/s */ yawRate: number;
@@ -13,6 +14,7 @@ export interface Metrics {
   aoEnabled: boolean;
   materialsEnabled: boolean;
   lightingEnabled: boolean;
+  reflectionMode: ReflectionMode;
   preset: GraphicsPreset;
   pixelRatio: number;
 }
@@ -20,7 +22,7 @@ export interface Metrics {
 const DEG = 180 / Math.PI;
 const zero = (): Metrics => ({
   yawRate: 0, beta: 0, slipFront: 0, slipRear: 0, slipRatio: 0,
-  layer31Ms: null, contactShadow: true, aoEnabled: false, materialsEnabled: true, lightingEnabled: true, preset: 'high', pixelRatio: 1,
+  layer31Ms: null, contactShadow: true, aoEnabled: false, materialsEnabled: true, lightingEnabled: true, reflectionMode: 'planar', preset: 'high', pixelRatio: 1,
 });
 
 /** Overlay debug: backend, fps, frame/cpu/gpu time (AO on/off), draw call, segitiga, slip dan yaw rate. Toggle F3. */
@@ -41,6 +43,10 @@ export class DebugOverlay {
   private gpu34OnCount = 0;
   private gpu34OffSum = 0;
   private gpu34OffCount = 0;
+  private gpu35OnSum = 0;
+  private gpu35OnCount = 0;
+  private gpu35OffSum = 0;
+  private gpu35OffCount = 0;
   private aoBreakdown = '';
   private l34Breakdown = '';
   private gpuSupported: boolean | null = null;
@@ -64,7 +70,7 @@ export class DebugOverlay {
     this.l34Breakdown = text;
   }
 
-  recordGpu(ms: number | null, aoEnabled: boolean, lightingEnabled = true): void {
+  recordGpu(ms: number | null, aoEnabled: boolean, lightingEnabled = true, reflOn = true): void {
     if (ms === null) {
       if (this.gpuSupported === null) this.gpuSupported = false;
       return;
@@ -87,6 +93,13 @@ export class DebugOverlay {
     } else {
       this.gpu34OffSum = this.gpu34OffSum * 0.92 + ms;
       this.gpu34OffCount = this.gpu34OffCount * 0.92 + 1;
+    }
+    if (reflOn) {
+      this.gpu35OnSum = this.gpu35OnSum * 0.92 + ms;
+      this.gpu35OnCount = this.gpu35OnCount * 0.92 + 1;
+    } else {
+      this.gpu35OffSum = this.gpu35OffSum * 0.92 + ms;
+      this.gpu35OffCount = this.gpu35OffCount * 0.92 + 1;
     }
   }
 
@@ -114,6 +127,8 @@ export class DebugOverlay {
     const aoOnStr = this.gpuAoOnCount > 0.1 ? (this.gpuAoOnSum / this.gpuAoOnCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
     const l34OffStr = this.gpu34OffCount > 0.1 ? (this.gpu34OffSum / this.gpu34OffCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
     const l34OnStr = this.gpu34OnCount > 0.1 ? (this.gpu34OnSum / this.gpu34OnCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
+    const l35OffStr = this.gpu35OffCount > 0.1 ? (this.gpu35OffSum / this.gpu35OffCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
+    const l35OnStr = this.gpu35OnCount > 0.1 ? (this.gpu35OnSum / this.gpu35OnCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
     const drawCalls = i.render.drawCalls ?? i.render.calls;
     const f = (v: number, d = 1) => v.toFixed(d).padStart(7);
     const text = [
@@ -124,6 +139,7 @@ export class DebugOverlay {
       `gpu ms       ${gpuStr}`,
       `gpu AO ms    off ${aoOffStr} | on ${aoOnStr}`,
       `gpu 3.4 ms   off ${l34OffStr} | on ${l34OnStr}`,
+      `gpu 3.5 ms   off ${l35OffStr} | on ${l35OnStr}`,
       ...(this.aoBreakdown ? [`AO pecahan   ${this.aoBreakdown}`] : []),
       ...(this.l34Breakdown ? [`3.4 ukur\n${this.l34Breakdown}`] : []),
       `draw calls   ${drawCalls}`,
@@ -132,6 +148,7 @@ export class DebugOverlay {
       `3.2 shd/ao   ${c.contactShadow ? 'on' : 'off'}/${c.aoEnabled ? 'on' : 'off'} (${c.preset})`,
       `3.3 mat      ${c.materialsEnabled ? 'on (PBR)' : 'off (Clay)'}`,
       `3.4 light    ${c.lightingEnabled ? 'on (Malam)' : 'off (Netral)'}`,
+      `3.5 refl     ${c.reflectionMode === 'off' ? 'off' : c.reflectionMode === 'planar' ? 'on (Planar 0.3x)' : 'on (Analitik)'}`,
       `                 kini  puncak`,
       `yaw rate °/s ${f(c.yawRate * DEG)} ${f(p.yawRate * DEG)}`,
       `slip bodi °  ${f(c.beta * DEG)} ${f(p.beta * DEG)}`,
