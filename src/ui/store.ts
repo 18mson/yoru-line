@@ -46,7 +46,7 @@ export const uiStore = createStore<UiState>((set) => ({
   layer33Materials: true,
   layer34Lighting: true,
   layer35Reflection: true,
-  roadSpline: false,
+  roadSpline: true,
   roadSeed: 2026,
   roadStraight: false,
   roadStartS: 0,
