@@ -365,6 +365,7 @@ export interface Slice31World {
   setBenchOverrides: (opts: { ibl: boolean; pt: boolean; fog: boolean } | null) => void;
   setReflectionMode: (mode: ReflectionMode) => void;
   setSplineRoad: (enabled: boolean, seed: number, straightOnly: boolean) => void;
+  projectSpline: (x: number, z: number) => { s: number; d: number; sample: { x: number; z: number; nx: number; nz: number } } | null;
   setContactShadowVisible: (visible: boolean) => void;
   setBraking: (braking: boolean) => void;
 }
@@ -611,7 +612,12 @@ export function buildSlice31World(
       mirrorChunk0.position.z = chunk0.position.z;
       mirrorChunk1.position.z = chunk1.position.z;
       mirrorTrafficGroup.position.z = base;
-      rollingLights.update(z, lightingStage === 'full' && (!benchOv || benchOv.pt));
+      rollingLights.update(
+        z,
+        lightingStage === 'full' && (!benchOv || benchOv.pt),
+        splineEnabled ? splineRoad.currentSpline : undefined,
+        splineEnabled ? splineRoad.currentS : undefined,
+      );
     },
     updatePlayerMirror(x: number, z: number, psi: number, pitch: number, roll: number) {
       mirrorPlayerCar.position.set(x, 0, z);
@@ -659,6 +665,9 @@ export function buildSlice31World(
       }
       sliceGroup.visible = !enabled;
       splineRoad.group.visible = enabled;
+    },
+    projectSpline(x: number, z: number) {
+      return splineEnabled ? splineRoad.project(x, z) : null;
     },
     setContactShadowVisible(visible: boolean) {
       shadowGroup.visible = visible;

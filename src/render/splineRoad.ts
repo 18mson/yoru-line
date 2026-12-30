@@ -399,6 +399,18 @@ export class SplineRoadManager {
     this.update(0, 0);
   }
 
+  get currentSpline(): RoadSpline {
+    return this.spline;
+  }
+
+  get currentS(): number {
+    return this.hintS;
+  }
+
+  project(x: number, z: number) {
+    return this.spline.project(x, z, this.hintS);
+  }
+
   rebuild(seed: number, straightOnly: boolean): void {
     for (const grp of this.slots.values()) {
       this.group.remove(grp);

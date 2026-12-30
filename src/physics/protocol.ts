@@ -4,6 +4,7 @@ export type ToWorker =
   | { type: 'input'; input: Input }
   | { type: 'tuning'; tuning: Tuning }
   | { type: 'shift'; d: number }
-  | { type: 'reset' };
+  | { type: 'reset' }
+  | { type: 'road'; enabled: boolean; seed: number; straightOnly: boolean };
 
 export type FromWorker = { type: 'snapshot'; data: Float64Array; steps: number };

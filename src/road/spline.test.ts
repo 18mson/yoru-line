@@ -7,7 +7,7 @@ import {
   collideSpline,
   segmentCurvatureAt,
 } from './spline';
-import { SLICE_START, collideSlice500 } from './slice500';
+import { HIGHWAY, OUTER_BARRIER_X, SLICE_START, carCornerXs, collideSlice500 } from './slice500';
 
 describe('RoadSpline (Langkah 4.1)', () => {
   it('kelengkungan nol menghasilkan koordinat (s = z, d = x) identik dengan jalan lurus', () => {
@@ -104,5 +104,58 @@ describe('RoadSpline (Langkah 4.1)', () => {
 
     expect(S.u).toBeGreaterThan(52);
     expect(maxLatOffset).toBeLessThan(2.5);
+  });
+
+  it('tidak bisa menembus median atau guardrail di tikungan pada berbagai sudut dan kecepatan', () => {
+    const spline = new RoadSpline({ seed: 2026, initialChunks: 6 });
+    const curveSeg = spline.segments.find((seg) => seg.kind === 'curve');
+    expect(curveSeg).toBeDefined();
+    const midS = (curveSeg!.s0 + curveSeg!.s1) * 0.5;
+    const sp = spline.sampleAt(midS);
+
+    const speedsKmh = [60, 120, 200];
+    const anglesDeg = [10, 30, 60];
+    const dt = 1 / 240;
+
+    for (const kmh of speedsKmh) {
+      const v = kmh / 3.6;
+      for (const deg of anglesDeg) {
+        const rad = (deg * Math.PI) / 180;
+
+        // 1. Tabrak guardrail luar (d > 0) di tikungan
+        const dOuter = OUTER_BARRIER_X - 1.2;
+        const sOuter = createState(sp.x + dOuter * sp.nx, sp.z + dOuter * sp.nz, sp.yaw - rad);
+        sOuter.u = v;
+        let hintOuter = midS;
+        for (let step = 0; step < 60; step++) {
+          stepCar(sOuter, dt, { thr: 0, brk: 0, steer: 0, hand: 0 }, DEFAULT_TUNING, DEFAULT_SPEC);
+          hintOuter = collideSpline(sOuter, spline, hintOuter);
+          const proj = spline.project(sOuter.x, sOuter.z, hintOuter);
+          const corners = carCornerXs(proj.d, sOuter.psi - proj.sample.yaw);
+          for (const c of corners) {
+            expect(c).toBeLessThanOrEqual(OUTER_BARRIER_X + 1e-6);
+            expect(c).toBeGreaterThanOrEqual(HIGHWAY.medianHalfW - 1e-6);
+          }
+          expect(Number.isFinite(sOuter.u)).toBe(true);
+        }
+
+        // 2. Tabrak median tengah (d > 0 menuju d = medianHalfW) di tikungan
+        const dMed = HIGHWAY.medianHalfW + 1.2;
+        const sMed = createState(sp.x + dMed * sp.nx, sp.z + dMed * sp.nz, sp.yaw + rad);
+        sMed.u = v;
+        let hintMed = midS;
+        for (let step = 0; step < 60; step++) {
+          stepCar(sMed, dt, { thr: 0, brk: 0, steer: 0, hand: 0 }, DEFAULT_TUNING, DEFAULT_SPEC);
+          hintMed = collideSpline(sMed, spline, hintMed);
+          const proj = spline.project(sMed.x, sMed.z, hintMed);
+          const corners = carCornerXs(proj.d, sMed.psi - proj.sample.yaw);
+          for (const c of corners) {
+            expect(c).toBeGreaterThanOrEqual(HIGHWAY.medianHalfW - 1e-6);
+            expect(c).toBeLessThanOrEqual(OUTER_BARRIER_X + 1e-6);
+          }
+          expect(Number.isFinite(sMed.u)).toBe(true);
+        }
+      }
+    }
   });
 });

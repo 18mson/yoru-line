@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { clamp, float, mix, normalize, positionLocal, pow, vec3 } from 'three/tsl';
+import type { RoadSpline } from '../road/spline';
 
 /** Langit malam gelap di zenith dengan glow kota redup di horizon (TSL, memakai arah lokal skybox). */
 export function createNightBackgroundNode(): THREE.Node<'vec3'> {
@@ -78,22 +79,28 @@ export class RollingStreetLights {
     }
   }
 
-  update(playerZ: number, enabled: boolean): void {
+  update(playerZ: number, enabled: boolean, spline?: RoadSpline, playerS?: number): void {
     if (!enabled) {
       for (const l of this.lights) l.intensity = 0;
       return;
     }
-    const centerPole = Math.round((playerZ - 12.5) / 25);
+    const sPos = spline && playerS !== undefined ? playerS : playerZ;
+    const centerPole = Math.round((sPos - 12.5) / 25);
     for (const offset of [-1, 0, 1]) {
       const poleIdx = centerPole + offset;
       const slot = ((poleIdx % 3) + 3) % 3;
-      const poleZ = poleIdx * 25 + 12.5;
-      const dist = Math.abs(poleZ - playerZ);
+      const poleS = poleIdx * 25 + 12.5;
+      const dist = Math.abs(poleS - sPos);
       // Smoothstep dari 18 m ke 36 m: tepat 0 sebelum slot berpindah di 37.5 m -> nol kedipan
       const t = Math.max(0, Math.min(1, (dist - 18) / 18));
       const fade = 1 - t * t * (3 - 2 * t);
       const l = this.lights[slot];
-      l.position.set(5.8, 6.8, poleZ);
+      if (spline && poleS >= 0) {
+        const sp = spline.sampleAt(poleS);
+        l.position.set(sp.x + 5.8 * sp.nx, 6.8, sp.z + 5.8 * sp.nz);
+      } else {
+        l.position.set(5.8, 6.8, poleS);
+      }
       l.intensity = this.maxIntensity * fade;
     }
   }

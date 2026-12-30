@@ -5,6 +5,7 @@ import { DEFAULT_TUNING, bodySlip, clamp } from './physics/car';
 import { createContactShadowMesh } from './render/contactShadow';
 import { createScenePipeline, type AoStage, type GraphicsPreset } from './render/pipeline';
 import { computePixelRatio, createRenderer } from './render/renderer';
+import { OUTER_BARRIER_X } from './road/slice500';
 import { applyClayOverride, buildSlice31World, type ReflectionMode } from './render/slice31';
 import { createCurvedTaillightBarGeometry, upgradeCarMaterials } from './render/materials33';
 import { PhysicsClient } from './game/physicsClient';
@@ -250,6 +251,8 @@ async function main(): Promise<void> {
       s.roadStraight !== prevState.roadStraight
     ) {
       world.setSplineRoad(s.roadSpline, s.roadSeed, s.roadStraight);
+      physics.setRoad(s.roadSpline, s.roadSeed, s.roadStraight);
+      look = 0;
       world.sliceGroup.visible = s.layer31Mesh && !s.roadSpline;
       world.splineGroup.visible = s.layer31Mesh && s.roadSpline;
     }
@@ -326,13 +329,22 @@ async function main(): Promise<void> {
     const t = now * 0.001;
     const shakeX = (Math.sin(t * 7.3) + Math.sin(t * 13.7 + 1.3) + Math.sin(t * 23.1 + 4.1)) / 3;
     const shakeY = (Math.sin(t * 9.1 + 2.2) + Math.sin(t * 17.3 + 0.7) + Math.sin(t * 27.9 + 5.0)) / 3;
-    look += (psi - look) * Math.min(1, el * 7);
+    const deltaPsi = Math.atan2(Math.sin(psi - look), Math.cos(psi - look));
+    look += deltaPsi * Math.min(1, el * 7);
     const h = camMode ? psi : look, fx = Math.sin(h), fz = Math.cos(h), back = camMode ? -0.3 : -6.2;
-    cam.position.set(
-      x + fx * back + shakeX * 0.5 * sh,
-      (camMode ? 1.45 : 2.2) + shakeY * 0.5 * sh,
-      z + fz * back,
-    );
+    let camX = x + fx * back + shakeX * 0.5 * sh;
+    const camY = (camMode ? 1.45 : 2.2) + shakeY * 0.5 * sh;
+    let camZ = z + fz * back;
+    if (!camMode) {
+      const camProj = world.projectSpline(camX, camZ);
+      const maxCamD = OUTER_BARRIER_X - 0.6;
+      if (camProj && Math.abs(camProj.d) > maxCamD) {
+        const clampedD = Math.sign(camProj.d) * maxCamD;
+        camX = camProj.sample.x + clampedD * camProj.sample.nx;
+        camZ = camProj.sample.z + clampedD * camProj.sample.nz;
+      }
+    }
+    cam.position.set(camX, camY, camZ);
     cam.lookAt(x + fx * 12, camMode ? 1.2 : 0.9, z + fz * 12);
     cam.fov = 65 + Math.min(22, speed * 0.3);
     cam.updateProjectionMatrix();

@@ -26,4 +26,7 @@ export class PhysicsClient {
   setTuning(tuning: Tuning): void { this.post({ type: 'tuning', tuning }); }
   shift(d: number): void { this.post({ type: 'shift', d }); }
   reset(): void { this.post({ type: 'reset' }); }
+  setRoad(enabled: boolean, seed: number, straightOnly: boolean): void {
+    this.post({ type: 'road', enabled, seed, straightOnly });
+  }
 }

@@ -1,8 +1,20 @@
 import { Simulation } from './sim';
 import { SLICE_START, collideSlice500 } from '../road/slice500';
+import { RoadSpline, collideSpline } from '../road/spline';
 import type { FromWorker, ToWorker } from './protocol';
 
-const sim = new Simulation(SLICE_START, collideSlice500);
+let roadEnabled = false;
+let spline = new RoadSpline({ seed: 2026, straightOnly: false, initialChunks: 8 });
+let hintS: number = SLICE_START.z;
+
+const sim = new Simulation(SLICE_START, (S) => {
+  if (!roadEnabled) {
+    collideSlice500(S);
+    return;
+  }
+  while (hintS + 750 > spline.totalLength) spline.appendChunk();
+  hintS = collideSpline(S, spline, hintS);
+});
 let last = performance.now();
 
 // tsconfig memakai lib DOM; tipe worker dipersempit di sini agar tidak bentrok.
@@ -16,7 +28,17 @@ ctx.onmessage = (e) => {
   if (m.type === 'input') sim.input = m.input;
   else if (m.type === 'tuning') sim.tuning = m.tuning;
   else if (m.type === 'shift') sim.shift(m.d);
-  else if (m.type === 'reset') sim.reset();
+  else if (m.type === 'reset') {
+    hintS = SLICE_START.z;
+    sim.reset();
+  } else if (m.type === 'road') {
+    if (m.seed !== spline.seed || m.straightOnly !== spline.straightOnly) {
+      spline = new RoadSpline({ seed: m.seed, straightOnly: m.straightOnly, initialChunks: 8 });
+    }
+    roadEnabled = m.enabled;
+    hintS = SLICE_START.z;
+    sim.reset();
+  }
 };
 
 // Jam sendiri di worker: fisika tetap jalan walau thread utama sibuk merender.
