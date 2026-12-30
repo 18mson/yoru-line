@@ -274,12 +274,15 @@ export interface Slice31World {
   sliceGroup: THREE.Group;
   trafficGroup: THREE.Group;
   taillightMat: THREE.MeshStandardMaterial;
+  reflRawNode: THREE.TextureNode;
+  reflBlurredNode: THREE.TextureNode | null;
   updateLoop: (z: number) => void;
   setMaterialsEnabled: (usePbr: boolean, playerModel?: THREE.Object3D | null) => void;
   setLightingEnabled: (enabled: boolean) => void;
   setLightingStage: (stage: 'off' | 'sky' | 'pool' | 'full') => void;
   setBenchOverrides: (opts: { ibl: boolean; pt: boolean; fog: boolean } | null) => void;
   setReflectionMode: (mode: ReflectionMode) => void;
+  setReflectionDebug: (opts: { noNormal: boolean; constRough: boolean; noWindows: boolean }) => void;
   setContactShadowVisible: (visible: boolean) => void;
   setBraking: (braking: boolean) => void;
 }
@@ -308,8 +311,8 @@ export function buildSlice31World(
 
   const rollingLights = new RollingStreetLights(scene);
 
-  // Reflektor planar bidang datar Y=0 (Opsi B): resolusi 0.3x, tanpa bounces, pakai mipmap
-  const refl = reflector({ resolutionScale: 0.3, bounces: false, generateMipmaps: true });
+  // Reflektor planar bidang datar Y=0 (Opsi B): resolusi 0.3x, tanpa bounces; blur diurus GaussianBlurNode
+  const refl = reflector({ resolutionScale: 0.3, bounces: false, generateMipmaps: false });
   refl.target.rotation.x = -Math.PI / 2;
   scene.add(refl.target);
   const vCam = refl.reflector.getVirtualCamera(camera);
@@ -319,7 +322,14 @@ export function buildSlice31World(
   let pbrActive = initialUsePbr;
   let lightingStage: 'off' | 'sky' | 'pool' | 'full' = initialUseLighting ? 'full' : 'off';
   let reflMode: ReflectionMode = initialReflMode;
+  let reflNoWindows = true;
   let benchOv: { ibl: boolean; pt: boolean; fog: boolean } | null = null;
+
+  scene.onBeforeRender = (_r, _s, cam) => {
+    const inRefl = cam === vCam;
+    pbr.isReflPass.value = inRefl ? 1.0 : 0.0;
+    pbr.winReflMask.value = inRefl && reflNoWindows ? 0.0 : 1.0;
+  };
 
   const sliceGroup = new THREE.Group();
   const chunk0 = buildSliceChunk(pbr, pbrActive, reflMode === 'planar');
@@ -421,6 +431,8 @@ export function buildSlice31World(
     sliceGroup,
     trafficGroup,
     taillightMat: pbr.taillight,
+    reflRawNode: refl,
+    reflBlurredNode: pbr.reflBlurredNode,
     updateLoop(z: number) {
       const base = Math.floor(z / SLICE_LEN) * SLICE_LEN;
       chunk0.position.z = base;
@@ -458,6 +470,11 @@ export function buildSlice31World(
     setReflectionMode(mode: ReflectionMode) {
       reflMode = mode;
       applyLightingState();
+    },
+    setReflectionDebug(opts: { noNormal: boolean; constRough: boolean; noWindows: boolean }) {
+      pbr.reflNormDistort.value = opts.noNormal ? 0.0 : 1.0;
+      pbr.reflConstRough.value = opts.constRough ? 1.0 : 0.0;
+      reflNoWindows = opts.noWindows;
     },
     setContactShadowVisible(visible: boolean) {
       shadowGroup.visible = visible;

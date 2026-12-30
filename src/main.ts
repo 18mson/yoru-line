@@ -3,7 +3,7 @@ import { initAssetLoader, loadCar, parseGlb, type LoadedCar } from './assets/loa
 import { MANIFEST } from './assets/manifest';
 import { DEFAULT_TUNING, bodySlip, clamp } from './physics/car';
 import { createContactShadowMesh } from './render/contactShadow';
-import { createScenePipeline, type AoStage, type GraphicsPreset } from './render/pipeline';
+import { createScenePipeline, type AoStage, type GraphicsPreset, type ReflDebugView } from './render/pipeline';
 import { computePixelRatio, createRenderer } from './render/renderer';
 import { ROAD_ONLY_LAYER, applyClayOverride, buildSlice31World, type ReflectionMode } from './render/slice31';
 import { createCurvedTaillightBarGeometry, upgradeCarMaterials } from './render/materials33';
@@ -139,6 +139,23 @@ async function main(): Promise<void> {
   layer35El.checked = uiStore.getState().layer35Reflection;
   layer35El.addEventListener('change', () => { layer35El.blur(); uiStore.getState().toggleLayer35(); });
 
+  for (const [id, key] of [
+    ['reflNoNormal', 'reflNoNormal'],
+    ['reflConstRough', 'reflConstRough'],
+    ['reflNoWindows', 'reflNoWindows'],
+  ] as const) {
+    const el = $<HTMLInputElement>(id);
+    el.checked = uiStore.getState()[key];
+    el.addEventListener('change', () => { el.blur(); uiStore.getState().setReflDebug({ [key]: el.checked }); });
+  }
+
+  const reflViewEl = $<HTMLSelectElement>('reflDebugView');
+  reflViewEl.value = uiStore.getState().reflDebugView;
+  reflViewEl.addEventListener('change', () => {
+    reflViewEl.blur();
+    uiStore.getState().setReflDebug({ reflDebugView: reflViewEl.value as ReflDebugView });
+  });
+
   const presetEl = $<HTMLSelectElement>('preset');
   presetEl.value = uiStore.getState().preset;
   presetEl.addEventListener('change', () => {
@@ -146,7 +163,7 @@ async function main(): Promise<void> {
     uiStore.getState().setPreset(presetEl.value as GraphicsPreset);
   });
 
-  const pipeline = createScenePipeline(renderer, scene, cam);
+  const pipeline = createScenePipeline(renderer, scene, cam, world.reflRawNode, world.reflBlurredNode);
   pipeline.setPreset(uiStore.getState().preset);
   $('info').textContent = '';
 
@@ -173,6 +190,11 @@ async function main(): Promise<void> {
     pr: number;
   };
   const origPR = computePixelRatio(uiStore.getState().preset, backend, devicePixelRatio);
+  let bench35: { idx: number; frameInStep: number; samples: [number[], number[]] } | null = null;
+  $<HTMLButtonElement>('bench35').onclick = () => {
+    if (bench || bench34 || bench35) return;
+    bench35 = { idx: 0, frameInStep: 0, samples: [[], []] };
+  };
   const bench34Steps: BenchStep[] = [
     { name: 'full', stage: 'full', ibl: true, spot: true, pt: true, fog: true, pr: origPR },
     { name: 'noIbl', stage: 'full', ibl: false, spot: true, pt: true, fog: true, pr: origPR },
@@ -226,6 +248,17 @@ async function main(): Promise<void> {
     }
     if (s.layer35Reflection !== prevState.layer35Reflection || s.preset !== prevState.preset) {
       world.setReflectionMode(activeReflMode());
+    }
+    if (
+      s.reflNoNormal !== prevState.reflNoNormal ||
+      s.reflConstRough !== prevState.reflConstRough ||
+      s.reflNoWindows !== prevState.reflNoWindows
+    ) {
+      world.setReflectionDebug({
+        noNormal: s.reflNoNormal,
+        constRough: s.reflConstRough,
+        noWindows: s.reflNoWindows,
+      });
     }
     if (s.preset !== prevState.preset) {
       presetEl.value = s.preset;
@@ -308,8 +341,13 @@ async function main(): Promise<void> {
       }
       world.updateLoop(z);
     }
+    const b35Idx = bench35 ? bench35.idx : -1;
+    const b35Frame = bench35 ? bench35.frameInStep : -1;
+    if (bench35 && b35Frame === 0) {
+      world.setReflectionMode(b35Idx === 0 ? 'off' : (st.preset === 'high' ? 'planar' : 'analytic'));
+    }
     gpuTimer.begin();
-    pipeline.render(stage);
+    pipeline.render(stage, st.reflDebugView);
     void gpuTimer.end().then((r) => {
       const ms = r ? r.delta : null;
       if (bench) {
@@ -366,6 +404,31 @@ async function main(): Promise<void> {
             world.setBenchOverrides(null);
             world.setLightingEnabled(uiStore.getState().layer34Lighting);
             head.intensity = uiStore.getState().layer34Lighting ? 65 : 0;
+          }
+        }
+      } else if (bench35) {
+        if (b35Frame >= WARMUP && ms !== null && Number.isFinite(ms)) {
+          bench35.samples[b35Idx].push(ms);
+        }
+        bench35.frameInStep++;
+        if (bench35.frameInStep >= WARMUP + SAMPLES) {
+          bench35.idx++;
+          bench35.frameInStep = 0;
+          if (bench35.idx >= 2) {
+            const med = (arr: number[]) => {
+              if (!arr.length) return null;
+              const s = [...arr].sort((a, b) => a - b);
+              return s[Math.floor(s.length / 2)];
+            };
+            const offMs = med(bench35.samples[0]);
+            const onMs = med(bench35.samples[1]);
+            if (offMs !== null && onMs !== null) {
+              debug.recordGpu(offMs, aoEnabled, st.layer34Lighting, false);
+              debug.recordGpu(onMs, aoEnabled, st.layer34Lighting, true);
+              console.log(`[3.5 bench median ms] off=${offMs.toFixed(2)} on=${onMs.toFixed(2)} delta=${(onMs - offMs).toFixed(2)}`);
+            }
+            bench35 = null;
+            world.setReflectionMode(activeReflMode());
           }
         }
       } else {

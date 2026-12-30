@@ -34,7 +34,19 @@ Klik layar dulu. W/S gas dan rem, A/D belok, Spasi rem tangan, Q/E turun/naik gi
 <label><input type="checkbox" id="layer32Ao"> 3.2 Ambient Occlusion <button type="button" id="benchAo" style="margin-left:4px;font-size:11px">Ukur pecahan</button></label>
 <label><input type="checkbox" id="layer33" checked> 3.3 Materials (PBR)</label>
 <label><input type="checkbox" id="layer34" checked> 3.4 Langit &amp; Cahaya <button type="button" id="bench34" style="margin-left:4px;font-size:11px">Ukur pecahan</button></label>
-<label><input type="checkbox" id="layer35" checked> 3.5 Refleksi</label>
+<label><input type="checkbox" id="layer35" checked> 3.5 Refleksi <button type="button" id="bench35" style="margin-left:4px;font-size:11px">Ukur</button></label>
+<div style="padding-left:14px;font-size:12px">
+  <label><input type="checkbox" id="reflNoNormal" checked> (a) Tanpa normalMap</label>
+  <label><input type="checkbox" id="reflConstRough" checked> (b) Roughness konstan</label>
+  <label><input type="checkbox" id="reflNoWindows" checked> (c) Tanpa jendela</label>
+  <label>Target debug
+    <select id="reflDebugView" style="width:100%;margin-top:2px;background:#182635;color:var(--ink);border:1px solid #2b3e52;border-radius:4px;padding:3px">
+      <option value="off" selected>Normal</option>
+      <option value="raw">Sebelum blur (raw)</option>
+      <option value="blurred">Sesudah blur</option>
+    </select>
+  </label>
+</div>
 <label>Preset grafik
   <select id="preset" style="width:100%;margin-top:2px;background:#182635;color:var(--ink);border:1px solid #2b3e52;border-radius:4px;padding:3px">
     <option value="low">Low</option>
