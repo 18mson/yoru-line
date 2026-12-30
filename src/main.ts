@@ -1,9 +1,12 @@
 import * as THREE from 'three/webgpu';
 import { initAssetLoader, loadCar, parseGlb, type LoadedCar } from './assets/loader';
+import { MANIFEST } from './assets/manifest';
 import { DEFAULT_TUNING, bodySlip, clamp } from './physics/car';
-import { createRenderer } from './render/renderer';
-import { LIGHT_BASE } from './render/world';
+import { createContactShadowMesh } from './render/contactShadow';
+import { createScenePipeline, type AoStage, type GraphicsPreset } from './render/pipeline';
+import { computePixelRatio, createRenderer } from './render/renderer';
 import { applyClayOverride, buildSlice31World } from './render/slice31';
+import { createCurvedTaillightBarGeometry, upgradeCarMaterials } from './render/materials33';
 import { PhysicsClient } from './game/physicsClient';
 import { InputController } from './game/input';
 import { DebugOverlay } from './ui/debug';
@@ -12,7 +15,7 @@ import { uiStore } from './ui/store';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 async function main(): Promise<void> {
-  const { renderer, mode, backend } = await createRenderer();
+  const { renderer, mode, backend } = await createRenderer(location.search, uiStore.getState().preset);
   initAssetLoader(renderer);
   document.body.prepend(renderer.domElement);
 
@@ -26,26 +29,34 @@ async function main(): Promise<void> {
     location.href = url.toString();
   };
 
-  const world = buildSlice31World();
+  const world = buildSlice31World(
+    renderer,
+    uiStore.getState().layer33Materials,
+    uiStore.getState().layer34Lighting,
+  );
   const { scene } = world;
   const cam = new THREE.PerspectiveCamera(65, 1, 0.1, 1500);
-  function resize(): void {
+  function applyPixelRatioAndSize(): void {
+    renderer.setPixelRatio(computePixelRatio(uiStore.getState().preset, backend, devicePixelRatio));
     renderer.setSize(innerWidth, innerHeight);
     cam.aspect = innerWidth / innerHeight;
     cam.updateProjectionMatrix();
   }
-  addEventListener('resize', resize);
-  resize();
+  addEventListener('resize', applyPixelRatioAndSize);
+  applyPixelRatioAndSize();
   if (innerWidth < 600) ($('tune') as HTMLDetailsElement).open = ($('help') as HTMLDetailsElement).open = false;
 
   // mobil: car (posisi, yaw) > body (pitch, roll) > model dari manifest
   const car = new THREE.Group();
   const body = new THREE.Group();
   car.add(body);
+  const [pw, , pl] = MANIFEST['car.player'].size;
+  const playerShadow = createContactShadowMesh(pw, pl);
+  car.add(playerShadow);
   scene.add(car);
-  const head = new THREE.SpotLight(0xfff0d0, LIGHT_BASE.head, 90, 0.5, 0.6, 1);
-  head.position.set(0, 0.8, 2);
-  head.target.position.set(0, 0, 20);
+  const head = new THREE.SpotLight(0xfff2dc, uiStore.getState().layer34Lighting ? 65 : 0, 95, 0.52, 0.65, 1.3);
+  head.position.set(0, 0.72, 1.9);
+  head.target.position.set(0, 0, 24);
   car.add(head, head.target);
 
   let model: LoadedCar | null = null;
@@ -53,7 +64,12 @@ async function main(): Promise<void> {
   function setModel(m: LoadedCar): void {
     if (model) body.remove(model.root);
     model = m;
-    applyClayOverride(m.root, uiStore.getState().layer31Mesh);
+    upgradeCarMaterials(m.root, true);
+    // Garis lampu belakang tipis mengikuti lengkung & lebar bodi car_sport.glb
+    const bar = new THREE.Mesh(createCurvedTaillightBarGeometry(), world.taillightMat);
+    bar.userData.isTaillightBar = true;
+    m.root.add(bar);
+    applyClayOverride(m.root, !uiStore.getState().layer33Materials);
     body.add(m.root);
     wheelBase.length = 0;
     m.wheels.forEach((w) => wheelBase.push(w.quaternion.clone()));
@@ -94,7 +110,79 @@ async function main(): Promise<void> {
     layer31El.blur();
     uiStore.getState().toggleLayer31();
   });
+  const layer32ShdEl = $<HTMLInputElement>('layer32Shd');
+  layer32ShdEl.checked = uiStore.getState().layer32ContactShadow;
+  layer32ShdEl.addEventListener('change', () => { layer32ShdEl.blur(); uiStore.getState().toggleContactShadow(); });
+
+  const layer32AoEl = $<HTMLInputElement>('layer32Ao');
+  layer32AoEl.checked = uiStore.getState().layer32AO;
+  layer32AoEl.addEventListener('change', () => { layer32AoEl.blur(); uiStore.getState().toggleAO(); });
+
+  const layer33El = $<HTMLInputElement>('layer33');
+  layer33El.checked = uiStore.getState().layer33Materials;
+  layer33El.addEventListener('change', () => { layer33El.blur(); uiStore.getState().toggleLayer33(); });
+
+  const layer34El = $<HTMLInputElement>('layer34');
+  layer34El.checked = uiStore.getState().layer34Lighting;
+  layer34El.addEventListener('change', () => { layer34El.blur(); uiStore.getState().toggleLayer34(); });
+
+  const presetEl = $<HTMLSelectElement>('preset');
+  presetEl.value = uiStore.getState().preset;
+  presetEl.addEventListener('change', () => {
+    presetEl.blur();
+    uiStore.getState().setPreset(presetEl.value as GraphicsPreset);
+  });
+
+  const pipeline = createScenePipeline(renderer, scene, cam);
+  pipeline.setPreset(uiStore.getState().preset);
   $('info').textContent = '';
+
+  const benchStages: AoStage[] = ['off', 'prepass', 'noblur', 'full'];
+  let bench: { idx: number; frames: number; sums: Record<AoStage, number>; counts: Record<AoStage, number> } | null = null;
+  $<HTMLButtonElement>('benchAo').onclick = () => {
+    if (bench || bench34) return;
+    bench = {
+      idx: 0,
+      frames: 0,
+      sums: { off: 0, prepass: 0, noblur: 0, full: 0 },
+      counts: { off: 0, prepass: 0, noblur: 0, full: 0 },
+    };
+    debug.setAoBreakdown('mengukur...');
+  };
+
+  type BenchStep = {
+    name: string;
+    stage: 'off' | 'full';
+    ibl: boolean;
+    spot: boolean;
+    pt: boolean;
+    fog: boolean;
+    pr: number;
+  };
+  const origPR = computePixelRatio(uiStore.getState().preset, backend, devicePixelRatio);
+  const bench34Steps: BenchStep[] = [
+    { name: 'full', stage: 'full', ibl: true, spot: true, pt: true, fog: true, pr: origPR },
+    { name: 'noIbl', stage: 'full', ibl: false, spot: true, pt: true, fog: true, pr: origPR },
+    { name: 'noSpot', stage: 'full', ibl: true, spot: false, pt: true, fog: true, pr: origPR },
+    { name: 'noPt', stage: 'full', ibl: true, spot: true, pt: false, fog: true, pr: origPR },
+    { name: 'noFog', stage: 'full', ibl: true, spot: true, pt: true, fog: false, pr: origPR },
+    { name: 'off', stage: 'off', ibl: false, spot: false, pt: false, fog: true, pr: origPR },
+    { name: 'pr1.25', stage: 'full', ibl: true, spot: true, pt: true, fog: true, pr: 1.25 },
+    { name: 'pr1.00', stage: 'full', ibl: true, spot: true, pt: true, fog: true, pr: 1.0 },
+  ];
+  const WARMUP = 12;
+  const SAMPLES = 24;
+  let bench34: {
+    idx: number;
+    frameInStep: number;
+    samples: number[][];
+    frozenPose: { x: number; z: number; psi: number } | null;
+  } | null = null;
+  $<HTMLButtonElement>('bench34').onclick = () => {
+    if (bench || bench34) return;
+    bench34 = { idx: 0, frameInStep: 0, samples: bench34Steps.map(() => []), frozenPose: null };
+    debug.set34Breakdown(`mengukur (dpr=${renderer.getPixelRatio().toFixed(2)})...`);
+  };
 
   const debug = new DebugOverlay($('debug'), renderer, backend);
   const physics = new PhysicsClient();
@@ -108,7 +196,25 @@ async function main(): Promise<void> {
     if (s.layer31Mesh !== prevState.layer31Mesh) {
       world.sliceGroup.visible = s.layer31Mesh;
       world.trafficGroup.visible = s.layer31Mesh;
-      world.setClayMode(s.layer31Mesh, model?.root);
+    }
+    if (s.layer33Materials !== prevState.layer33Materials) {
+      world.setMaterialsEnabled(s.layer33Materials, model?.root);
+    }
+    if (s.layer34Lighting !== prevState.layer34Lighting) {
+      world.setLightingEnabled(s.layer34Lighting);
+      head.intensity = s.layer34Lighting ? 65 : 0;
+    }
+    if (s.layer32ContactShadow !== prevState.layer32ContactShadow) {
+      playerShadow.visible = s.layer32ContactShadow;
+      world.setContactShadowVisible(s.layer32ContactShadow);
+    }
+    if (s.layer32AO !== prevState.layer32AO) {
+      layer32AoEl.checked = s.layer32AO;
+    }
+    if (s.preset !== prevState.preset) {
+      presetEl.value = s.preset;
+      pipeline.setPreset(s.preset);
+      applyPixelRatioAndSize();
     }
   });
 
@@ -130,8 +236,12 @@ async function main(): Promise<void> {
     const rawDt = now - last;
     const el = Math.min(0.05, rawDt / 1000);
     last = now;
-    physics.setInput(input.read());
-    const { x, z, psi } = physics.poseAt(performance.timeOrigin + now);
+    const inp = input.read();
+    physics.setInput(inp);
+    world.setBraking(inp.brk > 0.05 || inp.hand > 0.5);
+    const rawPose = physics.poseAt(performance.timeOrigin + now);
+    if (bench34 && !bench34.frozenPose) bench34.frozenPose = { ...rawPose };
+    const { x, z, psi } = bench34?.frozenPose ?? rawPose;
     const meshStart = performance.now();
     world.updateLoop(z);
     car.position.set(x, 0, z);
@@ -164,17 +274,95 @@ async function main(): Promise<void> {
     $('gear').textContent = S.gear < 0 ? 'R' : String(S.gear);
     $('rpm').style.width = clamp(S.rpm / 78, 0, 100) + '%';
 
+    const st = uiStore.getState();
+    const aoEnabled = st.layer32AO;
+    const stage: AoStage = bench ? benchStages[bench.idx] : (aoEnabled ? 'full' : 'off');
+    const bStep = bench34 ? bench34Steps[bench34.idx] : null;
+    const bIdx = bench34 ? bench34.idx : -1;
+    const bFrame = bench34 ? bench34.frameInStep : -1;
+    if (bStep) {
+      if (bFrame === 0) {
+        if (renderer.getPixelRatio() !== bStep.pr) {
+          renderer.setPixelRatio(bStep.pr);
+          renderer.setSize(innerWidth, innerHeight);
+        }
+        world.setLightingStage(bStep.stage);
+        world.setBenchOverrides({ ibl: bStep.ibl, pt: bStep.pt, fog: bStep.fog });
+        head.intensity = bStep.spot ? 65 : 0;
+      }
+      world.updateLoop(z);
+    }
     gpuTimer.begin();
-    renderer.render(scene, cam);
+    pipeline.render(stage);
     void gpuTimer.end().then((r) => {
-      if (r !== null) debug.recordGpu(r.delta);
+      const ms = r ? r.delta : null;
+      if (bench) {
+        if (ms !== null && Number.isFinite(ms)) {
+          bench.sums[stage] += ms;
+          bench.counts[stage]++;
+        }
+        bench.frames++;
+        if (bench.frames >= 24) {
+          bench.idx++;
+          bench.frames = 0;
+          if (bench.idx >= benchStages.length) {
+            const avg = (k: AoStage) => (bench!.counts[k] ? bench!.sums[k] / bench!.counts[k] : null);
+            const o = avg('off'), p = avg('prepass'), n = avg('noblur'), f = avg('full');
+            if (o !== null && p !== null && n !== null && f !== null) {
+              debug.setAoBreakdown(
+                `pre ${(p - o).toFixed(2)} | ssao ${(n - p).toFixed(2)} | blur ${(f - n).toFixed(2)} | tot ${(f - o).toFixed(2)} ms`,
+              );
+            } else {
+              debug.setAoBreakdown('timer GPU tidak tersedia');
+            }
+            bench = null;
+          }
+        }
+      } else if (bench34 && bStep) {
+        if (bFrame >= WARMUP && ms !== null && Number.isFinite(ms)) {
+          bench34.samples[bIdx].push(ms);
+        }
+        bench34.frameInStep++;
+        if (bench34.frameInStep >= WARMUP + SAMPLES) {
+          bench34.idx++;
+          bench34.frameInStep = 0;
+          if (bench34.idx >= bench34Steps.length) {
+            const med = (arr: number[]) => {
+              if (!arr.length) return null;
+              const s = [...arr].sort((a, b) => a - b);
+              return s[Math.floor(s.length / 2)];
+            };
+            const vals = bench34Steps.map((_, i) => med(bench34!.samples[i]));
+            if (vals.every((v) => v !== null)) {
+              const v = vals as number[];
+              const lines = [
+                `  dpr=${origPR.toFixed(2)} full=${v[0].toFixed(2)} off=${v[5].toFixed(2)}`,
+                `  noIbl=${v[1].toFixed(2)} noSpot=${v[2].toFixed(2)} noPt=${v[3].toFixed(2)} noFog=${v[4].toFixed(2)}`,
+                `  pr1.25=${v[6].toFixed(2)} pr1.00=${v[7].toFixed(2)}`,
+              ].join('\n');
+              debug.set34Breakdown(lines);
+              console.log('[3.4 bench median ms]\n' + lines);
+            } else {
+              debug.set34Breakdown('timer GPU tidak tersedia');
+            }
+            bench34 = null;
+            applyPixelRatioAndSize();
+            world.setBenchOverrides(null);
+            world.setLightingEnabled(uiStore.getState().layer34Lighting);
+            head.intensity = uiStore.getState().layer34Lighting ? 65 : 0;
+          }
+        }
+      } else {
+        debug.recordGpu(ms, aoEnabled, st.layer34Lighting);
+      }
     });
 
     const nowEnd = performance.now();
     const cpuMs = nowEnd - cpuStart;
-    const layer31Ms = uiStore.getState().layer31Mesh ? nowEnd - meshStart : null;
+    const layer31Ms = st.layer31Mesh ? nowEnd - meshStart : null;
     debug.tick(rawDt, cpuMs, {
-      yawRate: S.r, beta: bodySlip(S), slipFront: S.slipFront, slipRear: S.slipRear, slipRatio: S.slipRatio, layer31Ms,
+      yawRate: S.r, beta: bodySlip(S), slipFront: S.slipFront, slipRear: S.slipRear, slipRatio: S.slipRatio,
+      layer31Ms, contactShadow: st.layer32ContactShadow, aoEnabled, materialsEnabled: st.layer33Materials, lightingEnabled: st.layer34Lighting, preset: st.preset, pixelRatio: renderer.getPixelRatio(),
     });
   }
   requestAnimationFrame(frame);

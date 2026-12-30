@@ -30,6 +30,17 @@ Klik layar dulu. W/S gas dan rem, A/D belok, Spasi rem tangan, Q/E turun/naik gi
 <label><input type="checkbox" id="tc" checked> Traction control</label>
 <label><input type="checkbox" id="auto" checked> Transmisi otomatis</label>
 <label><input type="checkbox" id="layer31" checked> Lapisan 3.1 Mesh (Clay)</label>
+<label><input type="checkbox" id="layer32Shd" checked> 3.2 Contact Shadow</label>
+<label><input type="checkbox" id="layer32Ao"> 3.2 Ambient Occlusion <button type="button" id="benchAo" style="margin-left:4px;font-size:11px">Ukur pecahan</button></label>
+<label><input type="checkbox" id="layer33" checked> 3.3 Materials (PBR)</label>
+<label><input type="checkbox" id="layer34" checked> 3.4 Langit &amp; Cahaya <button type="button" id="bench34" style="margin-left:4px;font-size:11px">Ukur pecahan</button></label>
+<label>Preset grafik
+  <select id="preset" style="width:100%;margin-top:2px;background:#182635;color:var(--ink);border:1px solid #2b3e52;border-radius:4px;padding:3px">
+    <option value="low">Low</option>
+    <option value="medium">Medium</option>
+    <option value="high" selected>High</option>
+  </select>
+</label>
 <label>Model mobil (.glb)<input type="file" id="file" accept=".glb"></label>
 <div id="info"></div>
 <div style="margin-top:8px">Backend: <b id="backendName">...</b> <button type="button" id="toggleBackend"></button></div>

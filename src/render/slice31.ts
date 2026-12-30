@@ -1,7 +1,10 @@
 import * as THREE from 'three/webgpu';
 import { loadCar } from '../assets/loader';
-import type { AssetId } from '../assets/manifest';
+import { MANIFEST, type AssetId } from '../assets/manifest';
 import { HIGHWAY, OUTER_BARRIER_X, leftLaneCenterX, rightLaneCenterX } from '../road/slice500';
+import { createContactShadowMesh } from './contactShadow';
+import { createNightBackgroundNode, createNightIBL, RollingStreetLights } from './lighting34';
+import { createPbrMaterials, upgradeCarMaterials, type PbrMaterialSet } from './materials33';
 
 const SLICE_LEN = HIGHWAY.sliceLen;
 
@@ -27,14 +30,23 @@ export const CLAY_MATERIALS = {
   car: new THREE.MeshStandardMaterial({ color: 0xa2a9b2, roughness: 0.55, metalness: 0.15 }),
 } as const;
 
+function tagMat(mesh: THREE.Mesh, clay: THREE.Material, pbr: THREE.Material, usePbr: boolean): THREE.Mesh {
+  mesh.userData.matPair = { clay, pbr };
+  mesh.material = usePbr ? pbr : clay;
+  return mesh;
+}
+
 function addInstanced(
   parent: THREE.Object3D,
   geo: THREE.BufferGeometry,
-  mat: THREE.Material,
+  clay: THREE.Material,
+  pbr: THREE.Material,
+  usePbr: boolean,
   transforms: { x: number; y: number; z: number; sx?: number; sy?: number; sz?: number; ry?: number }[],
 ): void {
   if (transforms.length === 0) return;
-  const m = new THREE.InstancedMesh(geo, mat, transforms.length);
+  const m = new THREE.InstancedMesh(geo, usePbr ? pbr : clay, transforms.length);
+  m.userData.matPair = { clay, pbr };
   const d = new THREE.Object3D();
   for (let i = 0; i < transforms.length; i++) {
     const t = transforms[i];
@@ -48,25 +60,27 @@ function addInstanced(
 }
 
 /** Bangun satu potongan jalan tol 500 m (z = 0..500) beserta pembatas, lampu, gantry, dan gedung. */
-function buildSliceChunk(): THREE.Group {
+function buildSliceChunk(pbr: PbrMaterialSet, usePbr: boolean): THREE.Group {
   const g = new THREE.Group();
   const rnd = mulberry32(2026);
   const deckW = OUTER_BARRIER_X * 2 + 1.4; // 28.05 m
 
   // 1. Dek jalan layang
-  const deck = new THREE.Mesh(
-    new THREE.BoxGeometry(deckW, HIGHWAY.deckThickness, SLICE_LEN),
+  const deck = tagMat(
+    new THREE.Mesh(new THREE.BoxGeometry(deckW, HIGHWAY.deckThickness, SLICE_LEN), CLAY_MATERIALS.road),
     CLAY_MATERIALS.road,
+    pbr.road,
+    usePbr,
   );
   deck.position.set(0, -HIGHWAY.deckThickness / 2, SLICE_LEN / 2);
   g.add(deck);
 
-  // Sambungan ekspansi jembatan tiap 25 m
+  // Sambungan ekspansi jembatan tiap 25 m (tipis)
   const joints: { x: number; y: number; z: number }[] = [];
-  for (let z = 12.5; z < SLICE_LEN; z += 25) joints.push({ x: 0, y: 0.01, z });
-  addInstanced(g, new THREE.BoxGeometry(OUTER_BARRIER_X * 2, 0.02, 0.25), CLAY_MATERIALS.concrete, joints);
+  for (let z = 12.5; z < SLICE_LEN; z += 25) joints.push({ x: 0, y: 0.006, z });
+  addInstanced(g, new THREE.BoxGeometry(OUTER_BARRIER_X * 2, 0.01, 0.11), CLAY_MATERIALS.concrete, pbr.joint, usePbr, joints);
 
-  // Marka lajur abu-abu muda (tepi solid + garis putus-putus antar 3 lajur tiap arah)
+  // Marka lajur (tepi solid + garis putus-putus antar 3 lajur tiap arah)
   const edgeX = [
     HIGHWAY.medianHalfW + HIGHWAY.innerShoulder,
     OUTER_BARRIER_X - HIGHWAY.outerShoulder,
@@ -74,7 +88,12 @@ function buildSliceChunk(): THREE.Group {
     -(OUTER_BARRIER_X - HIGHWAY.outerShoulder),
   ];
   for (const x of edgeX) {
-    const line = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.015, SLICE_LEN), CLAY_MATERIALS.marking);
+    const line = tagMat(
+      new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.015, SLICE_LEN), CLAY_MATERIALS.marking),
+      CLAY_MATERIALS.marking,
+      pbr.marking,
+      usePbr,
+    );
     line.position.set(x, 0.008, SLICE_LEN / 2);
     g.add(line);
   }
@@ -88,7 +107,7 @@ function buildSliceChunk(): THREE.Group {
   for (let z = 5; z < SLICE_LEN; z += 10) {
     for (const x of dashX) dashes.push({ x, y: 0.008, z });
   }
-  addInstanced(g, new THREE.BoxGeometry(0.14, 0.015, 4), CLAY_MATERIALS.marking, dashes);
+  addInstanced(g, new THREE.BoxGeometry(0.14, 0.015, 4), CLAY_MATERIALS.marking, pbr.marking, usePbr, dashes);
 
   // Pilar beton di bawah dek tiap 25 m
   const piers: { x: number; y: number; z: number }[] = [];
@@ -96,30 +115,38 @@ function buildSliceChunk(): THREE.Group {
     piers.push({ x: 6.5, y: -HIGHWAY.deckThickness - 9, z });
     piers.push({ x: -6.5, y: -HIGHWAY.deckThickness - 9, z });
   }
-  addInstanced(g, new THREE.BoxGeometry(2.2, 18, 2.2), CLAY_MATERIALS.concrete, piers);
+  addInstanced(g, new THREE.BoxGeometry(2.2, 18, 2.2), CLAY_MATERIALS.concrete, pbr.concrete, usePbr, piers);
 
   // 2. Pembatas tengah (median barrier) di X = 0
-  const medBase = new THREE.Mesh(
-    new THREE.BoxGeometry(HIGHWAY.medianHalfW * 2, 0.25, SLICE_LEN),
+  const medBase = tagMat(
+    new THREE.Mesh(new THREE.BoxGeometry(HIGHWAY.medianHalfW * 2, 0.25, SLICE_LEN), CLAY_MATERIALS.concrete),
     CLAY_MATERIALS.concrete,
+    pbr.concrete,
+    usePbr,
   );
   medBase.position.set(0, 0.125, SLICE_LEN / 2);
-  const medTop = new THREE.Mesh(
-    new THREE.BoxGeometry(0.28, HIGHWAY.medianH - 0.25, SLICE_LEN),
+  const medTop = tagMat(
+    new THREE.Mesh(new THREE.BoxGeometry(0.28, HIGHWAY.medianH - 0.25, SLICE_LEN), CLAY_MATERIALS.concrete),
     CLAY_MATERIALS.concrete,
+    pbr.concrete,
+    usePbr,
   );
   medTop.position.set(0, 0.25 + (HIGHWAY.medianH - 0.25) / 2, SLICE_LEN / 2);
   g.add(medBase, medTop);
 
-  // 3. Guardrail di segmen terbuka: [0..125) dan [375..500) (tersambung mulus saat chunk berulang)
+  // 3. Guardrail di segmen terbuka: [0..125) dan [375..500)
   const grPosts: { x: number; y: number; z: number }[] = [];
   const grSegs: [number, number][] = [[0, 125], [375, 500]];
   for (const [z0, z1] of grSegs) {
     const len = z1 - z0;
     const mid = (z0 + z1) / 2;
     for (const s of [1, -1]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.28, len), CLAY_MATERIALS.metal);
-      // Sisi dalam rel tepat di s * OUTER_BARRIER_X (tebal rel 0,14 -> pusat geser 0,07 m ke luar)
+      const rail = tagMat(
+        new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.28, len), CLAY_MATERIALS.metal),
+        CLAY_MATERIALS.metal,
+        pbr.metal,
+        usePbr,
+      );
       rail.position.set(s * (OUTER_BARRIER_X + 0.07), 0.58, mid);
       g.add(rail);
       for (let z = z0 + 1.25; z < z1; z += 2.5) {
@@ -127,14 +154,16 @@ function buildSliceChunk(): THREE.Group {
       }
     }
   }
-  addInstanced(g, new THREE.BoxGeometry(0.12, HIGHWAY.guardrailH, 0.12), CLAY_MATERIALS.metal, grPosts);
+  addInstanced(g, new THREE.BoxGeometry(0.12, HIGHWAY.guardrailH, 0.12), CLAY_MATERIALS.metal, pbr.metal, usePbr, grPosts);
 
   // 4. Peredam suara (sound barrier) di segmen [125..375)
   const sbPosts: { x: number; y: number; z: number }[] = [];
   for (const s of [1, -1]) {
-    const wall = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, HIGHWAY.soundBarrierH, 250),
+    const wall = tagMat(
+      new THREE.Mesh(new THREE.BoxGeometry(0.18, HIGHWAY.soundBarrierH, 250), CLAY_MATERIALS.concrete),
       CLAY_MATERIALS.concrete,
+      pbr.concrete,
+      usePbr,
     );
     wall.position.set(s * (OUTER_BARRIER_X + 0.16), HIGHWAY.soundBarrierH / 2, 250);
     g.add(wall);
@@ -142,9 +171,9 @@ function buildSliceChunk(): THREE.Group {
       sbPosts.push({ x: s * (OUTER_BARRIER_X + 0.28), y: HIGHWAY.soundBarrierH / 2, z });
     }
   }
-  addInstanced(g, new THREE.BoxGeometry(0.18, HIGHWAY.soundBarrierH + 0.1, 0.22), CLAY_MATERIALS.metal, sbPosts);
+  addInstanced(g, new THREE.BoxGeometry(0.18, HIGHWAY.soundBarrierH + 0.1, 0.22), CLAY_MATERIALS.metal, pbr.metal, usePbr, sbPosts);
 
-  // 5. Lampu jalan di median tiap 25 m (tiang + 2 lengan L + housing lampu)
+  // 5. Lampu jalan di median tiap 25 m
   const lampPoles: { x: number; y: number; z: number }[] = [];
   const lampArms: { x: number; y: number; z: number }[] = [];
   const lampHeads: { x: number; y: number; z: number }[] = [];
@@ -153,11 +182,20 @@ function buildSliceChunk(): THREE.Group {
     lampArms.push({ x: 0, y: 9.45, z });
     lampHeads.push({ x: 2.8, y: 9.35, z }, { x: -2.8, y: 9.35, z });
   }
-  addInstanced(g, new THREE.CylinderGeometry(0.1, 0.16, 9.5, 8), CLAY_MATERIALS.metal, lampPoles);
-  addInstanced(g, new THREE.BoxGeometry(6.0, 0.14, 0.14), CLAY_MATERIALS.metal, lampArms);
-  addInstanced(g, new THREE.BoxGeometry(0.95, 0.16, 0.4), CLAY_MATERIALS.metal, lampHeads);
+  addInstanced(g, new THREE.CylinderGeometry(0.1, 0.16, 9.5, 8), CLAY_MATERIALS.metal, pbr.metal, usePbr, lampPoles);
+  addInstanced(g, new THREE.BoxGeometry(6.0, 0.14, 0.14), CLAY_MATERIALS.metal, pbr.metal, usePbr, lampArms);
+  const headsMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.95, 0.16, 0.4), usePbr ? pbr.lampHead : CLAY_MATERIALS.metal, lampHeads.length);
+  headsMesh.userData.matPair = { clay: CLAY_MATERIALS.metal, pbr: pbr.metal };
+  headsMesh.userData.isLampHead = true;
+  const hd = new THREE.Object3D();
+  for (let i = 0; i < lampHeads.length; i++) {
+    hd.position.set(lampHeads[i].x, lampHeads[i].y, lampHeads[i].z);
+    hd.updateMatrix();
+    headsMesh.setMatrixAt(i, hd.matrix);
+  }
+  g.add(headsMesh);
 
-  // 6. Gantry di z = 160 dan z = 380 (ruang bebas >= 5,8 m agar tidak menutup kamera)
+  // 6. Gantry di z = 160 dan z = 380
   const gantryCols: { x: number; y: number; z: number }[] = [];
   const gantryBeams: { x: number; y: number; z: number }[] = [];
   const gantrySigns: { x: number; y: number; z: number; sx: number; sy: number }[] = [];
@@ -165,17 +203,16 @@ function buildSliceChunk(): THREE.Group {
   for (const z of [160, 380]) {
     gantryCols.push({ x: OUTER_BARRIER_X + 0.7, y: 3.4, z }, { x: -(OUTER_BARRIER_X + 0.7), y: 3.4, z });
     gantryBeams.push({ x: 0, y: HIGHWAY.gantryClearance + 0.5, z });
-    // Papan rambu di atas kedua arah
     gantrySigns.push(
       { x: leftLaneCenterX(1), y: HIGHWAY.gantryClearance + 0.85, z: z - 0.35, sx: 6.2, sy: 1.9 },
       { x: rightLaneCenterX(1), y: HIGHWAY.gantryClearance + 0.85, z: z + 0.35, sx: 6.2, sy: 1.9 },
     );
   }
-  addInstanced(g, new THREE.CylinderGeometry(0.22, 0.25, 6.8, 8), CLAY_MATERIALS.metal, gantryCols);
-  addInstanced(g, new THREE.BoxGeometry(spanX, 0.8, 0.55), CLAY_MATERIALS.metal, gantryBeams);
-  addInstanced(g, new THREE.BoxGeometry(1, 1, 0.12), CLAY_MATERIALS.concrete, gantrySigns);
+  addInstanced(g, new THREE.CylinderGeometry(0.22, 0.25, 6.8, 8), CLAY_MATERIALS.metal, pbr.metal, usePbr, gantryCols);
+  addInstanced(g, new THREE.BoxGeometry(spanX, 0.8, 0.55), CLAY_MATERIALS.metal, pbr.metal, usePbr, gantryBeams);
+  addInstanced(g, new THREE.BoxGeometry(1, 1, 0.12), CLAY_MATERIALS.concrete, pbr.sign, usePbr, gantrySigns);
 
-  // 7. Gedung kota 3 lapis jarak di kiri (+X) dan kanan (-X) jalan tol
+  // 7. Gedung kota 3 lapis jarak (material dipakai bersama antar seluruh gedung tiap lapis)
   const nearB: { x: number; y: number; z: number; sx: number; sy: number; sz: number }[] = [];
   const midB: typeof nearB = [];
   const farB: typeof nearB = [];
@@ -194,9 +231,9 @@ function buildSliceChunk(): THREE.Group {
     for (let z = 25; z < SLICE_LEN; z += 41.6) pushBuilding(farB, side, 108, 185, 65, 145, z + rnd() * 12);
   }
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
-  addInstanced(g, unitBox, CLAY_MATERIALS.buildingNear, nearB);
-  addInstanced(g, unitBox, CLAY_MATERIALS.buildingMid, midB);
-  addInstanced(g, unitBox, CLAY_MATERIALS.buildingFar, farB);
+  addInstanced(g, unitBox, CLAY_MATERIALS.buildingNear, pbr.buildingNear, usePbr, nearB);
+  addInstanced(g, unitBox, CLAY_MATERIALS.buildingMid, pbr.buildingMid, usePbr, midB);
+  addInstanced(g, unitBox, CLAY_MATERIALS.buildingFar, pbr.buildingFar, usePbr, farB);
 
   return g;
 }
@@ -206,6 +243,11 @@ export function applyClayOverride(root: THREE.Object3D, enable: boolean): void {
   root.traverse((o) => {
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh) return;
+    if (mesh.userData.isContactShadow) return;
+    if (mesh.userData.isTaillightBar) {
+      mesh.visible = !enable;
+      return;
+    }
     if (enable) {
       if (!mesh.userData.origMaterial) mesh.userData.origMaterial = mesh.material;
       mesh.material = CLAY_MATERIALS.car;
@@ -219,67 +261,170 @@ export interface Slice31World {
   scene: THREE.Scene;
   sliceGroup: THREE.Group;
   trafficGroup: THREE.Group;
-  /** Pindahkan dua chunk 500 m mengikuti posisi z agar pengulangan tanpa sambungan. */
+  taillightMat: THREE.MeshStandardMaterial;
   updateLoop: (z: number) => void;
-  setClayMode: (enabled: boolean, playerModel?: THREE.Object3D | null) => void;
+  setMaterialsEnabled: (usePbr: boolean, playerModel?: THREE.Object3D | null) => void;
+  setLightingEnabled: (enabled: boolean) => void;
+  setLightingStage: (stage: 'off' | 'sky' | 'pool' | 'full') => void;
+  setBenchOverrides: (opts: { ibl: boolean; pt: boolean; fog: boolean } | null) => void;
+  setContactShadowVisible: (visible: boolean) => void;
+  setBraking: (braking: boolean) => void;
 }
 
-export function buildSlice31World(): Slice31World {
+export function buildSlice31World(
+  renderer: THREE.WebGPURenderer,
+  initialUsePbr = true,
+  initialUseLighting = true,
+): Slice31World {
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x1a1e24);
-  scene.fog = new THREE.Fog(0x1a1e24, 140, 480);
+  const neutralBg = new THREE.Color(0x1a1e24);
+  const neutralFog = new THREE.Fog(0x1a1e24, 140, 480);
+  const nightBgNode = createNightBackgroundNode();
+  const nightIBL = createNightIBL(renderer);
+  const nightFog = new THREE.Fog(0x080c16, 120, 460);
 
-  // Pencahayaan netral studio/clay agar semua bentuk jalan & gedung terbaca jelas di 3.1
-  scene.add(new THREE.HemisphereLight(0xdce6f2, 0x2a2e34, 1.8));
+  // Semua lampu dibuat sekali di startup; toggle 3.4 hanya mengubah intensitas (nol compile shader ulang)
+  const hemi = new THREE.HemisphereLight(0xdce6f2, 0x2a2e34, 1.8);
   const key = new THREE.DirectionalLight(0xffffff, 2.0);
   key.position.set(25, 45, 30);
-  scene.add(key);
   const fill = new THREE.DirectionalLight(0xaec4e0, 0.9);
   fill.position.set(-30, 20, -25);
-  scene.add(fill);
+  scene.add(hemi, key, fill);
 
-  // Dua chunk 500 m identik yang bergantian maju/mundur agar sambungan z=500 tak terasa
+  const rollingLights = new RollingStreetLights(scene);
+  const pbr = createPbrMaterials();
+  let pbrActive = initialUsePbr;
+  let lightingStage: 'off' | 'sky' | 'pool' | 'full' = initialUseLighting ? 'full' : 'off';
+  let benchOv: { ibl: boolean; pt: boolean; fog: boolean } | null = null;
+
   const sliceGroup = new THREE.Group();
-  const chunk0 = buildSliceChunk();
-  const chunk1 = buildSliceChunk();
+  const chunk0 = buildSliceChunk(pbr, pbrActive);
+  const chunk1 = buildSliceChunk(pbr, pbrActive);
   sliceGroup.add(chunk0, chunk1);
   scene.add(sliceGroup);
 
-  // 5 mobil traffic statis pembanding skala di jalur kiri (+Z) & arah seberang (-Z)
   const trafficGroup = new THREE.Group();
   scene.add(trafficGroup);
-  const samples: { id: AssetId; x: number; z: number; ry: number }[] = [
-    { id: 'car.sedan', x: leftLaneCenterX(0), z: 85, ry: 0 },
-    { id: 'car.compact', x: leftLaneCenterX(2), z: 115, ry: 0 },
-    { id: 'car.suv', x: leftLaneCenterX(1), z: 165, ry: 0 },
-    { id: 'car.minivan', x: rightLaneCenterX(1), z: 130, ry: Math.PI },
-    { id: 'car.pickup', x: rightLaneCenterX(2), z: 195, ry: Math.PI },
+  const shadowGroup = new THREE.Group();
+  trafficGroup.add(shadowGroup);
+
+  const samples: {
+    id: AssetId; x: number; z: number; ry: number;
+    tl: { x: number; y: number; z: number };
+  }[] = [
+    { id: 'car.sedan', x: leftLaneCenterX(0), z: 85, ry: 0, tl: { x: 0.44, y: 0.58, z: -2.15 } },
+    { id: 'car.compact', x: leftLaneCenterX(2), z: 115, ry: 0, tl: { x: 0.37, y: 0.67, z: -1.52 } },
+    { id: 'car.suv', x: leftLaneCenterX(1), z: 165, ry: 0, tl: { x: 0.48, y: 0.95, z: -2.22 } },
+    { id: 'car.minivan', x: rightLaneCenterX(1), z: 130, ry: Math.PI, tl: { x: 0.48, y: 0.93, z: -2.17 } },
+    { id: 'car.pickup', x: rightLaneCenterX(2), z: 195, ry: Math.PI, tl: { x: 0.47, y: 0.78, z: -2.48 } },
   ];
-  let clayActive = true;
+
+  const loadedTraffic: THREE.Object3D[] = [];
   for (const s of samples) {
+    const [w, , l] = MANIFEST[s.id].size;
+    const shd = createContactShadowMesh(w, l);
+    shd.userData.isContactShadow = true;
+    shd.position.set(s.x, shd.position.y, s.z);
+    shd.rotation.y = s.ry;
+    shadowGroup.add(shd);
+
     void loadCar(s.id).then((loaded) => {
+      upgradeCarMaterials(loaded.root, false);
+      // Sepasang lampu belakang merah menempel tepat di permukaan belakang tiap model
+      for (const side of [-1, 1]) {
+        const tl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.065, 0.03), pbr.trafficTaillight);
+        tl.position.set(side * s.tl.x, s.tl.y, s.tl.z);
+        tl.userData.isTaillightBar = true;
+        loaded.root.add(tl);
+      }
       loaded.root.position.set(s.x, 0, s.z);
       loaded.root.rotation.y = s.ry;
-      applyClayOverride(loaded.root, clayActive);
+      applyClayOverride(loaded.root, !pbrActive);
       trafficGroup.add(loaded.root);
+      loadedTraffic.push(loaded.root);
     });
   }
+
+  function applyLightingState(): void {
+    const isSky = lightingStage !== 'off';
+    const isPool = lightingStage === 'pool' || lightingStage === 'full';
+    if (isSky) {
+      scene.background = null;
+      scene.backgroundNode = nightBgNode;
+      scene.environment = benchOv && !benchOv.ibl ? null : nightIBL;
+      scene.fog = benchOv && !benchOv.fog ? null : nightFog;
+      hemi.color.setHex(0x4a6494);
+      hemi.groundColor.setHex(0x12141a);
+      hemi.intensity = 0.95;
+      key.color.setHex(0x88a8dc);
+      key.intensity = 0.45;
+      fill.intensity = 0.2;
+    } else {
+      scene.backgroundNode = null;
+      scene.background = neutralBg;
+      scene.environment = null;
+      scene.fog = neutralFog;
+      hemi.color.setHex(0xdce6f2);
+      hemi.groundColor.setHex(0x2a2e34);
+      hemi.intensity = 1.8;
+      key.color.setHex(0xffffff);
+      key.intensity = 2.0;
+      fill.intensity = 0.9;
+    }
+    pbr.roadPoolIntensity.value = pbrActive && isPool ? 0.28 : 0;
+    sliceGroup.traverse((o) => {
+      if (o.userData.isLampHead) {
+        (o as THREE.Mesh).material = pbrActive
+          ? (isSky ? pbr.lampHead : pbr.metal)
+          : CLAY_MATERIALS.metal;
+      }
+    });
+  }
+  applyLightingState();
 
   return {
     scene,
     sliceGroup,
     trafficGroup,
+    taillightMat: pbr.taillight,
     updateLoop(z: number) {
       const base = Math.floor(z / SLICE_LEN) * SLICE_LEN;
       chunk0.position.z = base;
       chunk1.position.z = z - base < SLICE_LEN / 2 ? base - SLICE_LEN : base + SLICE_LEN;
-      // Pindahkan contoh traffic mengikuti siklus 500 m agar tetap terlihat saat berulang
       trafficGroup.position.z = base;
+      rollingLights.update(z, lightingStage === 'full' && (!benchOv || benchOv.pt));
     },
-    setClayMode(enabled: boolean, playerModel?: THREE.Object3D | null) {
-      clayActive = enabled;
-      applyClayOverride(trafficGroup, enabled);
-      if (playerModel) applyClayOverride(playerModel, enabled);
+    setMaterialsEnabled(usePbr: boolean, playerModel?: THREE.Object3D | null) {
+      pbrActive = usePbr;
+      sliceGroup.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.userData.isLampHead) {
+          m.material = pbrActive ? (lightingStage !== 'off' ? pbr.lampHead : pbr.metal) : CLAY_MATERIALS.metal;
+          return;
+        }
+        const pair = m.userData.matPair as { clay: THREE.Material; pbr: THREE.Material } | undefined;
+        if (pair) m.material = usePbr ? pair.pbr : pair.clay;
+      });
+      for (const t of loadedTraffic) applyClayOverride(t, !usePbr);
+      if (playerModel) applyClayOverride(playerModel, !usePbr);
+    },
+    setLightingEnabled(enabled: boolean) {
+      lightingStage = enabled ? 'full' : 'off';
+      applyLightingState();
+    },
+    setLightingStage(stage: 'off' | 'sky' | 'pool' | 'full') {
+      lightingStage = stage;
+      applyLightingState();
+    },
+    setBenchOverrides(opts: { ibl: boolean; pt: boolean; fog: boolean } | null) {
+      benchOv = opts;
+      applyLightingState();
+    },
+    setContactShadowVisible(visible: boolean) {
+      shadowGroup.visible = visible;
+    },
+    setBraking(braking: boolean) {
+      pbr.taillight.emissiveIntensity = braking ? 4.5 : 1.4;
     },
   };
 }

@@ -1,4 +1,5 @@
 import type * as THREE from 'three/webgpu';
+import type { GraphicsPreset } from '../render/pipeline';
 import type { ActiveBackend } from '../render/renderer';
 
 export interface Metrics {
@@ -8,12 +9,21 @@ export interface Metrics {
   /** rad */ slipRear: number;
   slipRatio: number;
   layer31Ms: number | null;
+  contactShadow: boolean;
+  aoEnabled: boolean;
+  materialsEnabled: boolean;
+  lightingEnabled: boolean;
+  preset: GraphicsPreset;
+  pixelRatio: number;
 }
 
 const DEG = 180 / Math.PI;
-const zero = (): Metrics => ({ yawRate: 0, beta: 0, slipFront: 0, slipRear: 0, slipRatio: 0, layer31Ms: null });
+const zero = (): Metrics => ({
+  yawRate: 0, beta: 0, slipFront: 0, slipRear: 0, slipRatio: 0,
+  layer31Ms: null, contactShadow: true, aoEnabled: false, materialsEnabled: true, lightingEnabled: true, preset: 'high', pixelRatio: 1,
+});
 
-/** Overlay debug: backend, fps, frame/cpu/gpu time, draw call, segitiga, slip dan yaw rate. Toggle F3. */
+/** Overlay debug: backend, fps, frame/cpu/gpu time (AO on/off), draw call, segitiga, slip dan yaw rate. Toggle F3. */
 export class DebugOverlay {
   private frames = 0;
   private acc = 0;
@@ -23,6 +33,17 @@ export class DebugOverlay {
   private gpuSum = 0;
   private gpuCount = 0;
   private gpuWorst = 0;
+  private gpuAoOnSum = 0;
+  private gpuAoOnCount = 0;
+  private gpuAoOffSum = 0;
+  private gpuAoOffCount = 0;
+  private gpu34OnSum = 0;
+  private gpu34OnCount = 0;
+  private gpu34OffSum = 0;
+  private gpu34OffCount = 0;
+  private aoBreakdown = '';
+  private l34Breakdown = '';
+  private gpuSupported: boolean | null = null;
   private lastText = '';
   private cur = zero();
   private peak = zero();
@@ -35,11 +56,38 @@ export class DebugOverlay {
 
   setVisible(v: boolean): void { this.el.style.display = v ? '' : 'none'; }
 
-  recordGpu(ms: number): void {
+  setAoBreakdown(text: string): void {
+    this.aoBreakdown = text;
+  }
+
+  set34Breakdown(text: string): void {
+    this.l34Breakdown = text;
+  }
+
+  recordGpu(ms: number | null, aoEnabled: boolean, lightingEnabled = true): void {
+    if (ms === null) {
+      if (this.gpuSupported === null) this.gpuSupported = false;
+      return;
+    }
     if (!Number.isFinite(ms) || ms < 0) return;
+    this.gpuSupported = true;
     this.gpuSum += ms;
     this.gpuCount++;
     this.gpuWorst = Math.max(this.gpuWorst, ms);
+    if (aoEnabled) {
+      this.gpuAoOnSum = this.gpuAoOnSum * 0.92 + ms;
+      this.gpuAoOnCount = this.gpuAoOnCount * 0.92 + 1;
+    } else {
+      this.gpuAoOffSum = this.gpuAoOffSum * 0.92 + ms;
+      this.gpuAoOffCount = this.gpuAoOffCount * 0.92 + 1;
+    }
+    if (lightingEnabled) {
+      this.gpu34OnSum = this.gpu34OnSum * 0.92 + ms;
+      this.gpu34OnCount = this.gpu34OnCount * 0.92 + 1;
+    } else {
+      this.gpu34OffSum = this.gpu34OffSum * 0.92 + ms;
+      this.gpu34OffCount = this.gpu34OffCount * 0.92 + 1;
+    }
   }
 
   /** dtMs = waktu antar frame sebenarnya, cpuMs = waktu eksekusi CPU di main thread. */
@@ -61,18 +109,29 @@ export class DebugOverlay {
     const cpu = this.cpuSum / this.frames;
     const gpuStr = this.gpuCount > 0
       ? `${(this.gpuSum / this.gpuCount).toFixed(2)} (maks ${this.gpuWorst.toFixed(2)})`
-      : 'n/a';
+      : this.gpuSupported === false ? 'tidak tersedia' : 'mengukur...';
+    const aoOffStr = this.gpuAoOffCount > 0.1 ? (this.gpuAoOffSum / this.gpuAoOffCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
+    const aoOnStr = this.gpuAoOnCount > 0.1 ? (this.gpuAoOnSum / this.gpuAoOnCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
+    const l34OffStr = this.gpu34OffCount > 0.1 ? (this.gpu34OffSum / this.gpu34OffCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
+    const l34OnStr = this.gpu34OnCount > 0.1 ? (this.gpu34OnSum / this.gpu34OnCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
     const drawCalls = i.render.drawCalls ?? i.render.calls;
     const f = (v: number, d = 1) => v.toFixed(d).padStart(7);
     const text = [
-      `backend      ${this.backend}`,
+      `backend      ${this.backend} (dpr ${c.pixelRatio.toFixed(2)})`,
       `fps          ${fps.toFixed(0)}`,
       `frame ms     ${ms.toFixed(1)} (maks ${this.worst.toFixed(1)})`,
       `cpu ms       ${cpu.toFixed(2)} (maks ${this.cpuWorst.toFixed(2)})`,
       `gpu ms       ${gpuStr}`,
+      `gpu AO ms    off ${aoOffStr} | on ${aoOnStr}`,
+      `gpu 3.4 ms   off ${l34OffStr} | on ${l34OnStr}`,
+      ...(this.aoBreakdown ? [`AO pecahan   ${this.aoBreakdown}`] : []),
+      ...(this.l34Breakdown ? [`3.4 ukur\n${this.l34Breakdown}`] : []),
       `draw calls   ${drawCalls}`,
       `segitiga     ${i.render.triangles}`,
       `3.1 mesh ms  ${c.layer31Ms === null ? 'off' : c.layer31Ms.toFixed(2)}`,
+      `3.2 shd/ao   ${c.contactShadow ? 'on' : 'off'}/${c.aoEnabled ? 'on' : 'off'} (${c.preset})`,
+      `3.3 mat      ${c.materialsEnabled ? 'on (PBR)' : 'off (Clay)'}`,
+      `3.4 light    ${c.lightingEnabled ? 'on (Malam)' : 'off (Netral)'}`,
       `                 kini  puncak`,
       `yaw rate °/s ${f(c.yawRate * DEG)} ${f(p.yawRate * DEG)}`,
       `slip bodi °  ${f(c.beta * DEG)} ${f(p.beta * DEG)}`,
@@ -85,6 +144,5 @@ export class DebugOverlay {
     this.cpuSum = 0; this.cpuWorst = 0;
     this.gpuSum = 0; this.gpuCount = 0; this.gpuWorst = 0;
     this.peak = zero();
-    this.peak.layer31Ms = null;
   }
 }
