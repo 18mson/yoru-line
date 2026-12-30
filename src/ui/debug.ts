@@ -22,7 +22,7 @@ export interface Metrics {
 const DEG = 180 / Math.PI;
 const zero = (): Metrics => ({
   yawRate: 0, beta: 0, slipFront: 0, slipRear: 0, slipRatio: 0,
-  layer31Ms: null, contactShadow: true, aoEnabled: false, materialsEnabled: true, lightingEnabled: true, reflectionMode: 'planar', preset: 'high', pixelRatio: 1,
+  layer31Ms: null, contactShadow: true, aoEnabled: false, materialsEnabled: true, lightingEnabled: true, reflectionMode: 'mirror', preset: 'high', pixelRatio: 1,
 });
 
 /** Overlay debug: backend, fps, frame/cpu/gpu time (AO on/off), draw call, segitiga, slip dan yaw rate. Toggle F3. */
@@ -49,6 +49,7 @@ export class DebugOverlay {
   private gpu35OffCount = 0;
   private aoBreakdown = '';
   private l34Breakdown = '';
+  private l35Breakdown = '';
   private gpuSupported: boolean | null = null;
   private lastText = '';
   private cur = zero();
@@ -68,6 +69,10 @@ export class DebugOverlay {
 
   set34Breakdown(text: string): void {
     this.l34Breakdown = text;
+  }
+
+  set35Breakdown(text: string): void {
+    this.l35Breakdown = text;
   }
 
   recordGpu(ms: number | null, aoEnabled: boolean, lightingEnabled = true, reflOn = true): void {
@@ -142,13 +147,14 @@ export class DebugOverlay {
       `gpu 3.5 ms   off ${l35OffStr} | on ${l35OnStr}`,
       ...(this.aoBreakdown ? [`AO pecahan   ${this.aoBreakdown}`] : []),
       ...(this.l34Breakdown ? [`3.4 ukur\n${this.l34Breakdown}`] : []),
+      ...(this.l35Breakdown ? [`3.5 ukur\n${this.l35Breakdown}`] : []),
       `draw calls   ${drawCalls}`,
       `segitiga     ${i.render.triangles}`,
       `3.1 mesh ms  ${c.layer31Ms === null ? 'off' : c.layer31Ms.toFixed(2)}`,
       `3.2 shd/ao   ${c.contactShadow ? 'on' : 'off'}/${c.aoEnabled ? 'on' : 'off'} (${c.preset})`,
       `3.3 mat      ${c.materialsEnabled ? 'on (PBR)' : 'off (Clay)'}`,
       `3.4 light    ${c.lightingEnabled ? 'on (Malam)' : 'off (Netral)'}`,
-      `3.5 refl     ${c.reflectionMode === 'off' ? 'off' : c.reflectionMode === 'planar' ? 'on (Planar 0.3x)' : 'on (Analitik)'}`,
+      `3.5 refl     ${c.reflectionMode === 'off' ? 'off' : c.reflectionMode === 'mirror' ? 'on (Cermin)' : 'on (Analitik)'}`,
       `                 kini  puncak`,
       `yaw rate °/s ${f(c.yawRate * DEG)} ${f(p.yawRate * DEG)}`,
       `slip bodi °  ${f(c.beta * DEG)} ${f(p.beta * DEG)}`,

@@ -1,11 +1,10 @@
 import * as THREE from 'three/webgpu';
-import { reflector } from 'three/tsl';
 import { loadCar } from '../assets/loader';
 import { MANIFEST, type AssetId } from '../assets/manifest';
 import { HIGHWAY, OUTER_BARRIER_X, leftLaneCenterX, rightLaneCenterX } from '../road/slice500';
 import { createContactShadowMesh } from './contactShadow';
 import { createNightBackgroundNode, createNightIBL, RollingStreetLights } from './lighting34';
-import { createPbrMaterials, upgradeCarMaterials, type PbrMaterialSet } from './materials33';
+import { createCurvedTaillightBarGeometry, createPbrMaterials, MIRROR_STRETCH_Y, upgradeCarMaterials, type PbrMaterialSet } from './materials33';
 
 const SLICE_LEN = HIGHWAY.sliceLen;
 
@@ -37,15 +36,25 @@ function tagMat(mesh: THREE.Mesh, clay: THREE.Material, pbr: THREE.Material, use
   return mesh;
 }
 
+interface TransformItem {
+  x: number;
+  y: number;
+  z: number;
+  sx?: number;
+  sy?: number;
+  sz?: number;
+  ry?: number;
+}
+
 function addInstanced(
   parent: THREE.Object3D,
   geo: THREE.BufferGeometry,
   clay: THREE.Material,
   pbr: THREE.Material,
   usePbr: boolean,
-  transforms: { x: number; y: number; z: number; sx?: number; sy?: number; sz?: number; ry?: number }[],
-): void {
-  if (transforms.length === 0) return;
+  transforms: TransformItem[],
+): THREE.InstancedMesh | null {
+  if (transforms.length === 0) return null;
   const m = new THREE.InstancedMesh(geo, usePbr ? pbr : clay, transforms.length);
   m.userData.matPair = { clay, pbr };
   const d = new THREE.Object3D();
@@ -58,26 +67,116 @@ function addInstanced(
     m.setMatrixAt(i, d.matrix);
   }
   parent.add(m);
+  return m;
 }
 
-/** Layer render khusus jalan/marka/contact shadow agar dilewati oleh pass refleksi planar. */
-export const ROAD_ONLY_LAYER = 2;
+function addMirrorInstanced(
+  parent: THREE.Object3D,
+  geo: THREE.BufferGeometry,
+  mat: THREE.Material,
+  transforms: TransformItem[],
+  renderOrder: number,
+): THREE.InstancedMesh | null {
+  if (transforms.length === 0) return null;
+  const m = new THREE.InstancedMesh(geo, mat, transforms.length);
+  m.renderOrder = renderOrder;
+  const d = new THREE.Object3D();
+  for (let i = 0; i < transforms.length; i++) {
+    const t = transforms[i];
+    d.position.set(t.x, -t.y, t.z);
+    d.scale.set(t.sx ?? 1, -(t.sy ?? 1), t.sz ?? 1);
+    d.rotation.set(0, t.ry ?? 0, 0);
+    d.updateMatrix();
+    m.setMatrixAt(i, d.matrix);
+  }
+  parent.add(m);
+  return m;
+}
+
+/** Jarak minimum cakupan di belakang mobil (m); cakupan depan selalu >= 500 - BACK_MARGIN = 470 m. */
+const BACK_MARGIN = 30;
+
+interface SliceLayout {
+  barrierOccluders: TransformItem[];
+  postOccluders: TransformItem[];
+  nearB: TransformItem[];
+  midB: TransformItem[];
+  farB: TransformItem[];
+}
+
+function createSliceLayout(): SliceLayout {
+  const rnd = mulberry32(2026);
+  const barrierOccluders: TransformItem[] = [
+    { x: 0, y: 0.125, z: SLICE_LEN / 2, sx: HIGHWAY.medianHalfW * 2, sy: 0.25, sz: SLICE_LEN },
+    { x: 0, y: 0.25 + (HIGHWAY.medianH - 0.25) / 2, z: SLICE_LEN / 2, sx: 0.28, sy: HIGHWAY.medianH - 0.25, sz: SLICE_LEN },
+  ];
+  const postOccluders: TransformItem[] = [];
+  const grSegs: [number, number][] = [[0, 125], [375, 500]];
+  for (const [z0, z1] of grSegs) {
+    const len = z1 - z0;
+    const mid = (z0 + z1) / 2;
+    for (const s of [1, -1]) {
+      barrierOccluders.push({ x: s * (OUTER_BARRIER_X + 0.07), y: 0.58, z: mid, sx: 0.14, sy: 0.28, sz: len });
+      for (let z = z0 + 1.25; z < z1; z += 2.5) {
+        postOccluders.push({ x: s * (OUTER_BARRIER_X + 0.12), y: HIGHWAY.guardrailH / 2, z, sx: 0.12, sy: HIGHWAY.guardrailH, sz: 0.12 });
+      }
+    }
+  }
+  for (const s of [1, -1]) {
+    barrierOccluders.push({ x: s * (OUTER_BARRIER_X + 0.16), y: HIGHWAY.soundBarrierH / 2, z: 250, sx: 0.18, sy: HIGHWAY.soundBarrierH, sz: 250 });
+    for (let z = 125; z <= 375; z += 5) {
+      postOccluders.push({ x: s * (OUTER_BARRIER_X + 0.28), y: HIGHWAY.soundBarrierH / 2, z, sx: 0.18, sy: HIGHWAY.soundBarrierH + 0.1, sz: 0.22 });
+    }
+  }
+  const nearB: TransformItem[] = [];
+  const midB: TransformItem[] = [];
+  const farB: TransformItem[] = [];
+  const pushBuilding = (
+    arr: TransformItem[], side: number, minX: number, maxX: number, minH: number, maxH: number, z: number,
+  ) => {
+    const w = 12 + rnd() * 14;
+    const d = 14 + rnd() * 18;
+    const h = minH + rnd() * (maxH - minH);
+    const dist = minX + rnd() * (maxX - minX) + w * 0.5;
+    arr.push({ x: side * dist, y: h / 2 - 10, z, sx: w, sy: h, sz: d });
+  };
+  for (const side of [1, -1]) {
+    for (let z = 15; z < SLICE_LEN; z += 25) pushBuilding(nearB, side, 22, 34, 20, 48, z + rnd() * 6);
+    for (let z = 20; z < SLICE_LEN; z += 31.25) pushBuilding(midB, side, 48, 88, 38, 88, z + rnd() * 8);
+    for (let z = 25; z < SLICE_LEN; z += 41.6) pushBuilding(farB, side, 108, 185, 65, 145, z + rnd() * 12);
+  }
+  return { barrierOccluders, postOccluders, nearB, midB, farB };
+}
+
+/** Bangun potongan cermin Y=0 (okluder depth-only; emitor lampu belakang ada di traffic & player). */
+function buildMirrorChunk(layout: SliceLayout, pbr: PbrMaterialSet): THREE.Group {
+  const g = new THREE.Group();
+  const unitBox = new THREE.BoxGeometry(1, 1, 1);
+
+  // Okluder cermin (renderOrder 0): pembatas tengah, guardrail, peredam suara
+  addMirrorInstanced(g, unitBox, pbr.mirrorOccluder, layout.barrierOccluders, 0);
+  addMirrorInstanced(g, unitBox, pbr.mirrorOccluder, layout.postOccluders, 0);
+
+  return g;
+}
 
 /** Bangun satu potongan jalan tol 500 m (z = 0..500) beserta pembatas, lampu, gantry, dan gedung. */
-function buildSliceChunk(pbr: PbrMaterialSet, usePbr: boolean, usePlanarRefl: boolean): THREE.Group {
+function buildSliceChunk(
+  layout: SliceLayout,
+  pbr: PbrMaterialSet,
+  usePbr: boolean,
+): THREE.Group {
   const g = new THREE.Group();
-  const rnd = mulberry32(2026);
   const deckW = OUTER_BARRIER_X * 2 + 1.4; // 28.05 m
 
-  // 1. Dek jalan layang (layer 2 -> dilewati pass refleksi)
+  // 1. Dek jalan layang
   const deck = tagMat(
     new THREE.Mesh(new THREE.BoxGeometry(deckW, HIGHWAY.deckThickness, SLICE_LEN), CLAY_MATERIALS.road),
     CLAY_MATERIALS.road,
-    usePlanarRefl ? pbr.roadRefl : pbr.road,
+    pbr.road,
     usePbr,
   );
   deck.position.set(0, -HIGHWAY.deckThickness / 2, SLICE_LEN / 2);
-  deck.layers.set(ROAD_ONLY_LAYER);
   deck.userData.isRoadDeck = true;
   g.add(deck);
 
@@ -85,7 +184,6 @@ function buildSliceChunk(pbr: PbrMaterialSet, usePbr: boolean, usePlanarRefl: bo
   const joints: { x: number; y: number; z: number }[] = [];
   for (let z = 12.5; z < SLICE_LEN; z += 25) joints.push({ x: 0, y: 0.006, z });
   addInstanced(g, new THREE.BoxGeometry(OUTER_BARRIER_X * 2, 0.01, 0.11), CLAY_MATERIALS.concrete, pbr.joint, usePbr, joints);
-  g.children[g.children.length - 1].layers.set(ROAD_ONLY_LAYER);
 
   // Marka lajur (tepi solid + garis putus-putus, layer 2)
   const edgeX = [
@@ -102,7 +200,6 @@ function buildSliceChunk(pbr: PbrMaterialSet, usePbr: boolean, usePlanarRefl: bo
       usePbr,
     );
     line.position.set(x, 0.008, SLICE_LEN / 2);
-    line.layers.set(ROAD_ONLY_LAYER);
     g.add(line);
   }
   const dashX = [
@@ -116,7 +213,6 @@ function buildSliceChunk(pbr: PbrMaterialSet, usePbr: boolean, usePlanarRefl: bo
     for (const x of dashX) dashes.push({ x, y: 0.008, z });
   }
   addInstanced(g, new THREE.BoxGeometry(0.14, 0.015, 4), CLAY_MATERIALS.marking, pbr.marking, usePbr, dashes);
-  g.children[g.children.length - 1].layers.set(ROAD_ONLY_LAYER);
 
   // Pilar beton di bawah dek tiap 25 m (layer 2)
   const piers: { x: number; y: number; z: number }[] = [];
@@ -125,7 +221,6 @@ function buildSliceChunk(pbr: PbrMaterialSet, usePbr: boolean, usePlanarRefl: bo
     piers.push({ x: -6.5, y: -HIGHWAY.deckThickness - 9, z });
   }
   addInstanced(g, new THREE.BoxGeometry(2.2, 18, 2.2), CLAY_MATERIALS.concrete, pbr.concrete, usePbr, piers);
-  g.children[g.children.length - 1].layers.set(ROAD_ONLY_LAYER);
 
   // 2. Pembatas tengah (median barrier) di X = 0
   const medBase = tagMat(
@@ -222,30 +317,12 @@ function buildSliceChunk(pbr: PbrMaterialSet, usePbr: boolean, usePlanarRefl: bo
   addInstanced(g, new THREE.BoxGeometry(spanX, 0.8, 0.55), CLAY_MATERIALS.metal, pbr.metal, usePbr, gantryBeams);
   addInstanced(g, new THREE.BoxGeometry(1, 1, 0.12), CLAY_MATERIALS.concrete, pbr.sign, usePbr, gantrySigns);
 
-  // 7. Gedung kota 3 lapis jarak (material dipakai bersama antar seluruh gedung tiap lapis)
-  const nearB: { x: number; y: number; z: number; sx: number; sy: number; sz: number }[] = [];
-  const midB: typeof nearB = [];
-  const farB: typeof nearB = [];
-  const pushBuilding = (
-    arr: typeof nearB, side: number, minX: number, maxX: number, minH: number, maxH: number, z: number,
-  ) => {
-    const w = 12 + rnd() * 14;
-    const d = 14 + rnd() * 18;
-    const h = minH + rnd() * (maxH - minH);
-    const dist = minX + rnd() * (maxX - minX) + w * 0.5;
-    arr.push({ x: side * dist, y: h / 2 - 10, z, sx: w, sy: h, sz: d });
-  };
-  for (const side of [1, -1]) {
-    for (let z = 15; z < SLICE_LEN; z += 25) pushBuilding(nearB, side, 22, 34, 20, 48, z + rnd() * 6);
-    for (let z = 20; z < SLICE_LEN; z += 31.25) pushBuilding(midB, side, 48, 88, 38, 88, z + rnd() * 8);
-    for (let z = 25; z < SLICE_LEN; z += 41.6) pushBuilding(farB, side, 108, 185, 65, 145, z + rnd() * 12);
-  }
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
-  addInstanced(g, unitBox, CLAY_MATERIALS.buildingNear, pbr.buildingNear, usePbr, nearB);
+  addInstanced(g, unitBox, CLAY_MATERIALS.buildingNear, pbr.buildingNear, usePbr, layout.nearB);
   g.children[g.children.length - 1].userData.isBuilding = true;
-  addInstanced(g, unitBox, CLAY_MATERIALS.buildingMid, pbr.buildingMid, usePbr, midB);
+  addInstanced(g, unitBox, CLAY_MATERIALS.buildingMid, pbr.buildingMid, usePbr, layout.midB);
   g.children[g.children.length - 1].userData.isBuilding = true;
-  addInstanced(g, unitBox, CLAY_MATERIALS.buildingFar, pbr.buildingFar, usePbr, farB);
+  addInstanced(g, unitBox, CLAY_MATERIALS.buildingFar, pbr.buildingFar, usePbr, layout.farB);
   g.children[g.children.length - 1].userData.isBuilding = true;
 
   return g;
@@ -270,32 +347,30 @@ export function applyClayOverride(root: THREE.Object3D, enable: boolean): void {
   });
 }
 
-export type ReflectionMode = 'off' | 'planar' | 'analytic';
+export type ReflectionMode = 'off' | 'mirror' | 'analytic';
 
 export interface Slice31World {
   scene: THREE.Scene;
+  mirrorScene: THREE.Scene;
   sliceGroup: THREE.Group;
   trafficGroup: THREE.Group;
   taillightMat: THREE.MeshStandardMaterial;
-  reflRawNode: THREE.TextureNode;
-  reflBlurredNode: THREE.TextureNode | null;
   updateLoop: (z: number) => void;
+  updatePlayerMirror: (x: number, z: number, psi: number, pitch: number, roll: number) => void;
   setMaterialsEnabled: (usePbr: boolean, playerModel?: THREE.Object3D | null) => void;
   setLightingEnabled: (enabled: boolean) => void;
   setLightingStage: (stage: 'off' | 'sky' | 'pool' | 'full') => void;
   setBenchOverrides: (opts: { ibl: boolean; pt: boolean; fog: boolean } | null) => void;
   setReflectionMode: (mode: ReflectionMode) => void;
-  setReflectionDebug: (opts: { noNormal: boolean; constRough: boolean; noWindows: boolean }) => void;
   setContactShadowVisible: (visible: boolean) => void;
   setBraking: (braking: boolean) => void;
 }
 
 export function buildSlice31World(
   renderer: THREE.WebGPURenderer,
-  camera: THREE.PerspectiveCamera,
   initialUsePbr = true,
   initialUseLighting = true,
-  initialReflMode: ReflectionMode = 'planar',
+  initialReflMode: ReflectionMode = 'mirror',
 ): Slice31World {
   const scene = new THREE.Scene();
   const neutralBg = new THREE.Color(0x1a1e24);
@@ -314,36 +389,24 @@ export function buildSlice31World(
 
   const rollingLights = new RollingStreetLights(scene);
 
-  // Reflektor planar bidang datar Y=0 (Opsi B): resolusi 0.3x, tanpa bounces; blur diurus GaussianBlurNode
-  const refl = reflector({ resolutionScale: 0.3, bounces: false, generateMipmaps: false });
-  refl.target.rotation.x = -Math.PI / 2;
-  scene.add(refl.target);
-  const vCam = refl.reflector.getVirtualCamera(camera);
-  vCam.layers.disable(ROAD_ONLY_LAYER);
-
-  const pbr = createPbrMaterials(refl);
+  const pbr = createPbrMaterials();
   let pbrActive = initialUsePbr;
   let lightingStage: 'off' | 'sky' | 'pool' | 'full' = initialUseLighting ? 'full' : 'off';
   let reflMode: ReflectionMode = initialReflMode;
-  let reflNoWindows = true;
   let benchOv: { ibl: boolean; pt: boolean; fog: boolean } | null = null;
 
+  const layout = createSliceLayout();
   const sliceGroup = new THREE.Group();
-  const chunk0 = buildSliceChunk(pbr, pbrActive, reflMode === 'planar');
-  const chunk1 = buildSliceChunk(pbr, pbrActive, reflMode === 'planar');
+  const chunk0 = buildSliceChunk(layout, pbr, pbrActive);
+  const chunk1 = buildSliceChunk(layout, pbr, pbrActive);
   sliceGroup.add(chunk0, chunk1);
   scene.add(sliceGroup);
 
-  // Mask jendela ditetapkan per gedung tepat sebelum gedung digambar, bukan di level scene:
-  // pass refleksi berjalan di tengah pass utama, jadi callback scene-level akan bocor ke objek sesudahnya.
-  sliceGroup.traverse((o) => {
-    if (!o.userData.isBuilding) return;
-    o.onBeforeRender = (_r, _s, cam) => {
-      const inRefl = cam === vCam;
-      pbr.isReflPass.value = inRefl ? 1.0 : 0.0;
-      pbr.winReflMask.value = inRefl && reflNoWindows ? 0.0 : 1.0;
-    };
-  });
+  const mirrorScene = new THREE.Scene();
+  mirrorScene.scale.y = MIRROR_STRETCH_Y;
+  const mirrorChunk0 = buildMirrorChunk(layout, pbr);
+  const mirrorChunk1 = buildMirrorChunk(layout, pbr);
+  mirrorScene.add(mirrorChunk0, mirrorChunk1);
 
   const trafficGroup = new THREE.Group();
   scene.add(trafficGroup);
@@ -361,12 +424,77 @@ export function buildSlice31World(
     { id: 'car.pickup', x: rightLaneCenterX(2), z: 195, ry: Math.PI, tl: { x: 0.47, y: 0.78, z: -2.48 } },
   ];
 
+  const mirrorTrafficGroup = new THREE.Group();
+  mirrorScene.add(mirrorTrafficGroup);
+  const mirrorTrafficOccTransforms: TransformItem[] = [];
+  const mirrorTrafficTlTransforms: TransformItem[] = [];
+  for (const s of samples) {
+    const [w, h, l] = MANIFEST[s.id].size;
+    const c = Math.cos(s.ry);
+    const sn = Math.sin(s.ry);
+    // Geser okluder bodi 0.2 m ke depan (+Z lokal) agar tidak menimpa / z-fighting dengan lampu belakang
+    mirrorTrafficOccTransforms.push({
+      x: s.x + 0.2 * sn,
+      y: h / 2,
+      z: s.z + 0.2 * c,
+      sx: w,
+      sy: h,
+      sz: Math.max(0.5, l - 0.3),
+      ry: s.ry,
+    });
+    for (const side of [-1, 1]) {
+      const lx = side * s.tl.x;
+      const lz = s.tl.z - 0.04;
+      mirrorTrafficTlTransforms.push({
+        x: s.x + lx * c + lz * sn,
+        y: s.tl.y,
+        z: s.z - lx * sn + lz * c,
+        ry: s.ry,
+      });
+    }
+  }
+  addMirrorInstanced(mirrorTrafficGroup, new THREE.BoxGeometry(1, 1, 1), pbr.mirrorOccluder, mirrorTrafficOccTransforms, 0);
+  addMirrorInstanced(mirrorTrafficGroup, new THREE.BoxGeometry(0.76, 0.36, 0.06), pbr.mirrorTrafficTaillight, mirrorTrafficTlTransforms, 1);
+
+  const mirrorPlayerCar = new THREE.Group();
+  const mirrorPlayerBody = new THREE.Group();
+  mirrorPlayerCar.add(mirrorPlayerBody);
+  const [mpw, mph, mpl] = MANIFEST['car.player'].size;
+  const mirrorPlayerOcc = new THREE.Mesh(new THREE.BoxGeometry(mpw, mph, Math.max(0.5, mpl - 0.3)), pbr.mirrorOccluder);
+  mirrorPlayerOcc.position.set(0, -(mph / 2), 0.2);
+  mirrorPlayerOcc.scale.set(1, -1, 1);
+  mirrorPlayerOcc.renderOrder = 0;
+  const mirrorPlayerTl = new THREE.Mesh(createCurvedTaillightBarGeometry(), pbr.mirrorTaillight);
+  mirrorPlayerTl.scale.set(1, -2.2, 1);
+  mirrorPlayerTl.renderOrder = 1;
+  mirrorPlayerBody.add(mirrorPlayerOcc, mirrorPlayerTl);
+  mirrorScene.add(mirrorPlayerCar);
+
+  const setStencil = (mat: THREE.Material, write: boolean, ref: number) => {
+    mat.stencilWrite = write;
+    if (write) {
+      mat.stencilFunc = THREE.AlwaysStencilFunc;
+      mat.stencilRef = ref;
+      mat.stencilFail = THREE.KeepStencilOp;
+      mat.stencilZFail = THREE.KeepStencilOp;
+      mat.stencilZPass = THREE.ReplaceStencilOp;
+    }
+  };
+  const applyOccluderStencil = (root: THREE.Object3D, enable: boolean) => {
+    root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats) setStencil(mat, enable, 0);
+    });
+  };
+
+  let playerRootRef: THREE.Object3D | null = null;
   const loadedTraffic: THREE.Object3D[] = [];
   for (const s of samples) {
     const [w, , l] = MANIFEST[s.id].size;
     const shd = createContactShadowMesh(w, l);
     shd.userData.isContactShadow = true;
-    shd.layers.set(ROAD_ONLY_LAYER);
     shd.position.set(s.x, shd.position.y, s.z);
     shd.rotation.y = s.ry;
     shadowGroup.add(shd);
@@ -383,6 +511,7 @@ export function buildSlice31World(
       loaded.root.position.set(s.x, 0, s.z);
       loaded.root.rotation.y = s.ry;
       applyClayOverride(loaded.root, !pbrActive);
+      applyOccluderStencil(loaded.root, reflMode === 'mirror' && pbrActive && lightingStage !== 'off');
       trafficGroup.add(loaded.root);
       loadedTraffic.push(loaded.root);
     });
@@ -418,12 +547,23 @@ export function buildSlice31World(
     const poolBase = reflMode === 'off' ? 0.28 : 0.12;
     pbr.roadPoolIntensity.value = pbrActive && isPool ? poolBase : 0;
     pbr.roadAnalyticIntensity.value = pbrActive && isSky && reflMode === 'analytic' ? 1.0 : 0.0;
+
+    const mirrorStencil = reflMode === 'mirror' && pbrActive && isSky;
+    setStencil(pbr.road, mirrorStencil, 1);
+    for (const occMat of [
+      pbr.concrete, pbr.metal, pbr.buildingNear, pbr.buildingMid, pbr.buildingFar,
+      pbr.sign, pbr.lampHead, pbr.trafficTaillight, pbr.taillight,
+    ]) {
+      setStencil(occMat, mirrorStencil, 0);
+    }
+    applyOccluderStencil(shadowGroup, mirrorStencil);
+    for (const t of loadedTraffic) applyOccluderStencil(t, mirrorStencil);
+    if (playerRootRef) applyOccluderStencil(playerRootRef, mirrorStencil);
+
     sliceGroup.traverse((o) => {
       if (o.userData.isRoadDeck) {
         const m = o as THREE.Mesh;
-        const pbrRoad = reflMode === 'planar' && isSky ? pbr.roadRefl : pbr.road;
-        m.userData.matPair = { clay: CLAY_MATERIALS.road, pbr: pbrRoad };
-        m.material = pbrActive ? pbrRoad : CLAY_MATERIALS.road;
+        m.renderOrder = mirrorStencil ? -1 : 0;
       }
       if (o.userData.isLampHead) {
         (o as THREE.Mesh).material = pbrActive
@@ -436,20 +576,31 @@ export function buildSlice31World(
 
   return {
     scene,
+    mirrorScene,
     sliceGroup,
     trafficGroup,
     taillightMat: pbr.taillight,
-    reflRawNode: refl,
-    reflBlurredNode: pbr.reflBlurredNode,
     updateLoop(z: number) {
       const base = Math.floor(z / SLICE_LEN) * SLICE_LEN;
       chunk0.position.z = base;
-      chunk1.position.z = z - base < SLICE_LEN / 2 ? base - SLICE_LEN : base + SLICE_LEN;
+      // Jendela cakupan selalu 2 potongan (1000 m). Perpindahan hanya saat potongan depan
+      // berjarak >= SLICE_LEN - BACK_MARGIN = 470 m di depan (>= fog far 460 m) dan
+      // potongan belakang tersisa >= BACK_MARGIN di belakang mobil (di luar pandangan kamera).
+      chunk1.position.z = z - base < BACK_MARGIN ? base - SLICE_LEN : base + SLICE_LEN;
       trafficGroup.position.z = base;
+      mirrorChunk0.position.z = chunk0.position.z;
+      mirrorChunk1.position.z = chunk1.position.z;
+      mirrorTrafficGroup.position.z = base;
       rollingLights.update(z, lightingStage === 'full' && (!benchOv || benchOv.pt));
+    },
+    updatePlayerMirror(x: number, z: number, psi: number, pitch: number, roll: number) {
+      mirrorPlayerCar.position.set(x, 0, z);
+      mirrorPlayerCar.rotation.y = psi;
+      mirrorPlayerBody.rotation.set(-pitch, 0, -roll);
     },
     setMaterialsEnabled(usePbr: boolean, playerModel?: THREE.Object3D | null) {
       pbrActive = usePbr;
+      if (playerModel !== undefined) playerRootRef = playerModel;
       sliceGroup.traverse((o) => {
         const m = o as THREE.Mesh;
         if (m.userData.isLampHead) {
@@ -479,16 +630,13 @@ export function buildSlice31World(
       reflMode = mode;
       applyLightingState();
     },
-    setReflectionDebug(opts: { noNormal: boolean; constRough: boolean; noWindows: boolean }) {
-      pbr.reflNormDistort.value = opts.noNormal ? 0.0 : 1.0;
-      pbr.reflConstRough.value = opts.constRough ? 1.0 : 0.0;
-      reflNoWindows = opts.noWindows;
-    },
     setContactShadowVisible(visible: boolean) {
       shadowGroup.visible = visible;
     },
     setBraking(braking: boolean) {
-      pbr.taillight.emissiveIntensity = braking ? 4.5 : 1.4;
+      const val = braking ? 4.5 : 1.4;
+      pbr.taillight.emissiveIntensity = val;
+      pbr.mirrorTaillightIntensity.value = val;
     },
   };
 }

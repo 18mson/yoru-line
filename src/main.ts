@@ -3,9 +3,9 @@ import { initAssetLoader, loadCar, parseGlb, type LoadedCar } from './assets/loa
 import { MANIFEST } from './assets/manifest';
 import { DEFAULT_TUNING, bodySlip, clamp } from './physics/car';
 import { createContactShadowMesh } from './render/contactShadow';
-import { createScenePipeline, type AoStage, type GraphicsPreset, type ReflDebugView } from './render/pipeline';
+import { createScenePipeline, type AoStage, type GraphicsPreset } from './render/pipeline';
 import { computePixelRatio, createRenderer } from './render/renderer';
-import { ROAD_ONLY_LAYER, applyClayOverride, buildSlice31World, type ReflectionMode } from './render/slice31';
+import { applyClayOverride, buildSlice31World, type ReflectionMode } from './render/slice31';
 import { createCurvedTaillightBarGeometry, upgradeCarMaterials } from './render/materials33';
 import { PhysicsClient } from './game/physicsClient';
 import { InputController } from './game/input';
@@ -30,15 +30,13 @@ async function main(): Promise<void> {
   };
 
   const cam = new THREE.PerspectiveCamera(65, 1, 0.1, 1500);
-  cam.layers.enable(ROAD_ONLY_LAYER);
   const activeReflMode = (): ReflectionMode => {
     const st = uiStore.getState();
     if (!st.layer35Reflection) return 'off';
-    return st.preset === 'high' ? 'planar' : 'analytic';
+    return st.preset === 'high' ? 'mirror' : 'analytic';
   };
   const world = buildSlice31World(
     renderer,
-    cam,
     uiStore.getState().layer33Materials,
     uiStore.getState().layer34Lighting,
     activeReflMode(),
@@ -60,7 +58,6 @@ async function main(): Promise<void> {
   car.add(body);
   const [pw, , pl] = MANIFEST['car.player'].size;
   const playerShadow = createContactShadowMesh(pw, pl);
-  playerShadow.layers.set(ROAD_ONLY_LAYER);
   car.add(playerShadow);
   scene.add(car);
   const head = new THREE.SpotLight(0xfff2dc, uiStore.getState().layer34Lighting ? 65 : 0, 95, 0.52, 0.65, 1.3);
@@ -80,6 +77,7 @@ async function main(): Promise<void> {
     m.root.add(bar);
     applyClayOverride(m.root, !uiStore.getState().layer33Materials);
     body.add(m.root);
+    world.setMaterialsEnabled(uiStore.getState().layer33Materials, m.root);
     wheelBase.length = 0;
     m.wheels.forEach((w) => wheelBase.push(w.quaternion.clone()));
     uiStore.getState().setAssetInfo(m.message);
@@ -146,23 +144,6 @@ async function main(): Promise<void> {
   layer35El.checked = uiStore.getState().layer35Reflection;
   layer35El.addEventListener('change', () => { layer35El.blur(); uiStore.getState().toggleLayer35(); });
 
-  for (const [id, key] of [
-    ['reflNoNormal', 'reflNoNormal'],
-    ['reflConstRough', 'reflConstRough'],
-    ['reflNoWindows', 'reflNoWindows'],
-  ] as const) {
-    const el = $<HTMLInputElement>(id);
-    el.checked = uiStore.getState()[key];
-    el.addEventListener('change', () => { el.blur(); uiStore.getState().setReflDebug({ [key]: el.checked }); });
-  }
-
-  const reflViewEl = $<HTMLSelectElement>('reflDebugView');
-  reflViewEl.value = uiStore.getState().reflDebugView;
-  reflViewEl.addEventListener('change', () => {
-    reflViewEl.blur();
-    uiStore.getState().setReflDebug({ reflDebugView: reflViewEl.value as ReflDebugView });
-  });
-
   const presetEl = $<HTMLSelectElement>('preset');
   presetEl.value = uiStore.getState().preset;
   presetEl.addEventListener('change', () => {
@@ -170,7 +151,7 @@ async function main(): Promise<void> {
     uiStore.getState().setPreset(presetEl.value as GraphicsPreset);
   });
 
-  const pipeline = createScenePipeline(renderer, scene, cam, world.reflRawNode, world.reflBlurredNode);
+  const pipeline = createScenePipeline(renderer, scene, cam);
   pipeline.setPreset(uiStore.getState().preset);
   $('info').textContent = '';
 
@@ -197,10 +178,11 @@ async function main(): Promise<void> {
     pr: number;
   };
   const origPR = computePixelRatio(uiStore.getState().preset, backend, devicePixelRatio);
-  let bench35: { idx: number; frameInStep: number; samples: [number[], number[]] } | null = null;
+  let bench35: { idx: number; frameInStep: number; samples: [number[], number[]]; drawCalls: [number, number] } | null = null;
   $<HTMLButtonElement>('bench35').onclick = () => {
     if (bench || bench34 || bench35) return;
-    bench35 = { idx: 0, frameInStep: 0, samples: [[], []] };
+    bench35 = { idx: 0, frameInStep: 0, samples: [[], []], drawCalls: [0, 0] };
+    debug.set35Breakdown('mengukur off / on...');
   };
   const bench34Steps: BenchStep[] = [
     { name: 'full', stage: 'full', ibl: true, spot: true, pt: true, fog: true, pr: origPR },
@@ -256,17 +238,6 @@ async function main(): Promise<void> {
     if (s.layer35Reflection !== prevState.layer35Reflection || s.preset !== prevState.preset) {
       world.setReflectionMode(activeReflMode());
     }
-    if (
-      s.reflNoNormal !== prevState.reflNoNormal ||
-      s.reflConstRough !== prevState.reflConstRough ||
-      s.reflNoWindows !== prevState.reflNoWindows
-    ) {
-      world.setReflectionDebug({
-        noNormal: s.reflNoNormal,
-        constRough: s.reflConstRough,
-        noWindows: s.reflNoWindows,
-      });
-    }
     if (s.preset !== prevState.preset) {
       presetEl.value = s.preset;
       pipeline.setPreset(s.preset);
@@ -280,6 +251,7 @@ async function main(): Promise<void> {
   input.onReset = () => physics.reset();
   input.onDebug = () => uiStore.getState().toggleDebug();
 
+  renderer.info.autoReset = false;
   const gpuTimer = new THREE.GPUTimer(renderer);
   const qs = new THREE.Quaternion(), qy = new THREE.Quaternion();
   const AX = new THREE.Vector3(1, 0, 0), AY = new THREE.Vector3(0, 1, 0);
@@ -303,6 +275,7 @@ async function main(): Promise<void> {
     car.position.set(x, 0, z);
     car.rotation.y = psi;
     body.rotation.set(-S.pitch * 0.004, 0, S.roll * 0.005);
+    world.updatePlayerMirror(x, z, psi, -S.pitch * 0.004, S.roll * 0.005);
 
     if (model) {
       model.wheels.forEach((w, i) => {
@@ -356,11 +329,24 @@ async function main(): Promise<void> {
     }
     const b35Idx = bench35 ? bench35.idx : -1;
     const b35Frame = bench35 ? bench35.frameInStep : -1;
+    const currentReflMode: ReflectionMode = bench35
+      ? (b35Idx === 0 ? 'off' : (st.preset === 'high' ? 'mirror' : 'analytic'))
+      : activeReflMode();
     if (bench35 && b35Frame === 0) {
-      world.setReflectionMode(b35Idx === 0 ? 'off' : (st.preset === 'high' ? 'planar' : 'analytic'));
+      world.setReflectionMode(currentReflMode);
     }
+    renderer.info.reset();
     gpuTimer.begin();
-    pipeline.render(stage, st.reflDebugView);
+    pipeline.render(stage);
+    if (currentReflMode === 'mirror' && st.layer34Lighting && st.layer33Materials && st.layer31Mesh && stage === 'off') {
+      renderer.autoClear = false;
+      renderer.clearDepth();
+      renderer.render(world.mirrorScene, cam);
+      renderer.autoClear = true;
+    }
+    if (bench35 && b35Frame >= WARMUP) {
+      bench35.drawCalls[b35Idx] = renderer.info.render.drawCalls ?? renderer.info.render.calls;
+    }
     void gpuTimer.end().then((r) => {
       const ms = r ? r.delta : null;
       if (bench) {
@@ -435,10 +421,13 @@ async function main(): Promise<void> {
             };
             const offMs = med(bench35.samples[0]);
             const onMs = med(bench35.samples[1]);
+            const dc = bench35.drawCalls;
             if (offMs !== null && onMs !== null) {
-              debug.recordGpu(offMs, aoEnabled, st.layer34Lighting, false);
-              debug.recordGpu(onMs, aoEnabled, st.layer34Lighting, true);
-              console.log(`[3.5 bench median ms] off=${offMs.toFixed(2)} on=${onMs.toFixed(2)} delta=${(onMs - offMs).toFixed(2)}`);
+              const text = `  off=${offMs.toFixed(2)}ms (${dc[0]} dc) | on=${onMs.toFixed(2)}ms (+${(onMs - offMs).toFixed(2)}, ${dc[1]} dc)`;
+              debug.set35Breakdown(text);
+              console.log('[3.5 bench median]\n' + text);
+            } else {
+              debug.set35Breakdown(`dc: off=${dc[0]} on=${dc[1]} (GPU timer n/a)`);
             }
             bench35 = null;
             world.setReflectionMode(activeReflMode());

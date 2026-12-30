@@ -1,8 +1,16 @@
 import * as THREE from 'three/webgpu';
 import {
-  abs, cameraPosition, clamp, dot, float, floor, fract, fwidth, instanceIndex, length, max, mix, mod, normalWorld, positionWorld, pow, reflector, screenUV, sin, smoothstep, step, texture, uniform, uv, vec2, vec3,
+  abs, cameraPosition, clamp, dot, exp, float, floor, fract, fwidth, instanceIndex, length, max, mix, mod, normalMap, normalWorld, positionWorld, pow, sin, smoothstep, step, texture, uniform, uv, vec2, vec3,
 } from 'three/tsl';
-import { gaussianBlur } from 'three/examples/jsm/tsl/display/GaussianBlurNode.js';
+import { OUTER_BARRIER_X } from '../road/slice500';
+
+/** Setelan default geometri cermin & specular aspal PJU. */
+export const MIRROR_STRETCH_Y = 0.55;
+const MIRROR_INTENSITY = 1.55;
+const MIRROR_TL_INTENSITY = 0.5;
+const MIRROR_TL_SOFTNESS = 1.0;
+const ROAD_SPEC_INTENSITY = 0.9;
+const ROAD_SPEC_ROUGH_SCALE = 1.8;
 
 function makeCanvas(w: number, h: number, draw: (g: CanvasRenderingContext2D, w: number, h: number) => void): HTMLCanvasElement {
   const c = document.createElement('canvas');
@@ -41,21 +49,10 @@ function hash2d(x: number, y: number): number {
 const hash21 = (p: THREE.Node<'vec2'>) =>
   fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453123));
 
-/** Material gedung TSL: ukuran jendela dalam meter (2.6×3.4 m), menyala berkelompok, variasi antar instans. */
-/** Parameter jarak fade khusus pantulan (meter, dihitung per piksel dari kamera). */
-export const REFL_FADE = {
-  roadNear: 60,
-  roadFar: 120,
-  winNear: 40,
-  winFar: 90,
-} as const;
-
 function createBuildingMaterial(
   baseHex: number,
   litDensity: number,
   roughness: number,
-  winMask: THREE.UniformNode<'float', number>,
-  isReflPass: THREE.UniformNode<'float', number>,
 ): THREE.MeshStandardNodeMaterial {
   const mat = new THREE.MeshStandardNodeMaterial({
     color: baseHex,
@@ -68,7 +65,6 @@ function createBuildingMaterial(
   const vM = positionWorld.y;
 
   // Tiap jendela berukuran konsisten 2.6 m (lebar) × 3.4 m (tinggi lantai), dengan anti-alias fwidth
-  // agar jendela sub-piksel di kejauhan (terutama pada pass refleksi 0.3x) tidak berkedip on/off.
   const cell = vec2(uM.div(2.6), vM.div(3.4));
   const f = fract(cell);
   const fw = max(fwidth(cell.x), fwidth(cell.y));
@@ -93,11 +89,75 @@ function createBuildingMaterial(
   const tone = hash21(suiteSeed.add(vec2(3.1, 7.7)));
   const winColor = mix(mix(warmA, warmB, step(0.45, tone)), cool, step(0.88, tone));
 
-  // Fade jarak per piksel khusus pass pantulan (tampilan utama tetap penuh)
-  const camDist = length(positionWorld.sub(cameraPosition));
-  const winDistFade = mix(float(1.0), smoothstep(REFL_FADE.winFar, REFL_FADE.winNear, camDist), isReflPass);
+  mat.emissiveNode = winColor.mul(inPane.mul(suiteOn).mul(paneOn).mul(isWall).mul(suiteBright).mul(0.52));
+  return mat;
+}
 
-  mat.emissiveNode = winColor.mul(inPane.mul(suiteOn).mul(paneOn).mul(isWall).mul(suiteBright).mul(0.52).mul(winMask).mul(winDistFade));
+/**
+ * Faktor fade pantulan geometri cermin:
+ * - memotong tepat di tepi permukaan jalan (OUTER_BARRIER_X)
+ * - Fresnel menurut sudut pandang (lebih kuat di sudut landai)
+ * - memudar halus menurut jarak di permukaan jalan & kedalaman di bawah Y=0
+ * - pecah halus dengan noise aspal non-berkedip yang memudar menurut jarak
+ */
+function createMirrorFadeNode(
+  farDist: number,
+  strength: number,
+  roughTex: THREE.Texture,
+): THREE.Node<'float'> {
+  const denom = max(cameraPosition.y.sub(positionWorld.y), float(0.05));
+  const t = clamp(cameraPosition.y.div(denom), 0.0, 1.0);
+  const hitX = cameraPosition.x.add(t.mul(positionWorld.x.sub(cameraPosition.x)));
+  const hitZ = cameraPosition.z.add(t.mul(positionWorld.z.sub(cameraPosition.z)));
+
+  const roadEdge = smoothstep(OUTER_BARRIER_X + 0.15, OUTER_BARRIER_X - 0.35, abs(hitX));
+  const hitPos = vec3(hitX, float(0.0), hitZ);
+  const toCam = cameraPosition.sub(hitPos);
+  const hitDist = length(toCam);
+  const cosTheta = clamp(toCam.y.div(max(hitDist, float(0.001))), 0.0, 1.0);
+  const fresnel = pow(float(1.0).sub(cosTheta), 2.2);
+  const angleFade = mix(float(0.18), float(0.92), fresnel);
+
+  const nearFade = smoothstep(3.0, 12.0, hitDist).mul(0.65).add(0.35);
+  const farFade = smoothstep(farDist, farDist * 0.42, hitDist);
+  const depthFade = smoothstep(140.0, 10.0, abs(positionWorld.y));
+
+  // Noise aspal frekuensi rendah memanjang di Z (mipmap aktif), memudar menuju 1.0 di kejauhan agar nol kedipan
+  const noiseSample = texture(roughTex, vec2(hitX.mul(0.22), hitZ.mul(0.035))).r;
+  const noiseNorm = clamp(noiseSample.sub(0.16).div(0.14), 0.0, 1.0);
+  const noiseDistFade = smoothstep(65.0, 10.0, hitDist);
+  const noiseMod = mix(float(1.0), float(0.45).add(noiseNorm.mul(0.55)), noiseDistFade);
+
+  return roadEdge.mul(angleFade).mul(nearFade).mul(farFade).mul(depthFade).mul(noiseMod).mul(strength * MIRROR_INTENSITY);
+}
+
+/** Falloff Gaussian lembut tanpa inti tegas untuk streak cermin lampu belakang. */
+function createSoftGaussianFalloffNode(softness: THREE.Node<'float'>): THREE.Node<'float'> {
+  const dx = uv().x.sub(0.5).mul(2.0);
+  const dy = uv().y.sub(0.5).mul(2.0);
+  const r2 = dx.mul(dx).add(dy.mul(dy));
+  const gauss = exp(r2.negate().mul(float(2.8).div(max(softness, float(0.15)))));
+  const edgeX = smoothstep(1.0, 0.15, abs(dx));
+  const edgeY = smoothstep(1.0, 0.1, abs(dy));
+  return gauss.mul(edgeX).mul(edgeY);
+}
+
+function makeMirrorEmissiveMat(colorNode: THREE.Node<'vec3'>): THREE.MeshBasicNodeMaterial {
+  const mat = new THREE.MeshBasicNodeMaterial({
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    side: THREE.BackSide, // skala Y negatif membalik orientasi segitiga
+    fog: false,
+    stencilWrite: true,
+    stencilFunc: THREE.EqualStencilFunc,
+    stencilRef: 1,
+    stencilFail: THREE.KeepStencilOp,
+    stencilZFail: THREE.KeepStencilOp,
+    stencilZPass: THREE.KeepStencilOp,
+  });
+  mat.colorNode = colorNode;
   return mat;
 }
 
@@ -109,6 +169,7 @@ export function createCurvedTaillightBarGeometry(): THREE.BufferGeometry {
   const depth = 0.022;
   const pos: number[] = [];
   const norm: number[] = [];
+  const uvs: number[] = [];
   const idx: number[] = [];
 
   for (let i = 0; i <= segs; i++) {
@@ -126,6 +187,7 @@ export function createCurvedTaillightBarGeometry(): THREE.BufferGeometry {
       x, 0.575 - halfH, zFront,
     );
     norm.push(0, 0, -1, 0, 0, -1, 0, 1, 0, 0, -1, 0);
+    uvs.push(t, 0, t, 1, t, 1, t, 0);
 
     if (i < segs) {
       const a = i * 4;
@@ -141,24 +203,17 @@ export function createCurvedTaillightBarGeometry(): THREE.BufferGeometry {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   g.setIndex(idx);
   return g;
 }
 
 export interface PbrMaterialSet {
-  road: THREE.MeshStandardNodeMaterial;
-  roadRefl: THREE.MeshStandardNodeMaterial;
-  /** Node tekstur pantulan sesudah pass blur bertahap (untuk pratinjau debug). */
-  reflBlurredNode: THREE.TextureNode | null;
+  road: THREE.MeshPhysicalNodeMaterial;
   /** Satu parameter intensitas kolam cahaya di aspal (diredam saat 3.5 aktif). */
   roadPoolIntensity: THREE.UniformNode<'float', number>;
-  /** Intensitas pantulan analitik murah (Opsi C untuk Medium/Low). */
+  /** Intensitas pantulan analitik murah (Medium/Low). */
   roadAnalyticIntensity: THREE.UniformNode<'float', number>;
-  /** Toggle debug penyebab kedipan pantulan (a, b, c). */
-  reflNormDistort: THREE.UniformNode<'float', number>;
-  reflConstRough: THREE.UniformNode<'float', number>;
-  winReflMask: THREE.UniformNode<'float', number>;
-  isReflPass: THREE.UniformNode<'float', number>;
   joint: THREE.MeshStandardMaterial;
   marking: THREE.MeshStandardMaterial;
   concrete: THREE.MeshStandardMaterial;
@@ -170,13 +225,17 @@ export interface PbrMaterialSet {
   taillight: THREE.MeshStandardMaterial;
   trafficTaillight: THREE.MeshStandardMaterial;
   lampHead: THREE.Material;
+  mirrorOccluder: THREE.MeshBasicMaterial;
+  mirrorTaillight: THREE.MeshBasicNodeMaterial;
+  mirrorTrafficTaillight: THREE.MeshBasicNodeMaterial;
+  mirrorTaillightIntensity: THREE.UniformNode<'float', number>;
 }
 
 /**
  * Seluruh material PBR & emissive lapisan 3.3 dibuat prosedural (tanpa aset eksternal)
  * dan dipakai bersama antar InstancedMesh agar draw call tetap rendah.
  */
-export function createPbrMaterials(reflNode?: ReturnType<typeof reflector>): PbrMaterialSet {
+export function createPbrMaterials(): PbrMaterialSet {
   // 1. Aspal basah: rata, gelap, kontras butiran rendah, variasi roughness halus
   const sz = 256;
   const hField = new Float32Array(sz * sz);
@@ -248,6 +307,9 @@ export function createPbrMaterials(reflNode?: ReturnType<typeof reflector>): Pbr
   const roadMap = setupTex(albedoCanvas, THREE.SRGBColorSpace, 6, 100);
   const roadRough = setupTex(roughCanvas, THREE.NoColorSpace, 6, 100);
   const roadNorm = setupTex(normalCanvas, THREE.NoColorSpace, 12, 200);
+  roadMap.anisotropy = 16;
+  roadRough.anisotropy = 16;
+  roadNorm.anisotropy = 16;
 
   // 2. Marka jalan sedikit aus
   const markCanvas = makeCanvas(64, 128, (g) => {
@@ -286,10 +348,6 @@ export function createPbrMaterials(reflNode?: ReturnType<typeof reflector>): Pbr
 
   const roadPoolIntensity = uniform(0.28);
   const roadAnalyticIntensity = uniform(0.0);
-  const reflNormDistort = uniform(0.0); // default 0: tidak bergantung normalMap bergerak
-  const reflConstRough = uniform(1.0);  // default 1: keburaman konstan, tidak bergantung tekstur aspal bergerak
-  const winReflMask = uniform(1.0);
-  const isReflPass = uniform(0.0);
 
   const dxPool = abs(positionWorld.x).sub(5.8).div(4.7);
   const dzPool = mod(positionWorld.z, 25.0).sub(12.5).div(9.0);
@@ -305,75 +363,53 @@ export function createPbrMaterials(reflNode?: ReturnType<typeof reflector>): Pbr
   const normSample = texture(roadNorm, uv().mul(vec2(12.0, 200.0)));
   const wetness = clamp(float(1.15).sub(roughSample), 0.25, 1.0);
 
-  // Opsi C (Medium/Low): kilap basah analitik di horizon tanpa pass tambahan
+  // Sparkle aspal di kejauhan: redam normal & variasi roughness menurut jarak, kasarkan permukaan jauh.
+  // Dekat (<15 m) tidak berubah supaya aspal tetap terlihat basah.
+  const camDistRoad = length(positionWorld.sub(cameraPosition));
+  const farFade = smoothstep(15.0, 60.0, camDistRoad);
+  const roadNormalNode = normalMap(normSample, vec2(float(0.10).mul(float(1).sub(farFade))));
+  const roadMirrorRoughnessNode = mix(
+    clamp(roughSample.mul(ROAD_SPEC_ROUGH_SCALE), 0.14, 0.85),
+    float(0.72),
+    farFade,
+  );
+
+  // Kilap basah analitik di horizon untuk Medium/Low
   const analyticSheen = vec3(0.18, 0.14, 0.12)
     .mul(fresnel)
     .mul(wetness)
     .mul(roadAnalyticIntensity);
 
-  const road = new THREE.MeshStandardNodeMaterial({
+  const road = new THREE.MeshPhysicalNodeMaterial({
     map: roadMap,
-    roughnessMap: roadRough,
-    normalMap: roadNorm,
-    normalScale: new THREE.Vector2(0.10, 0.10),
     roughness: 1.0,
     metalness: 0.08,
   });
+  road.roughnessNode = roadMirrorRoughnessNode;
+  road.specularIntensityNode = mix(float(ROAD_SPEC_INTENSITY), float(1.0), farFade);
+  road.normalNode = roadNormalNode;
   road.emissiveNode = poolEmissive.add(analyticSheen);
 
-  // Opsi B (High): pantulan planar resolusi rendah + stretch vertikal dipecah normal & roughness aspal
-  const roadRefl = new THREE.MeshStandardNodeMaterial({
-    map: roadMap,
-    roughnessMap: roadRough,
-    normalMap: roadNorm,
-    normalScale: new THREE.Vector2(0.10, 0.10),
-    roughness: 1.0,
-    metalness: 0.08,
+  const mirrorTaillightIntensity = uniform(1.4);
+  const tlAaFade = smoothstep(0.85, 0.22, max(fwidth(uv().x), fwidth(uv().y)));
+  const tlFalloff = createSoftGaussianFalloffNode(float(MIRROR_TL_SOFTNESS)).mul(tlAaFade);
+  const mirrorOccluder = new THREE.MeshBasicMaterial({
+    colorWrite: false,
+    depthWrite: true,
+    depthTest: true,
+    side: THREE.BackSide,
+    stencilWrite: true,
+    stencilFunc: THREE.EqualStencilFunc,
+    stencilRef: 1,
+    stencilFail: THREE.KeepStencilOp,
+    stencilZFail: THREE.KeepStencilOp,
+    stencilZPass: THREE.KeepStencilOp,
   });
-  let reflBlurredNode: THREE.TextureNode | null = null;
-  if (reflNode) {
-    const distZ = abs(positionWorld.z.sub(cameraPosition.z));
-    const nearNormMask = smoothstep(100.0, 8.0, distZ);
-    const nx = normSample.x.sub(0.5).mul(0.008).mul(nearNormMask).mul(reflNormDistort);
-    const effRough = mix(roughSample, float(0.24), reflConstRough);
-    const effWet = clamp(float(1.15).sub(effRough), 0.25, 1.0);
-
-    // Blur bertahap dengan jarak antarsampel <= 1 texel & pengecilan resolusi progresif
-    // agar streak panjang vertikal kontinu tanpa garis tangga horizontal
-    const blur1 = gaussianBlur(reflNode, vec2(0.5, 1.0), 3, { resolutionScale: 0.5 }).getTextureNode();
-    const blur2 = gaussianBlur(blur1, vec2(0.25, 1.0), 4, { resolutionScale: 0.5 }).getTextureNode();
-    const blur3 = gaussianBlur(blur2, vec2(0.15, 1.0), 4, { resolutionScale: 1.0 }).getTextureNode();
-    reflBlurredNode = blur3;
-    const reflUv = clamp(screenUV.add(vec2(nx, float(0))), vec2(0.004, 0.004), vec2(0.996, 0.996));
-    const reflColor = blur3.sample(reflUv).rgb;
-
-    // Memudar halus di tepi layar & fade jarak per piksel khusus pantulan (penuh 60 m, nol 120 m)
-    const camDist = length(positionWorld.sub(cameraPosition));
-    const reflDistFade = smoothstep(REFL_FADE.roadFar, REFL_FADE.roadNear, camDist);
-    const edgeX = smoothstep(0.0, 0.08, screenUV.x).mul(smoothstep(1.0, 0.92, screenUV.x));
-    const edgeY = smoothstep(0.0, 0.06, screenUV.y).mul(smoothstep(1.0, 0.88, screenUV.y));
-    const nearFade = smoothstep(4.5, 16.0, distZ).mul(0.75).add(0.25);
-    const reflStrength = mix(float(0.18), float(0.85), fresnel)
-      .mul(effWet)
-      .mul(edgeX)
-      .mul(edgeY)
-      .mul(nearFade)
-      .mul(reflDistFade);
-    roadRefl.emissiveNode = poolEmissive.add(reflColor.mul(reflStrength));
-  } else {
-    roadRefl.emissiveNode = poolEmissive;
-  }
 
   return {
     road,
-    roadRefl,
-    reflBlurredNode,
     roadPoolIntensity,
     roadAnalyticIntensity,
-    reflNormDistort,
-    reflConstRough,
-    winReflMask,
-    isReflPass,
     joint: new THREE.MeshStandardMaterial({ color: 0x2a2f38, roughness: 0.55, metalness: 0.35 }),
     marking: new THREE.MeshStandardMaterial({ map: markMap, roughness: 0.78, metalness: 0.02 }),
     concrete: new THREE.MeshStandardMaterial({ color: 0x525760, roughness: 0.9, metalness: 0.04 }),
@@ -386,9 +422,9 @@ export function createPbrMaterials(reflNode?: ReturnType<typeof reflector>): Pbr
       roughness: 0.45,
       metalness: 0.1,
     }),
-    buildingNear: createBuildingMaterial(0x303848, 0.22, 0.65, winReflMask, isReflPass),
-    buildingMid: createBuildingMaterial(0x28303e, 0.16, 0.75, winReflMask, isReflPass),
-    buildingFar: createBuildingMaterial(0x212834, 0.11, 0.85, winReflMask, isReflPass),
+    buildingNear: createBuildingMaterial(0x303848, 0.22, 0.65),
+    buildingMid: createBuildingMaterial(0x28303e, 0.16, 0.75),
+    buildingFar: createBuildingMaterial(0x212834, 0.11, 0.85),
     taillight: new THREE.MeshStandardMaterial({
       color: 0x550000,
       emissive: new THREE.Color(0xff1010),
@@ -410,6 +446,21 @@ export function createPbrMaterials(reflNode?: ReturnType<typeof reflector>): Pbr
       roughness: 0.35,
       metalness: 0.4,
     }),
+    mirrorOccluder,
+    mirrorTaillight: makeMirrorEmissiveMat(
+      vec3(1.0, 0.08, 0.08)
+        .mul(mirrorTaillightIntensity)
+        .mul(1.65 * MIRROR_TL_INTENSITY)
+        .mul(tlFalloff)
+        .mul(createMirrorFadeNode(220, 1.0, roadRough)),
+    ),
+    mirrorTrafficTaillight: makeMirrorEmissiveMat(
+      vec3(1.0, 0.08, 0.08)
+        .mul(0.8 * MIRROR_TL_INTENSITY)
+        .mul(tlFalloff)
+        .mul(createMirrorFadeNode(220, 1.0, roadRough)),
+    ),
+    mirrorTaillightIntensity,
   };
 }
 

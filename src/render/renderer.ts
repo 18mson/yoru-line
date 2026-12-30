@@ -32,7 +32,7 @@ export interface RendererHandle {
 /** Inisialisasi WebGPURenderer (otomatis fallback ke WebGL 2 jika tidak didukung atau dipaksa). */
 export async function createRenderer(search = location.search, preset: GraphicsPreset = 'high'): Promise<RendererHandle> {
   const mode = parseBackendMode(search);
-  const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: mode === 'webgl' });
+  const renderer = new THREE.WebGPURenderer({ antialias: true, stencil: true, forceWebGL: mode === 'webgl' });
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = EXPOSURE;
   await renderer.init();

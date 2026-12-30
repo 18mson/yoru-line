@@ -1,6 +1,6 @@
 import { createStore } from 'zustand/vanilla';
 import { DEFAULT_TUNING, type Tuning } from '../physics/car';
-import type { GraphicsPreset, ReflDebugView } from '../render/pipeline';
+import type { GraphicsPreset } from '../render/pipeline';
 
 export interface UiState {
   tuning: Tuning;
@@ -14,10 +14,6 @@ export interface UiState {
   layer33Materials: boolean;
   layer34Lighting: boolean;
   layer35Reflection: boolean;
-  reflNoNormal: boolean;
-  reflConstRough: boolean;
-  reflNoWindows: boolean;
-  reflDebugView: ReflDebugView;
   assetInfo: string;
   setTuning: (patch: Partial<Tuning>) => void;
   toggleCamera: () => void;
@@ -30,7 +26,6 @@ export interface UiState {
   toggleLayer33: () => void;
   toggleLayer34: () => void;
   toggleLayer35: () => void;
-  setReflDebug: (patch: { reflNoNormal?: boolean; reflConstRough?: boolean; reflNoWindows?: boolean; reflDebugView?: ReflDebugView }) => void;
   setAssetInfo: (s: string) => void;
 }
 
@@ -46,10 +41,6 @@ export const uiStore = createStore<UiState>((set) => ({
   layer33Materials: true,
   layer34Lighting: true,
   layer35Reflection: true,
-  reflNoNormal: true,
-  reflConstRough: true,
-  reflNoWindows: true,
-  reflDebugView: 'off',
   assetInfo: '',
   setTuning: (patch) => set((s) => ({ tuning: { ...s.tuning, ...patch } })),
   toggleCamera: () => set((s) => ({ cameraMode: s.cameraMode ? 0 : 1 })),
@@ -62,6 +53,5 @@ export const uiStore = createStore<UiState>((set) => ({
   toggleLayer33: () => set((s) => ({ layer33Materials: !s.layer33Materials })),
   toggleLayer34: () => set((s) => ({ layer34Lighting: !s.layer34Lighting })),
   toggleLayer35: () => set((s) => ({ layer35Reflection: !s.layer35Reflection })),
-  setReflDebug: (patch) => set(patch),
   setAssetInfo: (assetInfo) => set({ assetInfo }),
 }));

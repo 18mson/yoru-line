@@ -14,7 +14,7 @@ Dokumen serah terima untuk agen berikutnya. Memuat status fase, keputusan teknis
 | **3.2 Contact shade** | Selesai | Dekal contact shadow di bawah mobil (`Y = 0,022 m`, `depthWrite: false`, `polygonOffset`) + `SSAONode` (`RenderPipeline`). **AO default mati** (lihat bagian 2). |
 | **3.3 Materials** | Selesai | Material PBR & TSL prosedural (aspal basah gelap, marka mipmap+anisotropy, rambu tol hijau, jendela gedung berbasis meter + variasi per gedung, cat clearcoat biru, garis lampu belakang melengkung + lampu rem). |
 | **3.4 Langit dan cahaya** | Selesai | Sky TSL (`normalize(positionLocal)`), IBL malam (`PMREMGenerator`), fog tipis `120–460 m`, 3 `PointLight` bergulir dengan *smoothstep* (tanpa compile ulang shader), kolam cahaya di shader aspal, dan batas pixel ratio. |
-| **3.5 Refleksi** | **Belum selesai** (`d5c0d2b`, perbaikan bertahap A–C) | Preset High memakai Planar `reflector()` `0,3×` + 3 pass `GaussianBlurNode` (`≤ 1` texel) pada `ROAD_ONLY_LAYER` terpisah; Medium/Low memakai kilap analitik (Opsi C). `roadPoolIntensity` diredam ke `0,12`; jendela gedung dikeluarkan dari pass pantulan. Setelah A (getaran kamera noise halus + toggle, `aa7a2d1`, diterima user) kedipan lampu masih sedikit; B (race uniform mask jendela) selesai dikerjakan dan menunggu tes user; C (target refleksi + fade emissive kecil) belum dikerjakan. |
+| **3.5 Refleksi** | **Selesai** | **Geometri cermin untuk lampu belakang, PJU dari specular aspal, tanpa reflector.** Preset High memakai geometri cermin (`MIRROR_STRETCH_Y = 0,55`, `MIRROR_INTENSITY = 1,55`, `MIRROR_TL_INTENSITY = 0,5`, falloff Gaussian lembut + `fwidth` AA, oklusi stencil `1` di jalan & depth-only untuk pembatas/peredam suara/bodi mobil, noise aspal non-berkedip); Medium/Low memakai kilap analitik. Pantulan PJU dari 3 `PointLight` via respons specular aspal (`specularIntensity = 0,9`, skala roughness dekat `1,8`, fade `15–60 m`). Edge headed (`WebGPU dpr 1,25`): `off 4,52 ms (125 dc) | on 6,75 ms (+2,23 ms, 135 dc)`, `60 fps`. |
 | **3.6 Motion blur** | **Berikutnya** | Rencana sudah ditulis di `docs/PHASE3_6_MOTION_BLUR.md`, **belum dikerjakan** (menunggu persetujuan user). |
 | **3.7 Gambar akhir** | Belum | TAA, bloom, tetesan hujan, cipratan ban, tone mapping, color grading. |
 | **4. Jalan otomatis** | Belum | Spline, chunk, seed, floating origin. |
@@ -34,10 +34,10 @@ Dokumen serah terima untuk agen berikutnya. Memuat status fase, keputusan teknis
 3. **Kolam cahaya lampu jalan di shader aspal, bukan quad transparan (`src/render/materials33.ts`):**
    - **Data:** 80 quad `AdditiveBlending` (`9,4 × 18 m`) memakan **`+4,89 ms`** karena *overdraw* di sudut pandang datar.
    - **Keputusan:** dipindah ke `emissiveNode` material aspal (`mod(positionWorld.z, 25)` pada `|x| = 5,8 m`) dengan satu uniform `roadPoolIntensity` (`0,28` saat 3.5 mati, `0,12` saat 3.5 aktif).
-4. **Jendela gedung dikeluarkan dari pass pantulan (`reflNoWindows: true` di `store.ts` & `slice31.ts`):**
-   - **Data:** pada target refleksi `0,3×` tanpa MSAA, jendela sub-piksel di kejauhan berkedip *on/off* sebelum blur meski sudah memakai 3 pass `GaussianBlurNode` (`≤ 1` texel), anti-alias `fwidth`, dan fade `40–90 m`.
-   - **Keputusan awal:** `scene.onBeforeRender` mematikan `winReflMask` saat `virtualCamera` reflektor merender (menyisakan lampu jalan, lampu belakang, rambu, mobil, dan siluet gedung). Toggle `(c) Tanpa jendela` tetap ada di panel debug.
-   - **Koreksi (langkah B, menunggu tes user):** callback level scene hanya berjalan sekali di awal tiap pass, sedangkan pass refleksi berjalan di tengah pass utama — uniform bersama bisa bocor ke objek yang digambar setelah jalan. Mask kini ditetapkan di `onBeforeRender` **per gedung** tepat sebelum gedung digambar, berdasarkan kamera yang sedang merender. Kedipan ternyata juga bersumber dari emissive kecil lain di target refleksi (ranah langkah C), bukan hanya jendela.
+4. **Geometri cermin untuk lampu belakang, PJU dari specular aspal, tanpa `reflector()` (`src/render/slice31.ts`, `src/render/materials33.ts`):**
+   - **Data:** target refleksi `0,3×` tanpa MSAA memicu kedipan sub-piksel pada jendela gedung dan emissive kecil meski sudah memakai 3 pass blur dan *fwidth*; selain itu membutuhkan pass render ulang seluruh scene + 3 pass blur.
+   - **Keputusan akhir:** menghapus `reflector()` dan pass blur; memakai **geometri cermin** khusus lampu belakang (pemain + NPC) terhadap `Y = 0` (`MIRROR_STRETCH_Y = 0,55`, `MIRROR_INTENSITY = 1,55`, `MIRROR_TL_INTENSITY = 0,5`, NPC pengali `0,8`, falloff Gaussian lembut `tlSoftness = 1,0` + `fwidth` AA, noise aspal bermipmap yang memudar di kejauhan) dengan mask stencil (`1` hanya di dek jalan, `0` di pembatas/mobil) + okluder depth-only setelah `clearDepth()` agar tidak menembus pembatas/peredam suara. Pantulan PJU tetap berasal dari 3 `PointLight` melalui `specularIntensityNode = 0,9` dan skala roughness dekat `1,8` pada `MeshPhysicalNodeMaterial` aspal (memudar ke normal pada `15–60 m` agar tidak menambah sparkle).
+   - **Hasil ukur Edge headed (`WebGPU`, `dpr 1,25`):** `3.5 off = 4,52 ms (125 dc)` vs `3.5 on = 6,75 ms (+2,23 ms, 135 dc)`, `60 fps`, `0` error/warning console.
 5. **Satu instance `three` (`vite.config.ts`):**
    - Alias `{ find: /^three$/, replacement: 'three/webgpu' }` memastikan addons (`GLTFLoader`, `KTX2Loader`, dll.) tidak memuat `three.module.js` secara terpisah.
 6. **Catatan penting `three@0.188.0`:**
@@ -53,10 +53,10 @@ Dokumen serah terima untuk agen berikutnya. Memuat status fase, keputusan teknis
   `DEFAULT_SPEC` sengaja dipertahankan (`wheelbase 2,60 m`, `track 1,55 m`, `wheelRadius 0,33 m`) sampai model pemain desain sendiri dibuat:
   - `car_sport.glb` memiliki `wheelbase 2,452 m` (`-0,148 m`), `track rata-rata 1,371 m` (`-0,179 m`), `wheelRadius depan 0,300 m / belakang 0,317 m` (`-0,022 m` rata-rata).
   - Mengubahnya nanti akan memengaruhi respons yaw, transfer beban, rasio RPM/top speed (~7%), dan margin ABS pada test `200 km/jam`.
-- **Pop-in gedung di ujung potongan 500 m (langkah terpisah setelah B, belum dikerjakan):**
+- **Pop-in gedung di ujung potongan 500 m (langkah terpisah setelah B; selesai dikerjakan, menunggu tes user):**
   - Pada kecepatan tinggi, ujung potongan jalan/gedung terlihat lalu potongan berikutnya muncul mendadak. Di depan mobil harus selalu ada jalan dan gedung minimal sejauh fog far (`460 m`), plus sedikit di belakang; perpindahan potongan hanya terjadi di luar pandangan.
-  - Usulan: 3 potongan (belakang, sekarang, depan), atau cara yang lebih murah bila ada. Jangan hanya memajukan fog.
-  - Uji di `200 km/jam` melewati beberapa batas potongan; laporkan draw call dan GPU ms sebelum/sesudah, termasuk pass refleksi 3.5.
+  - Implementasi memakai cara yang lebih murah dari 3 potongan: tetap 2 potongan (jendela cakupan 1000 m), ambang perpindahan digeser dari 250 m ke 30 m (`BACK_MARGIN` di `slice31.ts`). Hasilnya cakupan depan selalu ≥470 m dan belakang ≥30 m; potongan depan muncul di ≥470 m (di luar fog far) dan potongan belakang hilang 30 m di belakang mobil. Tabrakan (sumbu X), lampu jalan bergulir, kolam cahaya (shader posisi dunia), traffic contoh (tetap terikat potongan aktif), dan refleksi tidak diubah perilakunya.
+  - Uji di 200+ km/jam melewati ≥3 batas potongan: sebelum, draw call per frac sangat bervariasi (71–199) dan ujung cakupan bisa 250 m di depan; sesudah, batas ≥250 m identik (104–116) dan draw call naik hanya pada frac <250 (mis. spawn 199→233, frac ~80: 169→212) karena potongan depan kini selalu digambar, GPU ms tidak terukur naik (sampel 2,7–4,6 ms sesudah vs 3,9–7,0 ms sebelum; termasuk pass refleksi).
 - **Tata letak panel debug vs Tuning:**
   Overlay `#debug` (`F3`) di kanan bawah dapat menutupi bagian bawah panel `#tune` saat `#tune` dibuka penuh (belum dirapikan sampai HUD fase 6).
 
@@ -64,8 +64,6 @@ Dokumen serah terima untuk agen berikutnya. Memuat status fase, keputusan teknis
 
 ## 4. Hal yang Belum Diuji
 
-- **Angka `gpu 3.5 ms (off | on)` di WebGPU setelah `reflNoWindows: true`:** tombol `Ukur` di sebelah `3.5 Refleksi` baru ditambahkan pada commit terakhir (`d5c0d2b`) dan belum dijalankan lagi di browser (angka sebelumnya: WebGPU total `7,17–7,46 ms`; WebGL2 `off 7,80 | on 8,39`).
-- **Langkah B perbaikan kedipan 3.5** (race uniform mask jendela per gedung): selesai dikerjakan, belum dites user. Setelah A, user melaporkan kedipan lampu masih sedikit; langkah C belum dikerjakan.
 - **Lapisan 3.6 (Motion blur) dan 3.7 (TAA, bloom, hujan, tone mapping, color grading).**
 - **Fase 4 (jalan otomatis), Fase 5 (traffic AI & skor), Fase 6 (audio, HUD, menu).**
 - **Kompatibilitas lintas perangkat/GPU** (pengujian visual selama ini dilakukan oleh user di Microsoft Edge).
