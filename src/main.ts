@@ -189,6 +189,24 @@ async function main(): Promise<void> {
     uiStore.getState().setRoadOpts({ roadSpline: true, roadStartS: urlStartS });
   }
 
+  const trafficSameEl = $<HTMLInputElement>('trafficSame');
+  const trafficSameVal = $<HTMLElement>('trafficSameVal');
+  trafficSameEl.value = String(uiStore.getState().trafficSame);
+  trafficSameVal.textContent = trafficSameEl.value;
+  trafficSameEl.addEventListener('input', () => {
+    trafficSameVal.textContent = trafficSameEl.value;
+    uiStore.getState().setTrafficDensity({ trafficSame: +trafficSameEl.value });
+  });
+
+  const trafficOppEl = $<HTMLInputElement>('trafficOpp');
+  const trafficOppVal = $<HTMLElement>('trafficOppVal');
+  trafficOppEl.value = String(uiStore.getState().trafficOpp);
+  trafficOppVal.textContent = trafficOppEl.value;
+  trafficOppEl.addEventListener('input', () => {
+    trafficOppVal.textContent = trafficOppEl.value;
+    uiStore.getState().setTrafficDensity({ trafficOpp: +trafficOppEl.value });
+  });
+
   const presetEl = $<HTMLSelectElement>('preset');
   presetEl.value = uiStore.getState().preset;
   presetEl.addEventListener('change', () => {
@@ -303,6 +321,9 @@ async function main(): Promise<void> {
     if (s.layer35Reflection !== prevState.layer35Reflection || s.preset !== prevState.preset) {
       world.setReflectionMode(activeReflMode());
     }
+    if (s.trafficSame !== prevState.trafficSame || s.trafficOpp !== prevState.trafficOpp) {
+      world.setTrafficDensity(s.trafficSame, s.trafficOpp);
+    }
     if (s.preset !== prevState.preset) {
       presetEl.value = s.preset;
       pipeline.setPreset(s.preset);
@@ -338,8 +359,9 @@ async function main(): Promise<void> {
       ? { ...bench34.frozenPose, originX: rawPose.originX, originZ: rawPose.originZ }
       : rawPose;
     const meshStart = performance.now();
+    const t = now * 0.001;
     world.setWorldOrigin(originX, originZ);
-    world.updateLoop(z, x);
+    world.updateLoop(z, x, bench34 ? 0 : el, S.u, t);
     car.position.set(x, 0, z);
     car.rotation.y = psi;
     body.rotation.set(-S.pitch * 0.004, 0, S.roll * 0.005);
@@ -359,7 +381,6 @@ async function main(): Promise<void> {
     const speed = Math.abs(S.u);
     const sh = camState.cameraShake ? Math.max(0, speed - 30) * 0.0004 : 0;
     // Noise halus berbasis waktu (bukan acak per frame) agar getaran tidak memicu crawl texel refleksi.
-    const t = now * 0.001;
     const shakeX = (Math.sin(t * 7.3) + Math.sin(t * 13.7 + 1.3) + Math.sin(t * 23.1 + 4.1)) / 3;
     const shakeY = (Math.sin(t * 9.1 + 2.2) + Math.sin(t * 17.3 + 0.7) + Math.sin(t * 27.9 + 5.0)) / 3;
     const deltaPsi = Math.atan2(Math.sin(psi - look), Math.cos(psi - look));

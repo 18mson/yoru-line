@@ -18,6 +18,8 @@ export interface UiState {
   roadSeed: number;
   roadStraight: boolean;
   roadStartS: number;
+  trafficSame: number;
+  trafficOpp: number;
   assetInfo: string;
   setTuning: (patch: Partial<Tuning>) => void;
   toggleCamera: () => void;
@@ -31,6 +33,7 @@ export interface UiState {
   toggleLayer34: () => void;
   toggleLayer35: () => void;
   setRoadOpts: (patch: { roadSpline?: boolean; roadSeed?: number; roadStraight?: boolean; roadStartS?: number }) => void;
+  setTrafficDensity: (patch: { trafficSame?: number; trafficOpp?: number }) => void;
   setAssetInfo: (s: string) => void;
 }
 
@@ -50,6 +53,8 @@ export const uiStore = createStore<UiState>((set) => ({
   roadSeed: 2026,
   roadStraight: false,
   roadStartS: 0,
+  trafficSame: 14,
+  trafficOpp: 4,
   assetInfo: '',
   setTuning: (patch) => set((s) => ({ tuning: { ...s.tuning, ...patch } })),
   toggleCamera: () => set((s) => ({ cameraMode: s.cameraMode ? 0 : 1 })),
@@ -63,5 +68,6 @@ export const uiStore = createStore<UiState>((set) => ({
   toggleLayer34: () => set((s) => ({ layer34Lighting: !s.layer34Lighting })),
   toggleLayer35: () => set((s) => ({ layer35Reflection: !s.layer35Reflection })),
   setRoadOpts: (patch) => set(patch),
+  setTrafficDensity: (patch) => set(patch),
   setAssetInfo: (assetInfo) => set({ assetInfo }),
 }));

@@ -42,6 +42,8 @@ Klik layar dulu. W/S gas dan rem, A/D belok, Spasi rem tangan, Q/E turun/naik gi
   <label><input type="checkbox" id="roadStraight"> Lurus saja</label>
   <label>Mulai (m) <input type="number" id="roadStartS" value="0" step="5000" min="0" style="width:76px;background:#182635;color:var(--ink);border:1px solid #2b3e52;border-radius:4px;padding:2px 4px"> <button type="button" id="roadJump20k" style="font-size:11px">20 km</button></label>
 </div>
+<label>Traffic searah (<span id="trafficSameVal">14</span>) <input type="range" id="trafficSame" min="0" max="40" step="2" value="14"></label>
+<label>Traffic lawan arah (<span id="trafficOppVal">4</span>) <input type="range" id="trafficOpp" min="0" max="16" step="1" value="4"></label>
 <label>Preset grafik
   <select id="preset" style="width:100%;margin-top:2px;background:#182635;color:var(--ink);border:1px solid #2b3e52;border-radius:4px;padding:3px">
     <option value="low">Low</option>

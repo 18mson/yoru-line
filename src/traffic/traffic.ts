@@ -77,22 +77,55 @@ export function laneCenterD(dir: 1 | -1, lane: 0 | 1 | 2): number {
  */
 export class TrafficManager {
   readonly cars: TrafficCar[] = [];
-  readonly sameDirCount: number;
-  readonly oppDirCount: number;
+  sameDirCount: number;
+  oppDirCount: number;
+  private nextId = 0;
   private readonly rnd: () => number;
 
   constructor(config: TrafficConfig = {}, initialPlayerS = 40) {
     this.rnd = mulberry32(config.seed ?? 2026);
     this.sameDirCount = config.sameDirCount ?? 14;
     this.oppDirCount = config.oppDirCount ?? 4;
+    this.rebuild(this.sameDirCount, this.oppDirCount, initialPlayerS);
+  }
 
-    let id = 0;
-    for (let i = 0; i < this.sameDirCount; i++) {
-      this.cars.push(this.createCar(id++, 1, i, this.sameDirCount, initialPlayerS));
+  private rebuild(sameCount: number, oppCount: number, playerS: number): void {
+    this.cars.length = 0;
+    this.sameDirCount = sameCount;
+    this.oppDirCount = oppCount;
+    for (let i = 0; i < sameCount; i++) {
+      this.cars.push(this.createCar(this.nextId++, 1, i, sameCount, playerS));
     }
-    for (let i = 0; i < this.oppDirCount; i++) {
-      this.cars.push(this.createCar(id++, -1, i, this.oppDirCount, initialPlayerS));
+    for (let i = 0; i < oppCount; i++) {
+      this.cars.push(this.createCar(this.nextId++, -1, i, oppCount, playerS));
     }
+  }
+
+  /** Ubah kepadatan traffic secara langsung tanpa mengganggu posisi mobil yang sudah ada. */
+  setDensity(sameCount: number, oppCount: number, playerS: number): void {
+    const adjustDir = (dir: 1 | -1, target: number) => {
+      const existing = this.cars.filter((c) => c.dir === dir);
+      if (existing.length > target) {
+        let toRemove = existing.length - target;
+        for (let i = this.cars.length - 1; i >= 0 && toRemove > 0; i--) {
+          if (this.cars[i].dir === dir) {
+            this.cars.splice(i, 1);
+            toRemove--;
+          }
+        }
+      } else if (existing.length < target) {
+        const needed = target - existing.length;
+        for (let i = 0; i < needed; i++) {
+          const car = this.createCar(this.nextId++, dir, existing.length + i, target, playerS);
+          this.cars.push(car);
+          this.respawnCar(this.cars.length - 1, playerS, 20);
+        }
+      }
+    };
+    adjustDir(1, Math.max(0, sameCount));
+    adjustDir(-1, Math.max(0, oppCount));
+    this.sameDirCount = Math.max(0, sameCount);
+    this.oppDirCount = Math.max(0, oppCount);
   }
 
   private createCar(

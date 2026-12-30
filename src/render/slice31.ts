@@ -1,11 +1,11 @@
 import * as THREE from 'three/webgpu';
-import { loadCar } from '../assets/loader';
-import { MANIFEST, type AssetId } from '../assets/manifest';
-import { HIGHWAY, OUTER_BARRIER_X, leftLaneCenterX, rightLaneCenterX } from '../road/slice500';
-import { createContactShadowMesh } from './contactShadow';
+import { MANIFEST } from '../assets/manifest';
+import { HIGHWAY, OUTER_BARRIER_X, SLICE_START, leftLaneCenterX, rightLaneCenterX } from '../road/slice500';
+import { TrafficManager } from '../traffic/traffic';
 import { createNightBackgroundNode, createNightIBL, RollingStreetLights } from './lighting34';
-import { createCurvedTaillightBarGeometry, createPbrMaterials, MIRROR_STRETCH_Y, upgradeCarMaterials, type PbrMaterialSet } from './materials33';
+import { createCurvedTaillightBarGeometry, createPbrMaterials, MIRROR_STRETCH_Y, type PbrMaterialSet } from './materials33';
 import { SplineRoadManager } from './splineRoad';
+import { TrafficRenderer } from './trafficRender';
 
 const SLICE_LEN = HIGHWAY.sliceLen;
 
@@ -357,7 +357,7 @@ export interface Slice31World {
   splineGroup: THREE.Group;
   trafficGroup: THREE.Group;
   taillightMat: THREE.MeshStandardMaterial;
-  updateLoop: (z: number, x?: number) => void;
+  updateLoop: (z: number, x?: number, dt?: number, playerV?: number, timeSec?: number) => void;
   updatePlayerMirror: (x: number, z: number, psi: number, pitch: number, roll: number) => void;
   setMaterialsEnabled: (usePbr: boolean, playerModel?: THREE.Object3D | null) => void;
   setLightingEnabled: (enabled: boolean) => void;
@@ -365,6 +365,7 @@ export interface Slice31World {
   setBenchOverrides: (opts: { ibl: boolean; pt: boolean; fog: boolean } | null) => void;
   setReflectionMode: (mode: ReflectionMode) => void;
   setSplineRoad: (enabled: boolean, seed: number, straightOnly: boolean, startS?: number) => void;
+  setTrafficDensity: (sameDir: number, oppDir: number) => void;
   setWorldOrigin: (originX: number, originZ: number) => void;
   projectSpline: (x: number, z: number) => { s: number; d: number; sample: { x: number; z: number; nx: number; nz: number } } | null;
   setContactShadowVisible: (visible: boolean) => void;
@@ -432,53 +433,12 @@ export function buildSlice31World(
   scene.add(splineRoad.group);
   mirrorScene.add(splineRoad.mirrorGroup);
 
-  const trafficGroup = new THREE.Group();
-  scene.add(trafficGroup);
-  const shadowGroup = new THREE.Group();
-  trafficGroup.add(shadowGroup);
-
-  const samples: {
-    id: AssetId; x: number; z: number; ry: number;
-    tl: { x: number; y: number; z: number };
-  }[] = [
-    { id: 'car.sedan', x: leftLaneCenterX(0), z: 85, ry: 0, tl: { x: 0.44, y: 0.58, z: -2.15 } },
-    { id: 'car.compact', x: leftLaneCenterX(2), z: 115, ry: 0, tl: { x: 0.37, y: 0.67, z: -1.52 } },
-    { id: 'car.suv', x: leftLaneCenterX(1), z: 165, ry: 0, tl: { x: 0.48, y: 0.95, z: -2.22 } },
-    { id: 'car.minivan', x: rightLaneCenterX(1), z: 130, ry: Math.PI, tl: { x: 0.48, y: 0.93, z: -2.17 } },
-    { id: 'car.pickup', x: rightLaneCenterX(2), z: 195, ry: Math.PI, tl: { x: 0.47, y: 0.78, z: -2.48 } },
-  ];
-
-  const mirrorTrafficGroup = new THREE.Group();
-  mirrorScene.add(mirrorTrafficGroup);
-  const mirrorTrafficOccTransforms: TransformItem[] = [];
-  const mirrorTrafficTlTransforms: TransformItem[] = [];
-  for (const s of samples) {
-    const [w, h, l] = MANIFEST[s.id].size;
-    const c = Math.cos(s.ry);
-    const sn = Math.sin(s.ry);
-    // Geser okluder bodi 0.2 m ke depan (+Z lokal) agar tidak menimpa / z-fighting dengan lampu belakang
-    mirrorTrafficOccTransforms.push({
-      x: s.x + 0.2 * sn,
-      y: h / 2,
-      z: s.z + 0.2 * c,
-      sx: w,
-      sy: h,
-      sz: Math.max(0.5, l - 0.3),
-      ry: s.ry,
-    });
-    for (const side of [-1, 1]) {
-      const lx = side * s.tl.x;
-      const lz = s.tl.z - 0.04;
-      mirrorTrafficTlTransforms.push({
-        x: s.x + lx * c + lz * sn,
-        y: s.tl.y,
-        z: s.z - lx * sn + lz * c,
-        ry: s.ry,
-      });
-    }
-  }
-  const mirrorTrafficOccMesh = addMirrorInstanced(mirrorTrafficGroup, new THREE.BoxGeometry(1, 1, 1), pbr.mirrorOccluder, mirrorTrafficOccTransforms, 0)!;
-  const mirrorTrafficTlMesh = addMirrorInstanced(mirrorTrafficGroup, new THREE.BoxGeometry(0.76, 0.36, 0.06), pbr.mirrorTrafficTaillight, mirrorTrafficTlTransforms, 1)!;
+  let trafficSame = 14;
+  let trafficOpp = 4;
+  let trafficMgr = new TrafficManager({ seed: splineSeed, sameDirCount: trafficSame, oppDirCount: trafficOpp }, SLICE_START.z);
+  const trafficRenderer = new TrafficRenderer(pbr, CLAY_MATERIALS.car);
+  scene.add(trafficRenderer.group);
+  mirrorScene.add(trafficRenderer.mirrorGroup);
 
   const mirrorPlayerCar = new THREE.Group();
   const mirrorPlayerBody = new THREE.Group();
@@ -514,88 +474,7 @@ export function buildSlice31World(
   };
 
   let playerRootRef: THREE.Object3D | null = null;
-  const loadedTraffic: THREE.Object3D[] = [];
-  const trafficByIdx = new Map<number, THREE.Object3D>();
-  const shadowByIdx: THREE.Mesh[] = [];
-  let lastTrafficBaseS = -1;
-  const tmpDummy = new THREE.Object3D();
-
-  const syncTrafficPlacement = (baseS: number) => {
-    for (let i = 0; i < samples.length; i++) {
-      const s = samples[i];
-      const [w, h, l] = MANIFEST[s.id].size;
-      let wx = s.x;
-      let wz = s.z;
-      let wyaw = s.ry;
-      if (splineEnabled) {
-        const targetS = baseS + s.z;
-        while (targetS + 10 > splineRoad.currentSpline.totalLength) splineRoad.currentSpline.appendChunk();
-        const sp = splineRoad.currentSpline.sampleAt(targetS);
-        wx = sp.x + s.x * sp.nx;
-        wz = sp.z + s.x * sp.nz;
-        wyaw = sp.yaw + s.ry;
-      }
-      const shd = shadowByIdx[i];
-      if (shd) {
-        shd.position.set(wx, shd.position.y, wz);
-        shd.rotation.y = wyaw;
-      }
-      const carObj = trafficByIdx.get(i);
-      if (carObj) {
-        carObj.position.set(wx, 0, wz);
-        carObj.rotation.y = wyaw;
-      }
-      const c = Math.cos(wyaw);
-      const sn = Math.sin(wyaw);
-      tmpDummy.position.set(wx + 0.2 * sn, -(h / 2), wz + 0.2 * c);
-      tmpDummy.scale.set(w, -h, Math.max(0.5, l - 0.3));
-      tmpDummy.rotation.set(0, wyaw, 0);
-      tmpDummy.updateMatrix();
-      mirrorTrafficOccMesh.setMatrixAt(i, tmpDummy.matrix);
-      for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
-        const side = sideIdx === 0 ? -1 : 1;
-        const lx = side * s.tl.x;
-        const lz = s.tl.z - 0.04;
-        tmpDummy.position.set(wx + lx * c + lz * sn, -s.tl.y, wz - lx * sn + lz * c);
-        tmpDummy.scale.set(1, -1, 1);
-        tmpDummy.rotation.set(0, wyaw, 0);
-        tmpDummy.updateMatrix();
-        mirrorTrafficTlMesh.setMatrixAt(i * 2 + sideIdx, tmpDummy.matrix);
-      }
-    }
-    mirrorTrafficOccMesh.instanceMatrix.needsUpdate = true;
-    mirrorTrafficTlMesh.instanceMatrix.needsUpdate = true;
-  };
-
-  for (let idx = 0; idx < samples.length; idx++) {
-    const s = samples[idx];
-    const [w, , l] = MANIFEST[s.id].size;
-    const shd = createContactShadowMesh(w, l);
-    shd.userData.isContactShadow = true;
-    shd.position.set(s.x, shd.position.y, s.z);
-    shd.rotation.y = s.ry;
-    shadowGroup.add(shd);
-    shadowByIdx.push(shd);
-
-    void loadCar(s.id).then((loaded) => {
-      upgradeCarMaterials(loaded.root, false);
-      // Sepasang lampu belakang merah menempel tepat di permukaan belakang tiap model
-      for (const side of [-1, 1]) {
-        const tl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.065, 0.03), pbr.trafficTaillight);
-        tl.position.set(side * s.tl.x, s.tl.y, s.tl.z);
-        tl.userData.isTaillightBar = true;
-        loaded.root.add(tl);
-      }
-      loaded.root.position.set(s.x, 0, s.z);
-      loaded.root.rotation.y = s.ry;
-      applyClayOverride(loaded.root, !pbrActive);
-      applyOccluderStencil(loaded.root, reflMode === 'mirror' && pbrActive && lightingStage !== 'off');
-      trafficGroup.add(loaded.root);
-      loadedTraffic.push(loaded.root);
-      trafficByIdx.set(idx, loaded.root);
-      if (splineEnabled) syncTrafficPlacement(Math.max(0, lastTrafficBaseS));
-    });
-  }
+  let contactShadowVisible = true;
 
   function applyLightingState(): void {
     const isSky = lightingStage !== 'off';
@@ -636,8 +515,7 @@ export function buildSlice31World(
     ]) {
       setStencil(occMat, mirrorStencil, 0);
     }
-    applyOccluderStencil(shadowGroup, mirrorStencil);
-    for (const t of loadedTraffic) applyOccluderStencil(t, mirrorStencil);
+    trafficRenderer.setState(pbrActive, mirrorStencil, contactShadowVisible);
     if (playerRootRef) applyOccluderStencil(playerRootRef, mirrorStencil);
 
     sliceGroup.traverse((o) => {
@@ -655,33 +533,33 @@ export function buildSlice31World(
   }
   applyLightingState();
 
+  let lastPlayerS: number = SLICE_START.z;
+
   return {
     scene,
     mirrorScene,
     sliceGroup,
     splineGroup: splineRoad.group,
-    trafficGroup,
+    trafficGroup: trafficRenderer.group,
     taillightMat: pbr.taillight,
-    updateLoop(z: number, x = 0) {
+    updateLoop(z: number, x = 0, dt = 0, playerV = 0, timeSec = 0) {
       const base = Math.floor(z / SLICE_LEN) * SLICE_LEN;
       chunk0.position.z = base;
       // Jendela cakupan selalu 2 potongan (1000 m). Perpindahan hanya saat potongan depan
       // berjarak >= SLICE_LEN - BACK_MARGIN = 470 m di depan (>= fog far 460 m) dan
       // potongan belakang tersisa >= BACK_MARGIN di belakang mobil (di luar pandangan kamera).
       chunk1.position.z = z - base < BACK_MARGIN ? base - SLICE_LEN : base + SLICE_LEN;
+      let playerS = z;
+      let playerD = x;
       if (splineEnabled) {
         splineRoad.update(x, z);
-        const baseS = Math.floor(splineRoad.currentS / SLICE_LEN) * SLICE_LEN;
-        if (baseS !== lastTrafficBaseS) {
-          lastTrafficBaseS = baseS;
-          syncTrafficPlacement(baseS);
-        }
-        trafficGroup.position.set(0, 0, 0);
-        mirrorTrafficGroup.position.set(0, 0, 0);
-      } else {
-        trafficGroup.position.z = base;
-        mirrorTrafficGroup.position.z = base;
+        const proj = splineRoad.project(x, z);
+        playerS = proj.s;
+        playerD = proj.d;
       }
+      lastPlayerS = playerS;
+      if (dt > 0) trafficMgr.update(dt, playerS, playerD, playerV);
+      trafficRenderer.update(trafficMgr.cars, playerS, timeSec, splineEnabled ? splineRoad.currentSpline : undefined);
       mirrorChunk0.position.z = chunk0.position.z;
       mirrorChunk1.position.z = chunk1.position.z;
       rollingLights.update(
@@ -708,7 +586,6 @@ export function buildSlice31World(
         const pair = m.userData.matPair as { clay: THREE.Material; pbr: THREE.Material } | undefined;
         if (pair) m.material = usePbr ? pair.pbr : pair.clay;
       });
-      for (const t of loadedTraffic) applyClayOverride(t, !usePbr);
       if (playerModel) applyClayOverride(playerModel, !usePbr);
       applyLightingState();
     },
@@ -740,14 +617,19 @@ export function buildSlice31World(
         pbr.worldOriginWin.value = 0;
         pbr.worldOriginNoise.value.set(0, 0);
         splineRoad.rebuild(seed, straightOnly, startS);
+        lastPlayerS = startS + SLICE_START.z;
+        trafficMgr = new TrafficManager({ seed, sameDirCount: trafficSame, oppDirCount: trafficOpp }, lastPlayerS);
       }
       sliceGroup.visible = !enabled;
       splineRoad.group.visible = enabled;
       mirrorChunk0.visible = !enabled;
       mirrorChunk1.visible = !enabled;
       splineRoad.mirrorGroup.visible = enabled;
-      lastTrafficBaseS = -1;
-      syncTrafficPlacement(0);
+    },
+    setTrafficDensity(sameDir: number, oppDir: number) {
+      trafficSame = sameDir;
+      trafficOpp = oppDir;
+      trafficMgr.setDensity(sameDir, oppDir, lastPlayerS);
     },
     setWorldOrigin(originX: number, originZ: number) {
       if (originX === curOriginX && originZ === curOriginZ) return;
@@ -759,13 +641,13 @@ export function buildSlice31World(
         ((originZ * 0.035) % 1 + 1) % 1,
       );
       splineRoad.setOrigin(originX, originZ);
-      if (splineEnabled && lastTrafficBaseS >= 0) syncTrafficPlacement(lastTrafficBaseS);
     },
     projectSpline(x: number, z: number) {
       return splineEnabled ? splineRoad.project(x, z) : null;
     },
     setContactShadowVisible(visible: boolean) {
-      shadowGroup.visible = visible;
+      contactShadowVisible = visible;
+      trafficRenderer.setState(pbrActive, reflMode === 'mirror' && pbrActive && lightingStage !== 'off', visible);
     },
     setBraking(braking: boolean) {
       const val = braking ? 4.5 : 1.4;
