@@ -5,6 +5,7 @@ import { HIGHWAY, OUTER_BARRIER_X, leftLaneCenterX, rightLaneCenterX } from '../
 import { createContactShadowMesh } from './contactShadow';
 import { createNightBackgroundNode, createNightIBL, RollingStreetLights } from './lighting34';
 import { createCurvedTaillightBarGeometry, createPbrMaterials, MIRROR_STRETCH_Y, upgradeCarMaterials, type PbrMaterialSet } from './materials33';
+import { SplineRoadManager } from './splineRoad';
 
 const SLICE_LEN = HIGHWAY.sliceLen;
 
@@ -353,15 +354,17 @@ export interface Slice31World {
   scene: THREE.Scene;
   mirrorScene: THREE.Scene;
   sliceGroup: THREE.Group;
+  splineGroup: THREE.Group;
   trafficGroup: THREE.Group;
   taillightMat: THREE.MeshStandardMaterial;
-  updateLoop: (z: number) => void;
+  updateLoop: (z: number, x?: number) => void;
   updatePlayerMirror: (x: number, z: number, psi: number, pitch: number, roll: number) => void;
   setMaterialsEnabled: (usePbr: boolean, playerModel?: THREE.Object3D | null) => void;
   setLightingEnabled: (enabled: boolean) => void;
   setLightingStage: (stage: 'off' | 'sky' | 'pool' | 'full') => void;
   setBenchOverrides: (opts: { ibl: boolean; pt: boolean; fog: boolean } | null) => void;
   setReflectionMode: (mode: ReflectionMode) => void;
+  setSplineRoad: (enabled: boolean, seed: number, straightOnly: boolean) => void;
   setContactShadowVisible: (visible: boolean) => void;
   setBraking: (braking: boolean) => void;
 }
@@ -407,6 +410,20 @@ export function buildSlice31World(
   const mirrorChunk0 = buildMirrorChunk(layout, pbr);
   const mirrorChunk1 = buildMirrorChunk(layout, pbr);
   mirrorScene.add(mirrorChunk0, mirrorChunk1);
+
+  let splineEnabled = false;
+  let splineSeed = 2026;
+  let splineStraight = false;
+  const splineRoad = new SplineRoadManager(
+    pbr,
+    splineSeed,
+    splineStraight,
+    pbrActive,
+    lightingStage !== 'off',
+    reflMode === 'mirror' && pbrActive && lightingStage !== 'off',
+  );
+  splineRoad.group.visible = false;
+  scene.add(splineRoad.group);
 
   const trafficGroup = new THREE.Group();
   scene.add(trafficGroup);
@@ -571,6 +588,7 @@ export function buildSlice31World(
           : CLAY_MATERIALS.metal;
       }
     });
+    splineRoad.setMaterialState(pbrActive, isSky, mirrorStencil);
   }
   applyLightingState();
 
@@ -578,15 +596,17 @@ export function buildSlice31World(
     scene,
     mirrorScene,
     sliceGroup,
+    splineGroup: splineRoad.group,
     trafficGroup,
     taillightMat: pbr.taillight,
-    updateLoop(z: number) {
+    updateLoop(z: number, x = 0) {
       const base = Math.floor(z / SLICE_LEN) * SLICE_LEN;
       chunk0.position.z = base;
       // Jendela cakupan selalu 2 potongan (1000 m). Perpindahan hanya saat potongan depan
       // berjarak >= SLICE_LEN - BACK_MARGIN = 470 m di depan (>= fog far 460 m) dan
       // potongan belakang tersisa >= BACK_MARGIN di belakang mobil (di luar pandangan kamera).
       chunk1.position.z = z - base < BACK_MARGIN ? base - SLICE_LEN : base + SLICE_LEN;
+      if (splineEnabled) splineRoad.update(x, z);
       trafficGroup.position.z = base;
       mirrorChunk0.position.z = chunk0.position.z;
       mirrorChunk1.position.z = chunk1.position.z;
@@ -629,6 +649,16 @@ export function buildSlice31World(
     setReflectionMode(mode: ReflectionMode) {
       reflMode = mode;
       applyLightingState();
+    },
+    setSplineRoad(enabled: boolean, seed: number, straightOnly: boolean) {
+      splineEnabled = enabled;
+      if (seed !== splineSeed || straightOnly !== splineStraight) {
+        splineSeed = seed;
+        splineStraight = straightOnly;
+        splineRoad.rebuild(seed, straightOnly);
+      }
+      sliceGroup.visible = !enabled;
+      splineRoad.group.visible = enabled;
     },
     setContactShadowVisible(visible: boolean) {
       shadowGroup.visible = visible;

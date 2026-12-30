@@ -14,6 +14,9 @@ export interface UiState {
   layer33Materials: boolean;
   layer34Lighting: boolean;
   layer35Reflection: boolean;
+  roadSpline: boolean;
+  roadSeed: number;
+  roadStraight: boolean;
   assetInfo: string;
   setTuning: (patch: Partial<Tuning>) => void;
   toggleCamera: () => void;
@@ -26,6 +29,7 @@ export interface UiState {
   toggleLayer33: () => void;
   toggleLayer34: () => void;
   toggleLayer35: () => void;
+  setRoadOpts: (patch: { roadSpline?: boolean; roadSeed?: number; roadStraight?: boolean }) => void;
   setAssetInfo: (s: string) => void;
 }
 
@@ -41,6 +45,9 @@ export const uiStore = createStore<UiState>((set) => ({
   layer33Materials: true,
   layer34Lighting: true,
   layer35Reflection: true,
+  roadSpline: false,
+  roadSeed: 2026,
+  roadStraight: false,
   assetInfo: '',
   setTuning: (patch) => set((s) => ({ tuning: { ...s.tuning, ...patch } })),
   toggleCamera: () => set((s) => ({ cameraMode: s.cameraMode ? 0 : 1 })),
@@ -53,5 +60,6 @@ export const uiStore = createStore<UiState>((set) => ({
   toggleLayer33: () => set((s) => ({ layer33Materials: !s.layer33Materials })),
   toggleLayer34: () => set((s) => ({ layer34Lighting: !s.layer34Lighting })),
   toggleLayer35: () => set((s) => ({ layer35Reflection: !s.layer35Reflection })),
+  setRoadOpts: (patch) => set(patch),
   setAssetInfo: (assetInfo) => set({ assetInfo }),
 }));

@@ -9,6 +9,7 @@ export class InputController {
 
   constructor() {
     addEventListener('keydown', (e) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'F3') e.preventDefault();
       if (!e.repeat) {
         if (e.code === 'KeyE') this.onShift(1);

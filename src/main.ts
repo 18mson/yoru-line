@@ -144,6 +144,28 @@ async function main(): Promise<void> {
   layer35El.checked = uiStore.getState().layer35Reflection;
   layer35El.addEventListener('change', () => { layer35El.blur(); uiStore.getState().toggleLayer35(); });
 
+  const roadSplineEl = $<HTMLInputElement>('roadSpline');
+  roadSplineEl.checked = uiStore.getState().roadSpline;
+  roadSplineEl.addEventListener('change', () => {
+    roadSplineEl.blur();
+    uiStore.getState().setRoadOpts({ roadSpline: roadSplineEl.checked });
+  });
+
+  const roadSeedEl = $<HTMLInputElement>('roadSeed');
+  roadSeedEl.value = String(uiStore.getState().roadSeed);
+  roadSeedEl.addEventListener('change', () => {
+    const v = parseInt(roadSeedEl.value, 10);
+    if (Number.isFinite(v)) uiStore.getState().setRoadOpts({ roadSeed: v });
+    roadSeedEl.blur();
+  });
+
+  const roadStraightEl = $<HTMLInputElement>('roadStraight');
+  roadStraightEl.checked = uiStore.getState().roadStraight;
+  roadStraightEl.addEventListener('change', () => {
+    roadStraightEl.blur();
+    uiStore.getState().setRoadOpts({ roadStraight: roadStraightEl.checked });
+  });
+
   const presetEl = $<HTMLSelectElement>('preset');
   presetEl.value = uiStore.getState().preset;
   presetEl.addEventListener('change', () => {
@@ -218,8 +240,18 @@ async function main(): Promise<void> {
     debug.setVisible(s.debugVisible);
     if (s.tuning !== prevState.tuning) physics.setTuning(s.tuning);
     if (s.layer31Mesh !== prevState.layer31Mesh) {
-      world.sliceGroup.visible = s.layer31Mesh;
+      world.sliceGroup.visible = s.layer31Mesh && !s.roadSpline;
+      world.splineGroup.visible = s.layer31Mesh && s.roadSpline;
       world.trafficGroup.visible = s.layer31Mesh;
+    }
+    if (
+      s.roadSpline !== prevState.roadSpline ||
+      s.roadSeed !== prevState.roadSeed ||
+      s.roadStraight !== prevState.roadStraight
+    ) {
+      world.setSplineRoad(s.roadSpline, s.roadSeed, s.roadStraight);
+      world.sliceGroup.visible = s.layer31Mesh && !s.roadSpline;
+      world.splineGroup.visible = s.layer31Mesh && s.roadSpline;
     }
     if (s.layer33Materials !== prevState.layer33Materials) {
       world.setMaterialsEnabled(s.layer33Materials, model?.root);
@@ -271,7 +303,7 @@ async function main(): Promise<void> {
     if (bench34 && !bench34.frozenPose) bench34.frozenPose = { ...rawPose };
     const { x, z, psi } = bench34?.frozenPose ?? rawPose;
     const meshStart = performance.now();
-    world.updateLoop(z);
+    world.updateLoop(z, x);
     car.position.set(x, 0, z);
     car.rotation.y = psi;
     body.rotation.set(-S.pitch * 0.004, 0, S.roll * 0.005);
