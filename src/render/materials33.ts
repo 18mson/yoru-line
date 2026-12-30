@@ -104,13 +104,19 @@ function createMirrorFadeNode(
   farDist: number,
   strength: number,
   roughTex: THREE.Texture,
+  isSplineRoad: THREE.UniformNode<'float', number>,
 ): THREE.Node<'float'> {
   const denom = max(cameraPosition.y.sub(positionWorld.y), float(0.05));
   const t = clamp(cameraPosition.y.div(denom), 0.0, 1.0);
   const hitX = cameraPosition.x.add(t.mul(positionWorld.x.sub(cameraPosition.x)));
   const hitZ = cameraPosition.z.add(t.mul(positionWorld.z.sub(cameraPosition.z)));
 
-  const roadEdge = smoothstep(OUTER_BARRIER_X + 0.15, OUTER_BARRIER_X - 0.35, abs(hitX));
+  // Di jalan lurus pakai batas hitX; di jalan spline andalkan stencil dek jalan (supaya tikungan tidak terpotong)
+  const roadEdge = mix(
+    smoothstep(OUTER_BARRIER_X + 0.15, OUTER_BARRIER_X - 0.35, abs(hitX)),
+    float(1.0),
+    isSplineRoad,
+  );
   const hitPos = vec3(hitX, float(0.0), hitZ);
   const toCam = cameraPosition.sub(hitPos);
   const hitDist = length(toCam);
@@ -214,6 +220,8 @@ export interface PbrMaterialSet {
   roadPoolIntensity: THREE.UniformNode<'float', number>;
   /** Intensitas pantulan analitik murah (Medium/Low). */
   roadAnalyticIntensity: THREE.UniformNode<'float', number>;
+  /** 1.0 saat mode jalan spline aktif, 0.0 saat jalan lurus slice500. */
+  isSplineRoad: THREE.UniformNode<'float', number>;
   joint: THREE.MeshStandardMaterial;
   marking: THREE.MeshStandardMaterial;
   concrete: THREE.MeshStandardMaterial;
@@ -348,12 +356,17 @@ export function createPbrMaterials(): PbrMaterialSet {
 
   const roadPoolIntensity = uniform(0.28);
   const roadAnalyticIntensity = uniform(0.0);
+  const isSplineRoad = uniform(0.0);
 
-  const dxPool = abs(positionWorld.x).sub(5.8).div(4.7);
-  const dzPool = mod(positionWorld.z, 25.0).sub(12.5).div(9.0);
+  const deckW = OUTER_BARRIER_X * 2 + 1.4;
+  const poolLat = mix(abs(positionWorld.x), abs(uv().x.sub(0.5).mul(deckW)), isSplineRoad);
+  const poolArc = mix(positionWorld.z, uv().y.mul(500.0), isSplineRoad);
+  const dxPool = poolLat.sub(5.8).div(4.7);
+  const dzPool = mod(poolArc, 25.0).sub(12.5).div(9.0);
   const rPool = length(vec2(dxPool, dzPool));
   const radialPool = pow(clamp(float(1).sub(rPool), 0.0, 1.0), 2.2);
-  const distFadePool = smoothstep(380.0, 150.0, abs(positionWorld.z.sub(cameraPosition.z)));
+  const poolDist = mix(abs(positionWorld.z.sub(cameraPosition.z)), length(positionWorld.sub(cameraPosition)), isSplineRoad);
+  const distFadePool = smoothstep(380.0, 150.0, poolDist);
   const poolEmissive = vec3(1.0, 0.72, 0.40).mul(radialPool).mul(distFadePool).mul(roadPoolIntensity);
 
   // Fresnel aspal basah (lebih kuat di sudut pandang jauh ke depan)
@@ -410,6 +423,7 @@ export function createPbrMaterials(): PbrMaterialSet {
     road,
     roadPoolIntensity,
     roadAnalyticIntensity,
+    isSplineRoad,
     joint: new THREE.MeshStandardMaterial({ color: 0x2a2f38, roughness: 0.55, metalness: 0.35 }),
     marking: new THREE.MeshStandardMaterial({ map: markMap, roughness: 0.78, metalness: 0.02 }),
     concrete: new THREE.MeshStandardMaterial({ color: 0x525760, roughness: 0.9, metalness: 0.04 }),
@@ -452,13 +466,13 @@ export function createPbrMaterials(): PbrMaterialSet {
         .mul(mirrorTaillightIntensity)
         .mul(1.65 * MIRROR_TL_INTENSITY)
         .mul(tlFalloff)
-        .mul(createMirrorFadeNode(220, 1.0, roadRough)),
+        .mul(createMirrorFadeNode(220, 1.0, roadRough, isSplineRoad)),
     ),
     mirrorTrafficTaillight: makeMirrorEmissiveMat(
       vec3(1.0, 0.08, 0.08)
         .mul(0.8 * MIRROR_TL_INTENSITY)
         .mul(tlFalloff)
-        .mul(createMirrorFadeNode(220, 1.0, roadRough)),
+        .mul(createMirrorFadeNode(220, 1.0, roadRough, isSplineRoad)),
     ),
     mirrorTaillightIntensity,
   };

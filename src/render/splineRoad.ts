@@ -165,13 +165,13 @@ function buildSplineChunkGroup(
     samples.push(spline.sampleAt(s0 + i * ds));
   }
 
-  // 1. Dek jalan (1 draw call)
+  // 1. Dek jalan (1 draw call); uv.x = 0..1 melintangi deckW, uv.y = s/500 agar tiling & kolam cahaya pas
   const deckW = OUTER_BARRIER_X * 2 + 1.4;
   const deckGeo = buildExtrudedBoxes(
     samples,
     [{ dMin: -deckW / 2, dMax: deckW / 2, yMin: -HIGHWAY.deckThickness, yMax: 0 }],
     1 / deckW,
-    1 / CHUNK_LEN,
+    1 / HIGHWAY.sliceLen,
   );
   const deck = new THREE.Mesh(deckGeo, usePbr ? pbr.road : CLAY_MATERIALS.road);
   deck.userData.matPair = { clay: CLAY_MATERIALS.road, pbr: pbr.road };
@@ -383,8 +383,10 @@ function buildSplineChunkGroup(
  */
 export class SplineRoadManager {
   readonly group = new THREE.Group();
+  readonly mirrorGroup = new THREE.Group();
   private spline: RoadSpline;
   private readonly slots = new Map<number, THREE.Group>();
+  private readonly mirrorSlots = new Map<number, THREE.Group>();
   private hintS = 0;
 
   constructor(
@@ -416,7 +418,12 @@ export class SplineRoadManager {
       this.group.remove(grp);
       disposeGroupGeometries(grp);
     }
+    for (const grp of this.mirrorSlots.values()) {
+      this.mirrorGroup.remove(grp);
+      disposeGroupGeometries(grp);
+    }
     this.slots.clear();
+    this.mirrorSlots.clear();
     this.hintS = 0;
     this.spline = new RoadSpline({ seed, straightOnly, initialChunks: 6 });
     this.update(0, 0);
@@ -457,6 +464,13 @@ export class SplineRoadManager {
         this.slots.delete(idx);
       }
     }
+    for (const [idx, grp] of this.mirrorSlots.entries()) {
+      if (idx < minChunk || idx > maxChunk) {
+        this.mirrorGroup.remove(grp);
+        disposeGroupGeometries(grp);
+        this.mirrorSlots.delete(idx);
+      }
+    }
 
     for (let idx = minChunk; idx <= maxChunk; idx++) {
       if (!this.slots.has(idx)) {
@@ -470,6 +484,31 @@ export class SplineRoadManager {
         );
         this.slots.set(idx, grp);
         this.group.add(grp);
+
+        const s0 = idx * CHUNK_LEN;
+        const ds = CHUNK_LEN / EXTRUDE_STEPS;
+        const samples: SplineSample[] = [];
+        for (let i = 0; i <= EXTRUDE_STEPS; i++) samples.push(this.spline.sampleAt(s0 + i * ds));
+        const hasSoundWall = idx % 2 === 1;
+        const occRects: ProfileRect[] = [
+          { dMin: -HIGHWAY.medianHalfW, dMax: HIGHWAY.medianHalfW, yMin: 0, yMax: HIGHWAY.medianH },
+          ...(hasSoundWall
+            ? [
+                { dMin: OUTER_BARRIER_X + 0.07, dMax: OUTER_BARRIER_X + 0.25, yMin: 0, yMax: HIGHWAY.soundBarrierH },
+                { dMin: -(OUTER_BARRIER_X + 0.25), dMax: -(OUTER_BARRIER_X + 0.07), yMin: 0, yMax: HIGHWAY.soundBarrierH },
+              ]
+            : [
+                { dMin: OUTER_BARRIER_X, dMax: OUTER_BARRIER_X + 0.14, yMin: 0, yMax: HIGHWAY.guardrailH },
+                { dMin: -(OUTER_BARRIER_X + 0.14), dMax: -OUTER_BARRIER_X, yMin: 0, yMax: HIGHWAY.guardrailH },
+              ]),
+        ];
+        const mGrp = new THREE.Group();
+        const mMesh = new THREE.Mesh(buildExtrudedBoxes(samples, occRects), this.pbr.mirrorOccluder);
+        mMesh.scale.y = -1;
+        mMesh.renderOrder = 0;
+        mGrp.add(mMesh);
+        this.mirrorSlots.set(idx, mGrp);
+        this.mirrorGroup.add(mGrp);
       }
     }
   }

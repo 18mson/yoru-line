@@ -424,7 +424,9 @@ export function buildSlice31World(
     reflMode === 'mirror' && pbrActive && lightingStage !== 'off',
   );
   splineRoad.group.visible = false;
+  splineRoad.mirrorGroup.visible = false;
   scene.add(splineRoad.group);
+  mirrorScene.add(splineRoad.mirrorGroup);
 
   const trafficGroup = new THREE.Group();
   scene.add(trafficGroup);
@@ -471,8 +473,8 @@ export function buildSlice31World(
       });
     }
   }
-  addMirrorInstanced(mirrorTrafficGroup, new THREE.BoxGeometry(1, 1, 1), pbr.mirrorOccluder, mirrorTrafficOccTransforms, 0);
-  addMirrorInstanced(mirrorTrafficGroup, new THREE.BoxGeometry(0.76, 0.36, 0.06), pbr.mirrorTrafficTaillight, mirrorTrafficTlTransforms, 1);
+  const mirrorTrafficOccMesh = addMirrorInstanced(mirrorTrafficGroup, new THREE.BoxGeometry(1, 1, 1), pbr.mirrorOccluder, mirrorTrafficOccTransforms, 0)!;
+  const mirrorTrafficTlMesh = addMirrorInstanced(mirrorTrafficGroup, new THREE.BoxGeometry(0.76, 0.36, 0.06), pbr.mirrorTrafficTaillight, mirrorTrafficTlTransforms, 1)!;
 
   const mirrorPlayerCar = new THREE.Group();
   const mirrorPlayerBody = new THREE.Group();
@@ -509,13 +511,67 @@ export function buildSlice31World(
 
   let playerRootRef: THREE.Object3D | null = null;
   const loadedTraffic: THREE.Object3D[] = [];
-  for (const s of samples) {
+  const trafficByIdx = new Map<number, THREE.Object3D>();
+  const shadowByIdx: THREE.Mesh[] = [];
+  let lastTrafficBaseS = -1;
+  const tmpDummy = new THREE.Object3D();
+
+  const syncTrafficPlacement = (baseS: number) => {
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
+      const [w, h, l] = MANIFEST[s.id].size;
+      let wx = s.x;
+      let wz = s.z;
+      let wyaw = s.ry;
+      if (splineEnabled) {
+        const targetS = baseS + s.z;
+        while (targetS + 10 > splineRoad.currentSpline.totalLength) splineRoad.currentSpline.appendChunk();
+        const sp = splineRoad.currentSpline.sampleAt(targetS);
+        wx = sp.x + s.x * sp.nx;
+        wz = sp.z + s.x * sp.nz;
+        wyaw = sp.yaw + s.ry;
+      }
+      const shd = shadowByIdx[i];
+      if (shd) {
+        shd.position.set(wx, shd.position.y, wz);
+        shd.rotation.y = wyaw;
+      }
+      const carObj = trafficByIdx.get(i);
+      if (carObj) {
+        carObj.position.set(wx, 0, wz);
+        carObj.rotation.y = wyaw;
+      }
+      const c = Math.cos(wyaw);
+      const sn = Math.sin(wyaw);
+      tmpDummy.position.set(wx + 0.2 * sn, -(h / 2), wz + 0.2 * c);
+      tmpDummy.scale.set(w, -h, Math.max(0.5, l - 0.3));
+      tmpDummy.rotation.set(0, wyaw, 0);
+      tmpDummy.updateMatrix();
+      mirrorTrafficOccMesh.setMatrixAt(i, tmpDummy.matrix);
+      for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+        const side = sideIdx === 0 ? -1 : 1;
+        const lx = side * s.tl.x;
+        const lz = s.tl.z - 0.04;
+        tmpDummy.position.set(wx + lx * c + lz * sn, -s.tl.y, wz - lx * sn + lz * c);
+        tmpDummy.scale.set(1, -1, 1);
+        tmpDummy.rotation.set(0, wyaw, 0);
+        tmpDummy.updateMatrix();
+        mirrorTrafficTlMesh.setMatrixAt(i * 2 + sideIdx, tmpDummy.matrix);
+      }
+    }
+    mirrorTrafficOccMesh.instanceMatrix.needsUpdate = true;
+    mirrorTrafficTlMesh.instanceMatrix.needsUpdate = true;
+  };
+
+  for (let idx = 0; idx < samples.length; idx++) {
+    const s = samples[idx];
     const [w, , l] = MANIFEST[s.id].size;
     const shd = createContactShadowMesh(w, l);
     shd.userData.isContactShadow = true;
     shd.position.set(s.x, shd.position.y, s.z);
     shd.rotation.y = s.ry;
     shadowGroup.add(shd);
+    shadowByIdx.push(shd);
 
     void loadCar(s.id).then((loaded) => {
       upgradeCarMaterials(loaded.root, false);
@@ -532,6 +588,8 @@ export function buildSlice31World(
       applyOccluderStencil(loaded.root, reflMode === 'mirror' && pbrActive && lightingStage !== 'off');
       trafficGroup.add(loaded.root);
       loadedTraffic.push(loaded.root);
+      trafficByIdx.set(idx, loaded.root);
+      if (splineEnabled) syncTrafficPlacement(Math.max(0, lastTrafficBaseS));
     });
   }
 
@@ -607,11 +665,21 @@ export function buildSlice31World(
       // berjarak >= SLICE_LEN - BACK_MARGIN = 470 m di depan (>= fog far 460 m) dan
       // potongan belakang tersisa >= BACK_MARGIN di belakang mobil (di luar pandangan kamera).
       chunk1.position.z = z - base < BACK_MARGIN ? base - SLICE_LEN : base + SLICE_LEN;
-      if (splineEnabled) splineRoad.update(x, z);
-      trafficGroup.position.z = base;
+      if (splineEnabled) {
+        splineRoad.update(x, z);
+        const baseS = Math.floor(splineRoad.currentS / SLICE_LEN) * SLICE_LEN;
+        if (baseS !== lastTrafficBaseS) {
+          lastTrafficBaseS = baseS;
+          syncTrafficPlacement(baseS);
+        }
+        trafficGroup.position.set(0, 0, 0);
+        mirrorTrafficGroup.position.set(0, 0, 0);
+      } else {
+        trafficGroup.position.z = base;
+        mirrorTrafficGroup.position.z = base;
+      }
       mirrorChunk0.position.z = chunk0.position.z;
       mirrorChunk1.position.z = chunk1.position.z;
-      mirrorTrafficGroup.position.z = base;
       rollingLights.update(
         z,
         lightingStage === 'full' && (!benchOv || benchOv.pt),
@@ -658,6 +726,7 @@ export function buildSlice31World(
     },
     setSplineRoad(enabled: boolean, seed: number, straightOnly: boolean) {
       splineEnabled = enabled;
+      pbr.isSplineRoad.value = enabled ? 1.0 : 0.0;
       if (seed !== splineSeed || straightOnly !== splineStraight) {
         splineSeed = seed;
         splineStraight = straightOnly;
@@ -665,6 +734,11 @@ export function buildSlice31World(
       }
       sliceGroup.visible = !enabled;
       splineRoad.group.visible = enabled;
+      mirrorChunk0.visible = !enabled;
+      mirrorChunk1.visible = !enabled;
+      splineRoad.mirrorGroup.visible = enabled;
+      lastTrafficBaseS = -1;
+      syncTrafficPlacement(0);
     },
     projectSpline(x: number, z: number) {
       return splineEnabled ? splineRoad.project(x, z) : null;
