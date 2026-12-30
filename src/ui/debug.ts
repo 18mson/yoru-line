@@ -17,6 +17,8 @@ export interface Metrics {
   reflectionMode: ReflectionMode;
   preset: GraphicsPreset;
   pixelRatio: number;
+  originX?: number;
+  originZ?: number;
 }
 
 const DEG = 180 / Math.PI;
@@ -155,6 +157,7 @@ export class DebugOverlay {
       `3.3 mat      ${c.materialsEnabled ? 'on (PBR)' : 'off (Clay)'}`,
       `3.4 light    ${c.lightingEnabled ? 'on (Malam)' : 'off (Netral)'}`,
       `3.5 refl     ${c.reflectionMode === 'off' ? 'off' : c.reflectionMode === 'mirror' ? 'on (Cermin)' : 'on (Analitik)'}`,
+      `origin m     ${Math.round(c.originX ?? 0)}, ${Math.round(c.originZ ?? 0)}`,
       `                 kini  puncak`,
       `yaw rate °/s ${f(c.yawRate * DEG)} ${f(p.yawRate * DEG)}`,
       `slip bodi °  ${f(c.beta * DEG)} ${f(p.beta * DEG)}`,

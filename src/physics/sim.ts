@@ -15,6 +15,8 @@ export class Simulation {
   input: Input = { thr: 0, brk: 0, steer: 0, hand: 0 };
   tuning: Tuning = { ...DEFAULT_TUNING };
   steps = 0;
+  originX = 0;
+  originZ = 0;
 
   constructor(
     private start: { x: number; z: number; psi: number },
@@ -25,10 +27,26 @@ export class Simulation {
     this.prev = { x: start.x, z: start.z, psi: start.psi };
   }
 
-  reset(): void {
+  setStart(start: { x: number; z: number; psi: number }): void {
+    this.start = { ...start };
+  }
+
+  shiftOrigin(dx: number, dz: number): void {
+    if (dx === 0 && dz === 0) return;
+    this.state.x -= dx;
+    this.state.z -= dz;
+    this.prev.x -= dx;
+    this.prev.z -= dz;
+    this.originX += dx;
+    this.originZ += dz;
+  }
+
+  reset(originX = 0, originZ = 0): void {
     this.state = createState(this.start.x, this.start.z, this.start.psi);
     this.prev = { ...this.start };
     this.acc = 0;
+    this.originX = originX;
+    this.originZ = originZ;
   }
 
   shift(d: number): void { shift(this.state, d); }
@@ -68,6 +86,8 @@ export class Simulation {
     out[SNAP.vx] = s.u * Math.sin(s.psi) + s.v * Math.cos(s.psi);
     out[SNAP.vz] = s.u * Math.cos(s.psi) - s.v * Math.sin(s.psi);
     out[SNAP.r] = s.r;
+    out[SNAP.originX] = this.originX;
+    out[SNAP.originZ] = this.originZ;
     return out;
   }
 }
@@ -76,13 +96,14 @@ export class Simulation {
 export const SNAP = {
   x: STATE_LENGTH, z: STATE_LENGTH + 1, psi: STATE_LENGTH + 2,
   timeMs: STATE_LENGTH + 3, vx: STATE_LENGTH + 4, vz: STATE_LENGTH + 5, r: STATE_LENGTH + 6,
+  originX: STATE_LENGTH + 7, originZ: STATE_LENGTH + 8,
 } as const;
-export const SNAPSHOT_LENGTH = STATE_LENGTH + 7;
+export const SNAPSHOT_LENGTH = STATE_LENGTH + 9;
 
 /** Batas ekstrapolasi (detik). Lebih dari ini berarti snapshot macet; jangan menebak jauh. */
 export const MAX_EXTRAPOLATE = 0.05;
 
-export interface Pose { x: number; z: number; psi: number }
+export interface Pose { x: number; z: number; psi: number; originX: number; originZ: number }
 
 /** Pose pada waktu render `renderMs` dari snapshot (ekstrapolasi linear, dibatasi). */
 export function poseAt(snap: ArrayLike<number>, renderMs: number): Pose {
@@ -91,5 +112,7 @@ export function poseAt(snap: ArrayLike<number>, renderMs: number): Pose {
     x: snap[SNAP.x] + snap[SNAP.vx] * dt,
     z: snap[SNAP.z] + snap[SNAP.vz] * dt,
     psi: snap[SNAP.psi] + snap[SNAP.r] * dt,
+    originX: snap[SNAP.originX] || 0,
+    originZ: snap[SNAP.originZ] || 0,
   };
 }

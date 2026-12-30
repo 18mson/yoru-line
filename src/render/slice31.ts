@@ -364,7 +364,8 @@ export interface Slice31World {
   setLightingStage: (stage: 'off' | 'sky' | 'pool' | 'full') => void;
   setBenchOverrides: (opts: { ibl: boolean; pt: boolean; fog: boolean } | null) => void;
   setReflectionMode: (mode: ReflectionMode) => void;
-  setSplineRoad: (enabled: boolean, seed: number, straightOnly: boolean) => void;
+  setSplineRoad: (enabled: boolean, seed: number, straightOnly: boolean, startS?: number) => void;
+  setWorldOrigin: (originX: number, originZ: number) => void;
   projectSpline: (x: number, z: number) => { s: number; d: number; sample: { x: number; z: number; nx: number; nz: number } } | null;
   setContactShadowVisible: (visible: boolean) => void;
   setBraking: (braking: boolean) => void;
@@ -415,6 +416,9 @@ export function buildSlice31World(
   let splineEnabled = false;
   let splineSeed = 2026;
   let splineStraight = false;
+  let splineStartS = 0;
+  let curOriginX = 0;
+  let curOriginZ = 0;
   const splineRoad = new SplineRoadManager(
     pbr,
     splineSeed,
@@ -724,13 +728,18 @@ export function buildSlice31World(
       reflMode = mode;
       applyLightingState();
     },
-    setSplineRoad(enabled: boolean, seed: number, straightOnly: boolean) {
+    setSplineRoad(enabled: boolean, seed: number, straightOnly: boolean, startS = 0) {
       splineEnabled = enabled;
       pbr.isSplineRoad.value = enabled ? 1.0 : 0.0;
-      if (seed !== splineSeed || straightOnly !== splineStraight) {
+      if (seed !== splineSeed || straightOnly !== splineStraight || startS !== splineStartS) {
         splineSeed = seed;
         splineStraight = straightOnly;
-        splineRoad.rebuild(seed, straightOnly);
+        splineStartS = startS;
+        curOriginX = 0;
+        curOriginZ = 0;
+        pbr.worldOriginWin.value = 0;
+        pbr.worldOriginNoise.value.set(0, 0);
+        splineRoad.rebuild(seed, straightOnly, startS);
       }
       sliceGroup.visible = !enabled;
       splineRoad.group.visible = enabled;
@@ -739,6 +748,18 @@ export function buildSlice31World(
       splineRoad.mirrorGroup.visible = enabled;
       lastTrafficBaseS = -1;
       syncTrafficPlacement(0);
+    },
+    setWorldOrigin(originX: number, originZ: number) {
+      if (originX === curOriginX && originZ === curOriginZ) return;
+      curOriginX = originX;
+      curOriginZ = originZ;
+      pbr.worldOriginWin.value = ((originX + originZ) % 7.8 + 7.8) % 7.8;
+      pbr.worldOriginNoise.value.set(
+        ((originX * 0.22) % 1 + 1) % 1,
+        ((originZ * 0.035) % 1 + 1) % 1,
+      );
+      splineRoad.setOrigin(originX, originZ);
+      if (splineEnabled && lastTrafficBaseS >= 0) syncTrafficPlacement(lastTrafficBaseS);
     },
     projectSpline(x: number, z: number) {
       return splineEnabled ? splineRoad.project(x, z) : null;

@@ -388,6 +388,8 @@ export class SplineRoadManager {
   private readonly slots = new Map<number, THREE.Group>();
   private readonly mirrorSlots = new Map<number, THREE.Group>();
   private hintS = 0;
+  private originX = 0;
+  private originZ = 0;
 
   constructor(
     private readonly pbr: PbrMaterialSet,
@@ -413,7 +415,25 @@ export class SplineRoadManager {
     return this.spline.project(x, z, this.hintS);
   }
 
-  rebuild(seed: number, straightOnly: boolean): void {
+  /** Sinkronkan origin floating dunia dari worker tanpa membangun ulang chunk aktif. */
+  setOrigin(originX: number, originZ: number): void {
+    const dx = originX - this.originX;
+    const dz = originZ - this.originZ;
+    if (dx === 0 && dz === 0) return;
+    this.originX = originX;
+    this.originZ = originZ;
+    this.spline.shiftOrigin(dx, dz);
+    for (const grp of this.slots.values()) {
+      grp.position.x -= dx;
+      grp.position.z -= dz;
+    }
+    for (const grp of this.mirrorSlots.values()) {
+      grp.position.x -= dx;
+      grp.position.z -= dz;
+    }
+  }
+
+  rebuild(seed: number, straightOnly: boolean, startS = 0): void {
     for (const grp of this.slots.values()) {
       this.group.remove(grp);
       disposeGroupGeometries(grp);
@@ -424,9 +444,12 @@ export class SplineRoadManager {
     }
     this.slots.clear();
     this.mirrorSlots.clear();
-    this.hintS = 0;
+    this.originX = 0;
+    this.originZ = 0;
+    this.hintS = startS;
     this.spline = new RoadSpline({ seed, straightOnly, initialChunks: 6 });
-    this.update(0, 0);
+    while (startS + 750 > this.spline.totalLength) this.spline.appendChunk();
+    if (startS <= 0) this.update(0, 0);
   }
 
   setMaterialState(usePbr: boolean, isNight: boolean, mirrorStencil: boolean): void {

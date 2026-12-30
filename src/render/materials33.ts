@@ -53,6 +53,7 @@ function createBuildingMaterial(
   baseHex: number,
   litDensity: number,
   roughness: number,
+  worldOriginWin: THREE.UniformNode<'float', number>,
 ): THREE.MeshStandardNodeMaterial {
   const mat = new THREE.MeshStandardNodeMaterial({
     color: baseHex,
@@ -61,7 +62,7 @@ function createBuildingMaterial(
   });
 
   const isWall = step(0.5, float(1).sub(abs(normalWorld.y)));
-  const uM = positionWorld.x.add(positionWorld.z);
+  const uM = positionWorld.x.add(positionWorld.z).add(worldOriginWin);
   const vM = positionWorld.y;
 
   // Tiap jendela berukuran konsisten 2.6 m (lebar) × 3.4 m (tinggi lantai), dengan anti-alias fwidth
@@ -105,6 +106,7 @@ function createMirrorFadeNode(
   strength: number,
   roughTex: THREE.Texture,
   isSplineRoad: THREE.UniformNode<'float', number>,
+  worldOriginNoise: THREE.UniformNode<'vec2', THREE.Vector2>,
 ): THREE.Node<'float'> {
   const denom = max(cameraPosition.y.sub(positionWorld.y), float(0.05));
   const t = clamp(cameraPosition.y.div(denom), 0.0, 1.0);
@@ -129,7 +131,7 @@ function createMirrorFadeNode(
   const depthFade = smoothstep(140.0, 10.0, abs(positionWorld.y));
 
   // Noise aspal frekuensi rendah memanjang di Z (mipmap aktif), memudar menuju 1.0 di kejauhan agar nol kedipan
-  const noiseSample = texture(roughTex, vec2(hitX.mul(0.22), hitZ.mul(0.035))).r;
+  const noiseSample = texture(roughTex, vec2(hitX.mul(0.22), hitZ.mul(0.035)).add(worldOriginNoise)).r;
   const noiseNorm = clamp(noiseSample.sub(0.16).div(0.14), 0.0, 1.0);
   const noiseDistFade = smoothstep(65.0, 10.0, hitDist);
   const noiseMod = mix(float(1.0), float(0.45).add(noiseNorm.mul(0.55)), noiseDistFade);
@@ -222,6 +224,9 @@ export interface PbrMaterialSet {
   roadAnalyticIntensity: THREE.UniformNode<'float', number>;
   /** 1.0 saat mode jalan spline aktif, 0.0 saat jalan lurus slice500. */
   isSplineRoad: THREE.UniformNode<'float', number>;
+  /** Offset floating origin untuk jendela gedung (mod 7.8) & noise aspal (mod 1.0). */
+  worldOriginWin: THREE.UniformNode<'float', number>;
+  worldOriginNoise: THREE.UniformNode<'vec2', THREE.Vector2>;
   joint: THREE.MeshStandardMaterial;
   marking: THREE.MeshStandardMaterial;
   concrete: THREE.MeshStandardMaterial;
@@ -357,6 +362,8 @@ export function createPbrMaterials(): PbrMaterialSet {
   const roadPoolIntensity = uniform(0.28);
   const roadAnalyticIntensity = uniform(0.0);
   const isSplineRoad = uniform(0.0);
+  const worldOriginWin = uniform(0.0);
+  const worldOriginNoise = uniform(new THREE.Vector2(0, 0));
 
   const deckW = OUTER_BARRIER_X * 2 + 1.4;
   const poolLat = mix(abs(positionWorld.x), abs(uv().x.sub(0.5).mul(deckW)), isSplineRoad);
@@ -424,6 +431,8 @@ export function createPbrMaterials(): PbrMaterialSet {
     roadPoolIntensity,
     roadAnalyticIntensity,
     isSplineRoad,
+    worldOriginWin,
+    worldOriginNoise,
     joint: new THREE.MeshStandardMaterial({ color: 0x2a2f38, roughness: 0.55, metalness: 0.35 }),
     marking: new THREE.MeshStandardMaterial({ map: markMap, roughness: 0.78, metalness: 0.02 }),
     concrete: new THREE.MeshStandardMaterial({ color: 0x525760, roughness: 0.9, metalness: 0.04 }),
@@ -436,9 +445,9 @@ export function createPbrMaterials(): PbrMaterialSet {
       roughness: 0.45,
       metalness: 0.1,
     }),
-    buildingNear: createBuildingMaterial(0x303848, 0.22, 0.65),
-    buildingMid: createBuildingMaterial(0x28303e, 0.16, 0.75),
-    buildingFar: createBuildingMaterial(0x212834, 0.11, 0.85),
+    buildingNear: createBuildingMaterial(0x303848, 0.22, 0.65, worldOriginWin),
+    buildingMid: createBuildingMaterial(0x28303e, 0.16, 0.75, worldOriginWin),
+    buildingFar: createBuildingMaterial(0x212834, 0.11, 0.85, worldOriginWin),
     taillight: new THREE.MeshStandardMaterial({
       color: 0x550000,
       emissive: new THREE.Color(0xff1010),
@@ -466,13 +475,13 @@ export function createPbrMaterials(): PbrMaterialSet {
         .mul(mirrorTaillightIntensity)
         .mul(1.65 * MIRROR_TL_INTENSITY)
         .mul(tlFalloff)
-        .mul(createMirrorFadeNode(220, 1.0, roadRough, isSplineRoad)),
+        .mul(createMirrorFadeNode(220, 1.0, roadRough, isSplineRoad, worldOriginNoise)),
     ),
     mirrorTrafficTaillight: makeMirrorEmissiveMat(
       vec3(1.0, 0.08, 0.08)
         .mul(0.8 * MIRROR_TL_INTENSITY)
         .mul(tlFalloff)
-        .mul(createMirrorFadeNode(220, 1.0, roadRough, isSplineRoad)),
+        .mul(createMirrorFadeNode(220, 1.0, roadRough, isSplineRoad, worldOriginNoise)),
     ),
     mirrorTaillightIntensity,
   };

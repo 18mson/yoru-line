@@ -5,6 +5,6 @@ export type ToWorker =
   | { type: 'tuning'; tuning: Tuning }
   | { type: 'shift'; d: number }
   | { type: 'reset' }
-  | { type: 'road'; enabled: boolean; seed: number; straightOnly: boolean };
+  | { type: 'road'; enabled: boolean; seed: number; straightOnly: boolean; startS?: number };
 
 export type FromWorker = { type: 'snapshot'; data: Float64Array; steps: number };

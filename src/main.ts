@@ -167,6 +167,28 @@ async function main(): Promise<void> {
     uiStore.getState().setRoadOpts({ roadStraight: roadStraightEl.checked });
   });
 
+  const roadStartSEl = $<HTMLInputElement>('roadStartS');
+  roadStartSEl.value = String(uiStore.getState().roadStartS);
+  roadStartSEl.addEventListener('change', () => {
+    const v = Math.max(0, parseInt(roadStartSEl.value, 10) || 0);
+    roadStartSEl.value = String(v);
+    uiStore.getState().setRoadOpts({ roadStartS: v });
+    roadStartSEl.blur();
+  });
+  $<HTMLButtonElement>('roadJump20k').onclick = () => {
+    roadStartSEl.value = '20000';
+    roadSplineEl.checked = true;
+    uiStore.getState().setRoadOpts({ roadSpline: true, roadStartS: 20000 });
+  };
+
+  // Mendukung ?startS=20000 lewat URL untuk uji jarak jauh langsung
+  const urlStartS = parseInt(new URLSearchParams(location.search).get('startS') ?? '', 10);
+  if (Number.isFinite(urlStartS) && urlStartS > 0) {
+    roadStartSEl.value = String(urlStartS);
+    roadSplineEl.checked = true;
+    uiStore.getState().setRoadOpts({ roadSpline: true, roadStartS: urlStartS });
+  }
+
   const presetEl = $<HTMLSelectElement>('preset');
   presetEl.value = uiStore.getState().preset;
   presetEl.addEventListener('change', () => {
@@ -234,6 +256,13 @@ async function main(): Promise<void> {
   const debug = new DebugOverlay($('debug'), renderer, backend);
   const physics = new PhysicsClient();
   physics.setTuning(uiStore.getState().tuning);
+  const initSt = uiStore.getState();
+  if (initSt.roadSpline) {
+    world.setSplineRoad(initSt.roadSpline, initSt.roadSeed, initSt.roadStraight, initSt.roadStartS);
+    physics.setRoad(initSt.roadSpline, initSt.roadSeed, initSt.roadStraight, initSt.roadStartS);
+    world.sliceGroup.visible = false;
+    world.splineGroup.visible = initSt.layer31Mesh;
+  }
   const S = physics.state;
 
   uiStore.subscribe((s, prevState) => {
@@ -248,10 +277,11 @@ async function main(): Promise<void> {
     if (
       s.roadSpline !== prevState.roadSpline ||
       s.roadSeed !== prevState.roadSeed ||
-      s.roadStraight !== prevState.roadStraight
+      s.roadStraight !== prevState.roadStraight ||
+      s.roadStartS !== prevState.roadStartS
     ) {
-      world.setSplineRoad(s.roadSpline, s.roadSeed, s.roadStraight);
-      physics.setRoad(s.roadSpline, s.roadSeed, s.roadStraight);
+      world.setSplineRoad(s.roadSpline, s.roadSeed, s.roadStraight, s.roadStartS);
+      physics.setRoad(s.roadSpline, s.roadSeed, s.roadStraight, s.roadStartS);
       look = 0;
       world.sliceGroup.visible = s.layer31Mesh && !s.roadSpline;
       world.splineGroup.visible = s.layer31Mesh && s.roadSpline;
@@ -304,8 +334,11 @@ async function main(): Promise<void> {
     world.setBraking(inp.brk > 0.05 || inp.hand > 0.5);
     const rawPose = physics.poseAt(performance.timeOrigin + now);
     if (bench34 && !bench34.frozenPose) bench34.frozenPose = { ...rawPose };
-    const { x, z, psi } = bench34?.frozenPose ?? rawPose;
+    const { x, z, psi, originX, originZ } = bench34?.frozenPose
+      ? { ...bench34.frozenPose, originX: rawPose.originX, originZ: rawPose.originZ }
+      : rawPose;
     const meshStart = performance.now();
+    world.setWorldOrigin(originX, originZ);
     world.updateLoop(z, x);
     car.position.set(x, 0, z);
     car.rotation.y = psi;
@@ -487,7 +520,7 @@ async function main(): Promise<void> {
     const layer31Ms = st.layer31Mesh ? nowEnd - meshStart : null;
     debug.tick(rawDt, cpuMs, {
       yawRate: S.r, beta: bodySlip(S), slipFront: S.slipFront, slipRear: S.slipRear, slipRatio: S.slipRatio,
-      layer31Ms, contactShadow: st.layer32ContactShadow, aoEnabled, materialsEnabled: st.layer33Materials, lightingEnabled: st.layer34Lighting, reflectionMode: activeReflMode(), preset: st.preset, pixelRatio: renderer.getPixelRatio(),
+      layer31Ms, contactShadow: st.layer32ContactShadow, aoEnabled, materialsEnabled: st.layer33Materials, lightingEnabled: st.layer34Lighting, reflectionMode: activeReflMode(), preset: st.preset, pixelRatio: renderer.getPixelRatio(), originX, originZ,
     });
   }
   requestAnimationFrame(frame);

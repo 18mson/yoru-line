@@ -93,6 +93,8 @@ export class RoadSpline {
   private curYaw = 0;
   private curS = 0;
   private lastDir = 1;
+  originX = 0;
+  originZ = 0;
 
   constructor(opts: RoadSplineOptions = {}) {
     this.seed = opts.seed ?? 2026;
@@ -110,6 +112,19 @@ export class RoadSpline {
 
   get sampleCount(): number {
     return this.samples.length;
+  }
+
+  /** Geser seluruh koordinat spline secara lokal sebesar (-dx, -dz) untuk floating origin. */
+  shiftOrigin(dx: number, dz: number): void {
+    if (dx === 0 && dz === 0) return;
+    this.originX += dx;
+    this.originZ += dz;
+    this.curX -= dx;
+    this.curZ -= dz;
+    for (let i = 0; i < this.samples.length; i++) {
+      this.samples[i].x -= dx;
+      this.samples[i].z -= dz;
+    }
   }
 
   /** Tambah satu segmen/chunk sepanjang CHUNK_LEN dari ujung spline saat ini. */

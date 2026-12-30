@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SPEC, DEFAULT_TUNING, createState, stepCar } from '../physics/car';
+import { Simulation } from '../physics/sim';
 import {
   CHUNK_LEN,
   MIN_CURVE_RADIUS,
@@ -157,5 +158,104 @@ describe('RoadSpline (Langkah 4.1)', () => {
         }
       }
     }
+  });
+
+  it('hasil physics dengan dan tanpa floating origin shift identik', () => {
+    const splineA = new RoadSpline({ seed: 2026, initialChunks: 20 });
+    const splineB = new RoadSpline({ seed: 2026, initialChunks: 20 });
+    let hintA: number = SLICE_START.z;
+    let hintB: number = SLICE_START.z;
+
+    const simA = new Simulation(SLICE_START, (S) => {
+      hintA = collideSpline(S, splineA, hintA);
+    });
+    const simB = new Simulation(SLICE_START, (S) => {
+      hintB = collideSpline(S, splineB, hintB);
+    });
+
+    const inp = { thr: 0.9, brk: 0, steer: 0.04, hand: 0 };
+    simA.state.u = 45;
+    simB.state.u = 45;
+    simA.state.gear = 4;
+    simB.state.gear = 4;
+    simA.state.w = [136, 136, 136, 136];
+    simB.state.w = [136, 136, 136, 136];
+    simA.input = inp;
+    simB.input = inp;
+
+    let shifts = 0;
+    for (let i = 0; i < 600; i++) {
+      simA.advance(1 / 60);
+      simB.advance(1 / 60);
+      if (Math.hypot(simB.state.x, simB.state.z) > 300) {
+        const dx = Math.round(simB.state.x);
+        const dz = Math.round(simB.state.z);
+        simB.shiftOrigin(dx, dz);
+        splineB.shiftOrigin(dx, dz);
+        shifts++;
+      }
+    }
+
+    expect(shifts).toBeGreaterThan(0);
+    expect(simB.state.x + simB.originX).toBeCloseTo(simA.state.x, 8);
+    expect(simB.state.z + simB.originZ).toBeCloseTo(simA.state.z, 8);
+    expect(simB.state.psi).toBeCloseTo(simA.state.psi, 10);
+    expect(simB.state.u).toBeCloseTo(simA.state.u, 10);
+    expect(simB.state.v).toBeCloseTo(simA.state.v, 10);
+    expect(simB.state.r).toBeCloseTo(simA.state.r, 10);
+  });
+
+  it('simulasi 50 km dengan floating origin tetap stabil dan presisi lokal terjaga', () => {
+    const spline = new RoadSpline({ seed: 2026, initialChunks: 10 });
+    let hintS: number = SLICE_START.z;
+    const sim = new Simulation(SLICE_START, (S) => {
+      while (hintS + 750 > spline.totalLength) spline.appendChunk();
+      hintS = collideSpline(S, spline, hintS);
+    });
+    sim.state.u = 55.56;
+    sim.state.gear = 6;
+    sim.state.w = [168, 168, 168, 168];
+
+    const dt = 1 / 240;
+    let shifts = 0;
+    let maxLocalDist = 0;
+
+    // ~910 detik pada ~55,5 m/s -> > 50.000 m
+    for (let step = 0; step < 240 * 910; step++) {
+      const look = spline.sampleAt(hintS + 20);
+      const targetHeading = Math.atan2(
+        look.x + SLICE_START.x * look.nx - sim.state.x,
+        look.z + SLICE_START.x * look.nz - sim.state.z,
+      );
+      let err = targetHeading - sim.state.psi;
+      while (err > Math.PI) err -= 2 * Math.PI;
+      while (err < -Math.PI) err += 2 * Math.PI;
+
+      sim.input = {
+        thr: sim.state.u < 55.56 ? 0.65 : 0,
+        brk: 0,
+        steer: Math.max(-1, Math.min(1, err * 6)),
+        hand: 0,
+      };
+      sim.advance(dt);
+
+      const localDist = Math.hypot(sim.state.x, sim.state.z);
+      maxLocalDist = Math.max(maxLocalDist, localDist);
+      if (localDist > 2000) {
+        const dx = Math.round(sim.state.x);
+        const dz = Math.round(sim.state.z);
+        sim.shiftOrigin(dx, dz);
+        spline.shiftOrigin(dx, dz);
+        shifts++;
+      }
+      if (hintS >= 50000) break;
+    }
+
+    expect(hintS).toBeGreaterThanOrEqual(50000);
+    expect(shifts).toBeGreaterThanOrEqual(15);
+    expect(maxLocalDist).toBeLessThanOrEqual(2050);
+    expect(Number.isFinite(sim.state.u)).toBe(true);
+    const finalProj = spline.project(sim.state.x, sim.state.z, hintS);
+    expect(Math.abs(finalProj.d)).toBeLessThanOrEqual(OUTER_BARRIER_X);
   });
 });

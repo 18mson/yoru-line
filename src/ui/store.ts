@@ -17,6 +17,7 @@ export interface UiState {
   roadSpline: boolean;
   roadSeed: number;
   roadStraight: boolean;
+  roadStartS: number;
   assetInfo: string;
   setTuning: (patch: Partial<Tuning>) => void;
   toggleCamera: () => void;
@@ -29,7 +30,7 @@ export interface UiState {
   toggleLayer33: () => void;
   toggleLayer34: () => void;
   toggleLayer35: () => void;
-  setRoadOpts: (patch: { roadSpline?: boolean; roadSeed?: number; roadStraight?: boolean }) => void;
+  setRoadOpts: (patch: { roadSpline?: boolean; roadSeed?: number; roadStraight?: boolean; roadStartS?: number }) => void;
   setAssetInfo: (s: string) => void;
 }
 
@@ -48,6 +49,7 @@ export const uiStore = createStore<UiState>((set) => ({
   roadSpline: false,
   roadSeed: 2026,
   roadStraight: false,
+  roadStartS: 0,
   assetInfo: '',
   setTuning: (patch) => set((s) => ({ tuning: { ...s.tuning, ...patch } })),
   toggleCamera: () => set((s) => ({ cameraMode: s.cameraMode ? 0 : 1 })),
