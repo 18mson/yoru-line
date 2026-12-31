@@ -533,12 +533,12 @@ export function buildSlice31World(
   mirrorPlayerTl.scale.set(1, -2.2, 1);
   mirrorPlayerTl.renderOrder = 1;
 
-  const playerStreakGeo = new THREE.PlaneGeometry(0.46, 1.0);
+  const playerStreakGeo = new THREE.PlaneGeometry(0.42, 1.0);
   playerStreakGeo.rotateX(-Math.PI / 2);
   playerStreakGeo.translate(0, 0, 0.5);
-  const mirrorPlayerStreaks = ([-0.44, 0.44] as const).map((lx) => {
+  const mirrorPlayerStreaks = ([-0.595, 0.595] as const).map((lx) => {
     const m = new THREE.Mesh(playerStreakGeo, pbr.mirrorPlayerStreak);
-    m.position.set(lx, -0.02 / MIRROR_STRETCH_Y, -1.88);
+    m.position.set(lx, -0.02 / MIRROR_STRETCH_Y, -1.84);
     m.scale.set(1, 1, 8);
     m.renderOrder = 1;
     m.visible = false;
@@ -730,7 +730,7 @@ export function buildSlice31World(
       mirrorPlayerBody.rotation.set(-pitch, 0, -roll);
       const sn = Math.sin(psi);
       const cs = Math.cos(psi);
-      const lz = -1.88;
+      const lz = -1.84;
       for (const s of mirrorPlayerStreaks) {
         const sx = x + s.lx * cs + lz * sn;
         const sz = z - s.lx * sn + lz * cs;

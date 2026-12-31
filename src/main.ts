@@ -9,7 +9,7 @@ import { Weather37, type TrafficSpraySource } from './render/weather37';
 import { computePixelRatio, createRenderer } from './render/renderer';
 import { OUTER_BARRIER_X } from './road/slice500';
 import { applyClayOverride, buildSlice31World, type ReflectionMode } from './render/slice31';
-import { DEFAULT_BODY_ENV_INTENSITY, playerDropsStrength, setPlayerBodyEnvIntensity, upgradeCarMaterials } from './render/materials33';
+import { DEFAULT_BODY_ENV_INTENSITY, playerDropsStrength, playerHeadlightIntensity, setPlayerBodyEnvIntensity, upgradeCarMaterials } from './render/materials33';
 import { playerDropletStrength } from './render/rainDroplets';
 import { PhysicsClient } from './game/physicsClient';
 import { CollisionFeedback, rumbleFor, type RumblePulse } from './game/collisionFeedback';
@@ -122,12 +122,13 @@ async function main(): Promise<void> {
   }
   const trafficSpraySources: TrafficSpraySource[] = [];
   const head = new THREE.SpotLight(0xfff2dc, uiStore.getState().layer34Lighting ? PLAYER_HEADLIGHT_INTENSITY : 0, 95, 0.34, 0.5, 1.3);
-  head.position.set(0, 0.72, 1.9);
-  head.target.position.set(0, -1.2, 14);
+  head.position.set(0, 0.5, 1.72);
+  head.target.position.set(0, -1.25, 14);
   const rearBounceL = new THREE.PointLight(0xff1a0a, uiStore.getState().layer34Lighting ? 0.5 : 0, 3.5, 2.0);
-  rearBounceL.position.set(-0.51, 0.49, -2.10);
+  rearBounceL.position.set(-0.60, 0.62, -1.90);
   const rearBounceR = new THREE.PointLight(0xff1a0a, uiStore.getState().layer34Lighting ? 0.5 : 0, 3.5, 2.0);
-  rearBounceR.position.set(0.51, 0.49, -2.10);
+  rearBounceR.position.set(0.60, 0.62, -1.90);
+  playerHeadlightIntensity.value = uiStore.getState().layer34Lighting ? 1 : 0;
   car.add(head, head.target, rearBounceL, rearBounceR);
 
   let model: LoadedCar | null = null;
@@ -505,6 +506,7 @@ async function main(): Promise<void> {
     if (s.layer34Lighting !== prevState.layer34Lighting) {
       world.setLightingEnabled(s.layer34Lighting);
       head.intensity = s.layer34Lighting ? PLAYER_HEADLIGHT_INTENSITY : 0;
+      playerHeadlightIntensity.value = s.layer34Lighting ? 1 : 0;
     }
     if (s.layer32ContactShadow !== prevState.layer32ContactShadow) {
       playerShadow.visible = s.layer32ContactShadow;
@@ -851,6 +853,7 @@ async function main(): Promise<void> {
         world.setLightingStage(bStep.stage);
         world.setBenchOverrides({ ibl: bStep.ibl, pt: bStep.pt, fog: bStep.fog });
         head.intensity = bStep.spot ? PLAYER_HEADLIGHT_INTENSITY : 0;
+        playerHeadlightIntensity.value = bStep.spot ? 1 : 0;
       }
       world.updateLoop(z);
     }
@@ -986,6 +989,7 @@ async function main(): Promise<void> {
             world.setBenchOverrides(null);
             world.setLightingEnabled(uiStore.getState().layer34Lighting);
             head.intensity = uiStore.getState().layer34Lighting ? PLAYER_HEADLIGHT_INTENSITY : 0;
+            playerHeadlightIntensity.value = uiStore.getState().layer34Lighting ? 1 : 0;
           }
         }
       } else if (bench35) {

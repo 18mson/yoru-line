@@ -18,6 +18,8 @@ const ROAD_SPEC_ROUGH_SCALE = 1.8;
 
 /** 1 = lampu depan NPC menyala, 0 = mati (dipakai material optics NPC, glow, dan kolam cahaya). */
 export const trafficHeadlightIntensity = uniform(1.0);
+/** 1 = lampu depan mobil pemain menyala (mengikuti toggle 3.4), 0 = mati. */
+export const playerHeadlightIntensity = uniform(1.0);
 /** Rentang kolam cahaya aspal NPC dari moncong mobil (m); dipakai juga oleh trafficRender. */
 export const NPC_BEAM_NEAR = 2.0;
 export const NPC_BEAM_FAR = 52;
@@ -259,12 +261,12 @@ function makeMirrorEmissiveMat(
   return mat;
 }
 
-/** Geometri cermin untuk 4 bulatan lampu belakang car_sport.glb (2 kiri [-0.60..-0.42], 2 kanan [0.42..0.60]). */
+/** Geometri cermin untuk 2 blok lampu belakang mobil pemain (kiri [-0.75..-0.44], kanan [0.44..0.75]). */
 export function createQuadTaillightMirrorGeometry(): THREE.BufferGeometry {
-  const clusters: [number, number][] = [[-0.60, -0.42], [0.42, 0.60]];
-  const yCenter = 0.496;
-  const halfH = 0.052;
-  const zBack = -1.85;
+  const clusters: [number, number][] = [[-0.75, -0.44], [0.44, 0.75]];
+  const yCenter = 0.62;
+  const halfH = 0.075;
+  const zBack = -1.79;
   const pos: number[] = [];
   const norm: number[] = [];
   const uvs: number[] = [];
@@ -1037,21 +1039,18 @@ export function upgradeCarMaterials(
     const name = mat.name.toLowerCase();
     const role = isPlayer ? playerCarMaterialRole(mat.name) : null;
     if (role === 'body') {
-      // Mobil pemain sedan Grab3D: pertahankan tekstur cat/bodi GLB (petrol blue, lampu, grili)
-      // lalu tambah clearcoat + AO PJU + tetesan air triplanar.
+      // Cat metalik mobil pemain: clearcoat + AO PJU + env + tetesan air triplanar.
       const bodyMat = new THREE.MeshPhysicalNodeMaterial({
-        clearcoatRoughness: 0.07,
+        clearcoatRoughness: 0.06,
         envMapIntensity: bodyEnvIntensity,
       });
-      // NodeMaterial tidak membaca properti map/normalMap bawaan; sampel manual lewat TSL.
-      if (mat.map) bodyMat.colorNode = texture(mat.map, uv()).rgb;
-      if (mat.normalMap) bodyMat.normalNode = normalMap(texture(mat.normalMap, uv()));
-      if (mat.roughnessMap) bodyMat.roughnessNode = texture(mat.roughnessMap, uv()).g.mul(0.9);
-      if (mat.metalnessMap) bodyMat.metalnessNode = texture(mat.metalnessMap, uv()).b.mul(0.95);
+      bodyMat.colorNode = vec3(0.016, 0.058, 0.24);
+      bodyMat.metalness = 0.72;
+      bodyMat.roughness = 0.27;
+      bodyMat.clearcoat = 1.0;
       bodyMat.userData.playerBodyEnv = true;
       bodyMat.aoNode = createBodyPjuAoNode().mul(createNpcIblBoostNode());
       bodyMat.clearcoatNormalNode = createDropletNormalNode(DROPLET_PAINT_SCALE);
-      bodyMat.clearcoat = 1.0;
       mesh.geometry.computeBoundingBox();
       const bb = mesh.geometry.boundingBox;
       if (bb) {
@@ -1060,9 +1059,29 @@ export function upgradeCarMaterials(
         bodyPjuZScale.value = half > 1e-4 ? 1.955 / half : 1;
       }
       mesh.material = bodyMat;
+    } else if (role === 'detail') {
+      // Lapisan detail GLB (emblem, pelat, kaca spion, wiper): terang = logam, gelap = matte.
+      const detailMat = new THREE.MeshPhysicalNodeMaterial({
+        clearcoat: 0.45,
+        clearcoatRoughness: 0.14,
+        envMapIntensity: 0.9,
+      });
+      if (mat.map) {
+        const sample = texture(mat.map, uv()).rgb;
+        const luma = dot(sample, vec3(0.299, 0.587, 0.114));
+        const bright = smoothstep(0.18, 0.55, luma);
+        detailMat.colorNode = sample;
+        detailMat.metalnessNode = bright.mul(0.8);
+        detailMat.roughnessNode = mix(float(0.62), float(0.16), bright);
+      } else {
+        detailMat.color.setHex(0x30343c);
+        detailMat.metalness = 0.5;
+        detailMat.roughness = 0.35;
+      }
+      mesh.material = detailMat;
     } else if (role === 'glass') {
       const glassMat = new THREE.MeshPhysicalNodeMaterial({
-        envMapIntensity: 1.1,
+        envMapIntensity: 1.2,
         ior: 1.5,
       });
       glassMat.color.setHex(0x05080d);
@@ -1070,28 +1089,86 @@ export function upgradeCarMaterials(
       glassMat.roughness = 0.08;
       glassMat.clearcoat = 0.0;
       glassMat.transparent = true;
-      glassMat.opacity = 0.65;
+      glassMat.opacity = 0.62;
       glassMat.depthWrite = true;
       glassMat.normalNode = createDropletNormalNode(DROPLET_GLASS_SCALE);
       mesh.material = glassMat;
+    } else if (role === 'lens') {
+      // Kaca penutup lampu depan: bening kebiruan, sangat mengilap, berembun.
+      const lensMat = new THREE.MeshPhysicalNodeMaterial({
+        ior: 1.5,
+        envMapIntensity: 1.5,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.03,
+      });
+      lensMat.color.setHex(0xbfd2e2);
+      lensMat.metalness = 0.05;
+      lensMat.roughness = 0.04;
+      lensMat.transparent = true;
+      lensMat.opacity = 0.28;
+      lensMat.depthWrite = false;
+      lensMat.normalNode = createDropletNormalNode(DROPLET_GLASS_SCALE);
+      mesh.material = lensMat;
     } else if (role === 'trim') {
       mesh.material = new THREE.MeshPhysicalMaterial({
-        color: 0x0b0d12, metalness: 0.45, roughness: 0.45,
+        color: 0x0b0d12, metalness: 0.35, roughness: 0.46,
         clearcoat: 0.35, clearcoatRoughness: 0.18, envMapIntensity: 0.8,
       });
-    } else if (role === 'hubcap') {
+    } else if (role === 'chrome') {
+      // Lis krom, cermin spion, aksen logam: pantulan lingkungan tajam.
       mesh.material = new THREE.MeshPhysicalMaterial({
-        color: 0x9ea2aa, metalness: 0.6, roughness: 0.28,
-        clearcoat: 0.5, clearcoatRoughness: 0.12, envMapIntensity: 1.0,
+        color: 0xd7dde6, metalness: 1.0, roughness: 0.1,
+        clearcoat: 0.55, clearcoatRoughness: 0.05, envMapIntensity: 1.35,
+      });
+    } else if (role === 'interior') {
+      const intMat = new THREE.MeshStandardNodeMaterial({
+        roughness: 0.85, metalness: 0.05, envMapIntensity: 0.35,
+      });
+      if (mat.map) intMat.colorNode = texture(mat.map, uv()).rgb;
+      else intMat.color.setHex(0x15171b);
+      mesh.material = intMat;
+    } else if (role === 'headlight') {
+      // Rumah lampu depan (lampu utama + kabut): berpendar hangat mengikuti toggle 3.4.
+      const hlMat = new THREE.MeshPhysicalNodeMaterial({
+        metalness: 0.15, roughness: 0.22, clearcoat: 0.8, clearcoatRoughness: 0.06, envMapIntensity: 1.2,
+      });
+      if (mat.map) hlMat.colorNode = texture(mat.map, uv()).rgb;
+      else hlMat.color.setHex(0xd8d8d8);
+      hlMat.emissiveNode = vec3(1.0, 0.86, 0.62).mul(2.4).mul(playerHeadlightIntensity);
+      mesh.material = hlMat;
+    } else if (role === 'taillight') {
+      // Lampu belakang (Tekstur Taillight + lensa merah TaillightRed): merah mengikuti rem.
+      const isTextured = !!mat.map;
+      const tlMat = new THREE.MeshPhysicalNodeMaterial({
+        metalness: isTextured ? 0.1 : 0.2,
+        roughness: isTextured ? 0.24 : 0.18,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.05,
+        envMapIntensity: 1.1,
+      });
+      if (mat.map) tlMat.colorNode = texture(mat.map, uv()).rgb;
+      else tlMat.color.setHex(0x3a0404);
+      const tlInt = taillightIntensity ?? float(2.4);
+      tlMat.emissiveNode = vec3(1.0, 0.035, 0.02).mul(tlInt).mul(isTextured ? 0.55 : 0.5);
+      tlMat.clearcoatNormalNode = createDropletNormalNode(DROPLET_GLASS_SCALE * 0.8);
+      mesh.material = tlMat;
+    } else if (role === 'tire') {
+      mesh.material = new THREE.MeshStandardMaterial({
+        color: 0x08090b, metalness: 0.0, roughness: 0.9, envMapIntensity: 0.4,
       });
     } else if (role === 'rim') {
+      // Pelek alloy: logam mengilap dengan clearcoat tipis.
       mesh.material = new THREE.MeshPhysicalMaterial({
-        color: 0x8f949c, metalness: 0.92, roughness: 0.24,
-        clearcoat: 0.2, clearcoatRoughness: 0.1, envMapIntensity: 1.0,
+        color: 0xc2c7d0, metalness: 0.96, roughness: 0.16,
+        clearcoat: 0.45, clearcoatRoughness: 0.08, envMapIntensity: 1.3,
       });
-    } else if (role === 'tires') {
-      // Ban mempertahankan tekstur KTX2 (base + normal) dari GLB.
-      return;
+    } else if (role === 'brake') {
+      const brakeMat = new THREE.MeshStandardNodeMaterial({
+        metalness: 0.35, roughness: 0.55, envMapIntensity: 0.8,
+      });
+      if (mat.map) brakeMat.colorNode = texture(mat.map, uv()).rgb;
+      else brakeMat.color.setHex(0x555a60);
+      mesh.material = brakeMat;
     } else if (name.includes('glass')) {
       mesh.material = new THREE.MeshPhysicalMaterial({
         color: 0x05080d,
