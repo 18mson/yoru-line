@@ -45,7 +45,6 @@ const SIMPLIFY = {
   LIGHTS_lod0: { ratio: 0.24, error: 0.02 },
   BRAKES_DISC: { ratio: 0.3, error: 0.005 },
   BRAKES_CALIPER: { ratio: 0.05, error: 0.08 },
-  emzone_padanga: { ratio: 0.3, error: 0.05, weld: 'position' },
   'rim.002': { ratio: 0.18, error: 0.02 },
   'plastic.002': { ratio: 0.27, error: 0.02 },
   'rubber_trim.002': { ratio: 0.1, error: 0.1 },
@@ -155,7 +154,8 @@ function bboxOf(arr) {
 
 /**
  * Sederhanakan satu primitive dengan meshoptimizer. Vertex yang identik (posisi + normal + UV;
- * atau posisi saja untuk ban) digabung lebih dulu, lalu atribut yang masih terpakai dikompaksi.
+ * atau posisi saja bila weldMode='position') digabung lebih dulu, lalu atribut yang masih
+ * terpakai dikompaksi.
  */
 function simplifyItem(item, ratio, error, weldMode) {
   if (!ratio || ratio >= 1) return item;
@@ -267,6 +267,87 @@ function subsetItem(item, triList) {
   return { ...item, pos: new Float32Array(pos), nrm: new Float32Array(nrm), uv: new Float32Array(uv), idx: new Uint32Array(idx) };
 }
 
+/** Vektor eigen terkecil (Jacobi) dari matriks kovarians simetris 3×3. */
+function minEigenvector3(cov) {
+  const A = cov.map((row) => row.slice());
+  const V = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  for (let it = 0; it < 40; it++) {
+    let p = 0, q = 1, mx = 0;
+    for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) {
+      if (Math.abs(A[i][j]) > mx) { mx = Math.abs(A[i][j]); p = i; q = j; }
+    }
+    if (mx < 1e-14) break;
+    const th = 0.5 * Math.atan2(2 * A[p][q], A[q][q] - A[p][p]);
+    const c = Math.cos(th), s = Math.sin(th);
+    const App = A[p][p], Aqq = A[q][q], Apq = A[p][q];
+    A[p][p] = c * c * App - 2 * s * c * Apq + s * s * Aqq;
+    A[q][q] = s * s * App + 2 * s * c * Apq + c * c * Aqq;
+    A[p][q] = A[q][p] = 0;
+    for (let k = 0; k < 3; k++) {
+      if (k === p || k === q) continue;
+      const Akp = A[k][p], Akq = A[k][q];
+      A[k][p] = A[p][k] = c * Akp - s * Akq;
+      A[k][q] = A[q][k] = s * Akp + c * Akq;
+    }
+    for (let k = 0; k < 3; k++) {
+      const Vkp = V[k][p], Vkq = V[k][q];
+      V[k][p] = c * Vkp - s * Vkq;
+      V[k][q] = s * Vkp + c * Vkq;
+    }
+  }
+  let mi = 0;
+  if (A[1][1] < A[mi][mi]) mi = 1;
+  if (A[2][2] < A[mi][mi]) mi = 2;
+  return [V[0][mi], V[1][mi], V[2][mi]];
+}
+
+/** Matriks rotasi yang memetakan vektor satuan `from` ke `to` (Rodrigues). */
+function rotationBetween(from, to) {
+  const dot = Math.max(-1, Math.min(1, from[0] * to[0] + from[1] * to[1] + from[2] * to[2]));
+  if (dot > 1 - 1e-9) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  if (dot < -1 + 1e-9) {
+    // 180°: pilih sumbu tegak lurus `from`.
+    const ax = Math.abs(from[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const kx = from[1] * ax[2] - from[2] * ax[1], ky = from[2] * ax[0] - from[0] * ax[2], kz = from[0] * ax[1] - from[1] * ax[0];
+    const kl = Math.hypot(kx, ky, kz) || 1;
+    const x = kx / kl, y = ky / kl, z = kz / kl;
+    return [2 * x * x - 1, 2 * x * y, 2 * x * z, 2 * x * y, 2 * y * y - 1, 2 * y * z, 2 * x * z, 2 * y * z, 2 * z * z - 1];
+  }
+  const cx = from[1] * to[2] - from[2] * to[1];
+  const cy = from[2] * to[0] - from[0] * to[2];
+  const cz = from[0] * to[1] - from[1] * to[0];
+  const s = Math.hypot(cx, cy, cz);
+  const x = cx / s, y = cy / s, z = cz / s;
+  const t = 1 - dot;
+  return [
+    t * x * x + dot, t * x * y - z * s, t * x * z + y * s,
+    t * x * y + z * s, t * y * y + dot, t * y * z - x * s,
+    t * x * z - y * s, t * y * z + x * s, t * z * z + dot,
+  ];
+}
+
+function quatFromMat(r) {
+  const m00 = r[0], m01 = r[1], m02 = r[2];
+  const m10 = r[3], m11 = r[4], m12 = r[5];
+  const m20 = r[6], m21 = r[7], m22 = r[8];
+  const tr = m00 + m11 + m22;
+  let x, y, z, w;
+  if (tr > 0) {
+    const s = Math.sqrt(tr + 1) * 2;
+    w = 0.25 * s; x = (m21 - m12) / s; y = (m02 - m20) / s; z = (m10 - m01) / s;
+  } else if (m00 > m11 && m00 > m22) {
+    const s = Math.sqrt(1 + m00 - m11 - m22) * 2;
+    w = (m21 - m12) / s; x = 0.25 * s; y = (m01 + m10) / s; z = (m02 + m20) / s;
+  } else if (m11 > m22) {
+    const s = Math.sqrt(1 + m11 - m00 - m22) * 2;
+    w = (m02 - m20) / s; x = (m01 + m10) / s; y = 0.25 * s; z = (m12 + m21) / s;
+  } else {
+    const s = Math.sqrt(1 + m22 - m00 - m11) * 2;
+    w = (m10 - m01) / s; x = (m02 + m20) / s; y = (m12 + m21) / s; z = 0.25 * s;
+  }
+  return [x, y, z, w];
+}
+
 async function main() {
   await MeshoptSimplifier.ready;
   const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
@@ -338,15 +419,130 @@ async function main() {
     (z - centerZ) * S,
   ];
 
+  // Ban sumber punya camber (~5,5°) sehingga sumbu roda tidak sejajar sumbu X mobil.
+  // Memutar roda seperti itu mengelilingi X membuat roda bergoyang (presesi). Cari
+  // sumbu sebenarnya tiap roda dari normal bidang kedua dinding samping ban, luruskan
+  // geometri ke sumbu X lokal, lalu simpan rotasi aslinya di node roda (wheelBase) agar
+  // tampilan diam tetap sama sedangkan putaran terjadi tepat di poros roda.
+  const WHEEL_NAMES = ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr'];
+  const wheelAlign = new Map();
+  // Arah poros diukur dari geometri ban sumber dalam ruang skala seragam (sebelum
+  // regangan lebar bodi XS). Semua ban sumber punya kemiringan camber yang sama
+  // (~5,5° dari X) dan simetris kiri-kanan.
+  const rawTire = new Map(WHEEL_NAMES.map((w) => [w, []]));
+  const finalTire = new Map(WHEEL_NAMES.map((w) => [w, []]));
+  for (const it of items) {
+    if (it.matName !== 'emzone_padanga') continue;
+    for (let i = 0; i < it.pos.length; i += 3) {
+      const rx = it.pos[i], ry = it.pos[i + 1], rz = it.pos[i + 2];
+      const p = finalPos(rx, ry, rz);
+      const wheel = wheelKeyFor(p[0], p[2]);
+      rawTire.get(wheel).push(rx, ry, rz);
+      finalTire.get(wheel).push(p[0], p[1], p[2]);
+    }
+  }
+  for (const wheel of WHEEL_NAMES) {
+    const raw = rawTire.get(wheel);
+    const fin = finalTire.get(wheel);
+    if (raw.length < 9) throw new Error(`Geometri ban ${wheel} tidak ditemukan`);
+    const nr = raw.length / 3;
+    // Dua dinding samping ban adalah cincin bidang tipis yang penuh 360°; normal
+    // bidangnya = poros roda. Temukan batas dinding samping vs tapak dari dua celah
+    // terbesar koordinat aksial (X), lalu rata-ratakan normal kedua dinding.
+    const xs = new Float32Array(nr);
+    for (let i = 0; i < nr; i++) xs[i] = raw[i * 3];
+    xs.sort();
+    let gap1 = -1, gap1i = 0, gap2 = -1, gap2i = 0;
+    for (let i = 1; i < nr; i++) {
+      const gap = xs[i] - xs[i - 1];
+      if (gap > gap1) { gap2 = gap1; gap2i = gap1i; gap1 = gap; gap1i = i; }
+      else if (gap > gap2) { gap2 = gap; gap2i = i; }
+    }
+    const splitLo = Math.min(gap1i, gap2i), splitHi = Math.max(gap1i, gap2i);
+    const xInMax = (xs[splitLo - 1] + xs[splitLo]) / 2;
+    const xOutMin = (xs[splitHi - 1] + xs[splitHi]) / 2;
+    const plainCov = (pred) => {
+      let cx = 0, cy = 0, cz = 0, n = 0;
+      for (let i = 0; i < nr; i++) {
+        if (!pred(raw[i * 3])) continue;
+        cx += raw[i * 3]; cy += raw[i * 3 + 1]; cz += raw[i * 3 + 2]; n++;
+      }
+      if (n < 3) return null;
+      cx /= n; cy /= n; cz /= n;
+      const cov = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+      for (let i = 0; i < nr; i++) {
+        if (!pred(raw[i * 3])) continue;
+        const d = [raw[i * 3] - cx, raw[i * 3 + 1] - cy, raw[i * 3 + 2] - cz];
+        for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) cov[a][b] += d[a] * d[b] / n;
+      }
+      let ax = minEigenvector3(cov);
+      if (ax[0] < 0) ax = [-ax[0], -ax[1], -ax[2]];
+      return ax;
+    };
+    const axIn = gap1 > 0 && gap2 > 0 ? plainCov((x) => x <= xInMax) : null;
+    const axOut = gap1 > 0 && gap2 > 0 ? plainCov((x) => x >= xOutMin) : null;
+    let axleRaw;
+    if (axIn && axOut) {
+      const l = Math.hypot(axIn[0] + axOut[0], axIn[1] + axOut[1], axIn[2] + axOut[2]) || 1;
+      axleRaw = [(axIn[0] + axOut[0]) / l, (axIn[1] + axOut[1]) / l, (axIn[2] + axOut[2]) / l];
+      if (axleRaw[0] < 0) axleRaw = [-axleRaw[0], -axleRaw[1], -axleRaw[2]];
+    } else {
+      axleRaw = plainCov(() => true);
+    }
+    // Regangan akhir mobil (sumbu X × XS) memetakan normal bidang roda sebagai D^-T n.
+    const ax = axleRaw[0] / XS, ay = axleRaw[1], az = axleRaw[2];
+    const al = Math.hypot(ax, ay, az) || 1;
+    const axle = [ax / al, ay / al, az / al];
+    const rot = rotationBetween(axle, [1, 0, 0]);
+    // Pusat roda = titik tengah bbox seluruh ban dalam kerangka yang sudah diluruskan.
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < fin.length; i += 3) {
+      const dx = fin[i], dy = fin[i + 1], dz = fin[i + 2];
+      const q0 = rot[0] * dx + rot[1] * dy + rot[2] * dz;
+      const q1 = rot[3] * dx + rot[4] * dy + rot[5] * dz;
+      const q2 = rot[6] * dx + rot[7] * dy + rot[8] * dz;
+      if (q0 < minX) minX = q0; if (q0 > maxX) maxX = q0;
+      if (q1 < minY) minY = q1; if (q1 > maxY) maxY = q1;
+      if (q2 < minZ) minZ = q2; if (q2 > maxZ) maxZ = q2;
+    }
+    const localC = [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
+    // Kembalikan pusat ke kerangka dunia akhir (rot = matriks ortogonal, balik = transpos).
+    const center = [
+      rot[0] * localC[0] + rot[3] * localC[1] + rot[6] * localC[2],
+      rot[1] * localC[0] + rot[4] * localC[1] + rot[7] * localC[2],
+      rot[2] * localC[0] + rot[5] * localC[1] + rot[8] * localC[2],
+    ];
+    // Node roda menerapkan rotasi kebalikan (lokal -> pose asli di mobil).
+    const inv = [rot[0], rot[3], rot[6], rot[1], rot[4], rot[7], rot[2], rot[5], rot[8]];
+    const tiltDeg = (Math.acos(Math.min(1, Math.abs(axle[0]))) * 180) / Math.PI;
+    console.log(`${wheel} poros miring ${tiltDeg.toFixed(2)}° dari X; pusat ${center.map((v) => v.toFixed(3)).join(', ')}`);
+    wheelAlign.set(wheel, { center, rot, quat: quatFromMat(inv) });
+    rawTire.get(wheel).length = 0;
+    finalTire.get(wheel).length = 0;
+  }
+
   // Sederhanakan lalu kelompokkan segitiga ke bucket "body:<Mat>" / "wheel_xx:<Mat>".
   const buckets = new Map();
-  const addTri = (bucket, item, t) => {
+  const addTri = (bucket, item, t, align) => {
     let g = buckets.get(bucket);
     if (!g) { g = { pos: [], nrm: [], uv: [], idx: [], verts: new Map() }; buckets.set(bucket, g); }
     for (let k = 0; k < 3; k++) {
       const v = item.idx[t * 3 + k];
-      const p = finalPos(item.pos[v * 3], item.pos[v * 3 + 1], item.pos[v * 3 + 2]);
-      const nx = item.nrm[v * 3] / XS, ny = item.nrm[v * 3 + 1], nz = item.nrm[v * 3 + 2];
+      let p = finalPos(item.pos[v * 3], item.pos[v * 3 + 1], item.pos[v * 3 + 2]);
+      let nx = item.nrm[v * 3] / XS, ny = item.nrm[v * 3 + 1], nz = item.nrm[v * 3 + 2];
+      if (align) {
+        const dx = p[0] - align.center[0], dy = p[1] - align.center[1], dz = p[2] - align.center[2];
+        const r = align.rot;
+        p = [
+          r[0] * dx + r[1] * dy + r[2] * dz + align.center[0],
+          r[3] * dx + r[4] * dy + r[5] * dz + align.center[1],
+          r[6] * dx + r[7] * dy + r[8] * dz + align.center[2],
+        ];
+        const tx = r[0] * nx + r[1] * ny + r[2] * nz;
+        const ty = r[3] * nx + r[4] * ny + r[5] * nz;
+        const tz = r[6] * nx + r[7] * ny + r[8] * nz;
+        nx = tx; ny = ty; nz = tz;
+      }
       const nl = Math.hypot(nx, ny, nz) || 1;
       const n = [nx / nl, ny / nl, nz / nl];
       const u = item.uv[v * 2], vv = item.uv[v * 2 + 1];
@@ -386,15 +582,17 @@ async function main() {
       const role = matName === 'emzone_padanga' ? 'Tire' : 'Rim';
       for (let t = 0; t < triCount; t++) {
         const v = item.idx[t * 3];
-        const wheel = wheelKeyFor(item.pos[v * 3], item.pos[v * 3 + 2]);
-        addTri(`${wheel}:${role}`, item, t);
+        // Kunci roda memakai koordinat sumber (sebelum rotasi penyelarasan).
+        const p0 = finalPos(item.pos[v * 3], item.pos[v * 3 + 1], item.pos[v * 3 + 2]);
+        const wheel = wheelKeyFor(p0[0], p0[2]);
+        addTri(`${wheel}:${role}`, item, t, wheelAlign.get(wheel));
       }
     } else if (matName === 'BRAKES_DISC') {
       for (const comp of componentsOf(item)) {
         const cx = (comp.minX + comp.maxX) / 2;
         const cz = (comp.minZ + comp.maxZ) / 2;
         const wheel = wheelKeyFor(cx, cz);
-        for (const t of comp.tris) addTri(`${wheel}:Brake`, item, t);
+        for (const t of comp.tris) addTri(`${wheel}:Brake`, item, t, wheelAlign.get(wheel));
       }
     } else if (matName === 'BRAKES_CALIPER') {
       for (let t = 0; t < triCount; t++) addTri('body:Trim', item, t);
@@ -411,22 +609,10 @@ async function main() {
     }
   }
 
-  // Pivot roda = tengah bbox semua geometri roda (tire + rim + brake disc).
+  // Pivot roda = pusat lingkaran ban yang sudah diluruskan.
   const wheelPivot = new Map();
   for (const wheel of WHEELS) {
-    let b = null;
-    for (const [bucket, g] of buckets) {
-      if (!bucket.startsWith(`${wheel}:`)) continue;
-      const bb = bboxOf(g.pos);
-      if (!b) b = { ...bb };
-      else {
-        b.minX = Math.min(b.minX, bb.minX); b.maxX = Math.max(b.maxX, bb.maxX);
-        b.minY = Math.min(b.minY, bb.minY); b.maxY = Math.max(b.maxY, bb.maxY);
-        b.minZ = Math.min(b.minZ, bb.minZ); b.maxZ = Math.max(b.maxZ, bb.maxZ);
-      }
-    }
-    if (!b) throw new Error(`Roda ${wheel} tidak punya geometri`);
-    wheelPivot.set(wheel, [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2, (b.minZ + b.maxZ) / 2]);
+    wheelPivot.set(wheel, wheelAlign.get(wheel).center);
   }
 
   // Dokumen tujuan.
@@ -512,6 +698,7 @@ async function main() {
     }
     const node = dstDoc.createNode(name);
     if (pivot[0] || pivot[1] || pivot[2]) node.setTranslation(pivot);
+    if (wheelAlign.has(name)) node.setRotation(wheelAlign.get(name).quat);
     node.setMesh(mesh);
     return node;
   }

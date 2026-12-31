@@ -1153,8 +1153,9 @@ export function upgradeCarMaterials(
       tlMat.clearcoatNormalNode = createDropletNormalNode(DROPLET_GLASS_SCALE * 0.8);
       mesh.material = tlMat;
     } else if (role === 'tire') {
+      // Karet sedikit lebih terang dari sebelumnya agar dinding ban terbaca di malam hujan.
       mesh.material = new THREE.MeshStandardMaterial({
-        color: 0x08090b, metalness: 0.0, roughness: 0.9, envMapIntensity: 0.4,
+        color: 0x121316, metalness: 0.0, roughness: 0.84, envMapIntensity: 0.5,
       });
     } else if (role === 'rim') {
       // Pelek alloy: logam mengilap dengan clearcoat tipis.
