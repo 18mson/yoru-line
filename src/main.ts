@@ -764,7 +764,7 @@ async function main(): Promise<void> {
     world.updateLoop(z, x, bench34 ? 0 : el, S.u, t, camX, camZ);
     world.updateLampStreaks(cam.position);
     world.updateLampHalos(cam.position);
-    world.updatePlayerMirror(x, z, psi, -S.pitch * 0.004, S.roll * 0.005, camX, camZ);
+    world.updatePlayerMirror(x, z, psi, -S.pitch * 0.004, S.roll * 0.005, camX, camZ, el);
 
     $('spd').textContent = String(Math.round(speed * 3.6));
     $('gear').textContent = S.gear < 0 ? 'R' : String(S.gear);

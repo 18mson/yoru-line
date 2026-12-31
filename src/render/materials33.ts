@@ -261,30 +261,24 @@ function makeMirrorEmissiveMat(
   return mat;
 }
 
-/** Geometri cermin untuk 2 blok lampu belakang mobil pemain (kiri [-0.75..-0.44], kanan [0.44..0.75]). */
+/**
+ * Geometri cermin satu blok lampu belakang mobil pemain (lebar 0.31 m, berpusat di x=0).
+ * Dua mesh terpisah dipakai agar sisi jauh bisa memudar halus saat POV bergeser ke samping.
+ */
 export function createQuadTaillightMirrorGeometry(): THREE.BufferGeometry {
-  const clusters: [number, number][] = [[-0.75, -0.44], [0.44, 0.75]];
+  const halfW = 0.155;
   const yCenter = 0.62;
   const halfH = 0.075;
   const zBack = -1.79;
-  const pos: number[] = [];
-  const norm: number[] = [];
-  const uvs: number[] = [];
-  const idx: number[] = [];
-  let base = 0;
-
-  for (const [x0, x1] of clusters) {
-    pos.push(
-      x0, yCenter - halfH, zBack,
-      x0, yCenter + halfH, zBack,
-      x1, yCenter + halfH, zBack,
-      x1, yCenter - halfH, zBack,
-    );
-    norm.push(0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1);
-    uvs.push(0, 0, 0, 1, 1, 1, 1, 0);
-    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
-    base += 4;
-  }
+  const pos = [
+    -halfW, yCenter - halfH, zBack,
+    -halfW, yCenter + halfH, zBack,
+    halfW, yCenter + halfH, zBack,
+    halfW, yCenter - halfH, zBack,
+  ];
+  const norm = [0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1];
+  const uvs = [0, 0, 0, 1, 1, 1, 1, 0];
+  const idx = [0, 1, 2, 0, 2, 3];
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));

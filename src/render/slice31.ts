@@ -4,6 +4,7 @@ import { HIGHWAY, OUTER_BARRIER_X, leftLaneCenterX, rightLaneCenterX } from '../
 import type { TrafficCar } from '../traffic/traffic';
 import { createNightBackgroundNode, createNightIBL, RollingStreetLights } from './lighting34';
 import { bodyPjuLateral, bodyPjuPhase, createPbrMaterials, createQuadTaillightMirrorGeometry, MIRROR_STRETCH_Y, setPlayerBodyEnvMap, trafficHeadlightIntensity, type PbrMaterialSet } from './materials33';
+import { mirrorSideQuad, mirrorSideTarget, mirrorSideTransform, smoothMirrorSide } from './mirrorSideMath';
 import type { SplineProjection } from '../road/spline';
 import { SplineRoadManager } from './splineRoad';
 import { LampStreaks } from './lampStreaks';
@@ -409,7 +410,7 @@ export interface Slice31World {
   taillightMat: THREE.MeshStandardMaterial;
   taillightIntensity: THREE.UniformNode<'float', number>;
   updateLoop: (z: number, x?: number, dt?: number, playerV?: number, timeSec?: number, camX?: number, camZ?: number) => void;
-  updatePlayerMirror: (x: number, z: number, psi: number, pitch: number, roll: number, camX?: number, camZ?: number) => void;
+  updatePlayerMirror: (x: number, z: number, psi: number, pitch: number, roll: number, camX?: number, camZ?: number, dt?: number) => void;
   setMaterialsEnabled: (usePbr: boolean, playerModel?: THREE.Object3D | null) => void;
   setLightingEnabled: (enabled: boolean) => void;
   setLightingStage: (stage: 'off' | 'sky' | 'pool' | 'full') => void;
@@ -529,9 +530,15 @@ export function buildSlice31World(
   mirrorPlayerOcc.position.set(0, -(mph / 2), 0.2);
   mirrorPlayerOcc.scale.set(1, -1, 1);
   mirrorPlayerOcc.renderOrder = 0;
-  const mirrorPlayerTl = new THREE.Mesh(createQuadTaillightMirrorGeometry(), pbr.mirrorTaillight);
-  mirrorPlayerTl.scale.set(1, -2.2, 1);
-  mirrorPlayerTl.renderOrder = 1;
+  const quadMirrorGeo = createQuadTaillightMirrorGeometry();
+  const mirrorPlayerQuads = ([-0.595, 0.595] as const).map((lx) => {
+    const m = new THREE.Mesh(quadMirrorGeo, pbr.mirrorTaillight);
+    m.position.set(lx, 0, 0);
+    m.scale.set(1, -2.2, 1);
+    m.renderOrder = 1;
+    mirrorPlayerBody.add(m);
+    return { lx, mesh: m };
+  });
 
   const playerStreakGeo = new THREE.PlaneGeometry(0.42, 1.0);
   playerStreakGeo.rotateX(-Math.PI / 2);
@@ -546,8 +553,10 @@ export function buildSlice31World(
     return { lx, mesh: m };
   });
 
-  mirrorPlayerBody.add(mirrorPlayerOcc, mirrorPlayerTl);
+  mirrorPlayerBody.add(mirrorPlayerOcc);
   mirrorScene.add(mirrorPlayerCar);
+  let expPlayerStreakOn = true;
+  let mirrorSideBlend = 0;
 
   const setStencil = (mat: THREE.Material, write: boolean, ref: number) => {
     mat.stencilWrite = write;
@@ -715,7 +724,7 @@ export function buildSlice31World(
         scene.environmentIntensity = iblPjuLevel;
       }
     },
-    updatePlayerMirror(x: number, z: number, psi: number, pitch: number, roll: number, camX = x, camZ = z - 6.2) {
+    updatePlayerMirror(x: number, z: number, psi: number, pitch: number, roll: number, camX = x, camZ = z - 6.2, dt = 1 / 60) {
       pbr.roadPlayerPos.value.set(x, 0, z);
       pbr.roadPlayerFwd.value.set(Math.sin(psi), Math.cos(psi));
       const proj = splineEnabled ? splineRoad.project(x, z) : null;
@@ -728,12 +737,21 @@ export function buildSlice31World(
       mirrorPlayerCar.position.set(x, roadY / MIRROR_STRETCH_Y, z);
       mirrorPlayerCar.rotation.set(-Math.atan(slopeAlong / MIRROR_STRETCH_Y), psi, 0);
       mirrorPlayerBody.rotation.set(-pitch, 0, -roll);
+      // POV samping: refleksi sisi jauh memudar dan sisi dekat menipis/bergeser halus.
+      const sideTarget = mirrorSideTarget(camX - x, camZ - z, psi);
+      mirrorSideBlend = smoothMirrorSide(mirrorSideBlend, sideTarget, dt);
+      const sideState = mirrorSideTransform(mirrorSideBlend);
+      const quadState = mirrorSideQuad(mirrorSideBlend);
       const sn = Math.sin(psi);
       const cs = Math.cos(psi);
       const lz = -1.84;
       for (const s of mirrorPlayerStreaks) {
-        const sx = x + s.lx * cs + lz * sn;
-        const sz = z - s.lx * sn + lz * cs;
+        const isNear = (s.lx < 0 ? -1 : 1) === sideState.nearSign;
+        const widthScale = isNear ? sideState.widthScale : sideState.widthScale * sideState.farKeep;
+        const shiftX = isNear ? sideState.shiftX : 0;
+        const localX = s.lx + shiftX;
+        const sx = x + localX * cs + lz * sn;
+        const sz = z - localX * sn + lz * cs;
         const sProj = splineEnabled ? splineRoad.project(sx, sz) : null;
         const ss = sProj ? sProj.sample : null;
         const sY = ss ? ss.y : 0;
@@ -753,7 +771,15 @@ export function buildSlice31World(
         );
         s.mesh.position.set(sx, (sY - 0.02) / MIRROR_STRETCH_Y, sz);
         s.mesh.quaternion.copy(streakQuat);
-        s.mesh.scale.set(1, 1, effLen);
+        s.mesh.scale.set(Math.max(0.0001, widthScale), 1, effLen);
+        s.mesh.visible = expPlayerStreakOn && widthScale > 0.002;
+      }
+      for (const q of mirrorPlayerQuads) {
+        const isNear = (q.lx < 0 ? -1 : 1) === quadState.nearSign;
+        const widthScale = isNear ? quadState.widthScale : quadState.widthScale * quadState.farKeep;
+        q.mesh.position.x = q.lx + (isNear ? quadState.shiftX : 0);
+        q.mesh.scale.set(Math.max(0.0001, widthScale), -2.2, 1);
+        q.mesh.visible = !expPlayerStreakOn && widthScale > 0.002;
       }
     },
     setMaterialsEnabled(usePbr: boolean, playerModel?: THREE.Object3D | null) {
@@ -861,11 +887,12 @@ export function buildSlice31World(
     },
     setExpStreak(enabled: boolean, lengthM: number, intensity: number) {
       expPlayerStreakLen = lengthM;
-      mirrorPlayerTl.visible = !enabled;
+      expPlayerStreakOn = enabled;
       for (const s of mirrorPlayerStreaks) {
         s.mesh.visible = enabled;
         s.mesh.scale.z = lengthM;
       }
+      for (const q of mirrorPlayerQuads) q.mesh.visible = !enabled;
       pbr.expStreakIntensity.value = intensity;
       trafficRenderer.setExpStreak(enabled, lengthM);
     },
