@@ -29,6 +29,14 @@ const OUT_PATH = 'public/models/car_player.glb';
 const TARGET_LENGTH = 3.91;
 const TARGET_BODY_WIDTH = 1.77;
 
+/**
+ * Profil ban: sumber sangat low-profile (~46 mm dinding samping, 17% radius luar).
+ * Tebalkan dinding samping ke 25% radius luar (~67 mm) tanpa mengubah diameter luar
+ * ban maupun lebar tapak: pelek + bead ban ditarik radial ke dalam, tapak dibiarkan.
+ */
+const TIRE_SIDEWALL_RATIO = 0.25;
+const TIRE_SHOULDER_RATIO = 0.93;
+
 /** Material sumber yang seluruhnya milik roda (diputar bersama node roda). */
 const WHEEL_MATS = new Set([
   'RK_chrome', 'RK_rubber_black', 'rim.002', 'inner_rim.001',
@@ -615,6 +623,37 @@ async function main() {
     wheelPivot.set(wheel, wheelAlign.get(wheel).center);
   }
 
+  // Profil radial tiap roda (koordinat lokal terpusat pivot): tarik pelek & bead ban
+  // ke dalam agar dinding samping lebih tebal, tanpa menggeser diameter luar ban.
+  const wheelDeform = new Map();
+  for (const wheel of WHEELS) {
+    const pivot = wheelPivot.get(wheel);
+    const radialRange = (role) => {
+      const g = buckets.get(`${wheel}:${role}`);
+      let min = Infinity, max = -Infinity;
+      if (g) {
+        for (let i = 0; i < g.pos.length; i += 3) {
+          const r = Math.hypot(g.pos[i + 1] - pivot[1], g.pos[i + 2] - pivot[2]);
+          if (r < min) min = r;
+          if (r > max) max = r;
+        }
+      }
+      return { min, max };
+    };
+    const tire = radialRange('Tire');
+    const rim = radialRange('Rim');
+    if (!Number.isFinite(tire.max) || !Number.isFinite(rim.max)) continue;
+    const outerR = tire.max;
+    const shoulderR = outerR * TIRE_SHOULDER_RATIO;
+    const rimOuterR = outerR * (1 - TIRE_SIDEWALL_RATIO);
+    const rimScale = rimOuterR / rim.max;
+    // Pertahankan tumpang-tindih bibir pelek dengan bead ban seperti sumber (~7 mm).
+    const tireInnerR = rimOuterR - (rim.max - tire.min);
+    const tireK = (shoulderR - tireInnerR) / (shoulderR - tire.min);
+    wheelDeform.set(wheel, { tireMinR: tire.min, shoulderR, tireK, rimScale });
+    console.log(`${wheel} profil ban: dinding samping ${((outerR - rim.max) * 1000).toFixed(0)} -> ${((outerR - rimOuterR) * 1000).toFixed(0)} mm, pelek R ${(rim.max * 1000).toFixed(0)} -> ${(rimOuterR * 1000).toFixed(0)} mm`);
+  }
+
   // Dokumen tujuan.
   const dstDoc = new Document();
   const dstRoot = dstDoc.getRoot();
@@ -671,17 +710,54 @@ async function main() {
   await buildMaterials(BODY_SPECS);
   await buildMaterials(WHEEL_SPECS);
 
-  function buildPrimitive(bucket, spec, pivot) {
+  function buildPrimitive(bucket, spec, pivot, wheel) {
     const g = buckets.get(bucket);
     const positions = new Float32Array(g.pos.length);
+    const normals = new Float32Array(g.nrm);
+    const deform = wheel && (spec.name === 'Tire' || spec.name === 'Rim') ? wheelDeform.get(wheel) : null;
     for (let i = 0; i < g.pos.length; i += 3) {
-      positions[i] = g.pos[i] - pivot[0];
-      positions[i + 1] = g.pos[i + 1] - pivot[1];
-      positions[i + 2] = g.pos[i + 2] - pivot[2];
+      const lx = g.pos[i] - pivot[0];
+      let ly = g.pos[i + 1] - pivot[1];
+      let lz = g.pos[i + 2] - pivot[2];
+      if (deform && spec.name === 'Rim') {
+        // Skala radial isotropik di bidang YZ (sumbu putar X tidak berubah).
+        ly *= deform.rimScale;
+        lz *= deform.rimScale;
+        normals[i + 1] /= deform.rimScale;
+        normals[i + 2] /= deform.rimScale;
+        const nl = Math.hypot(normals[i], normals[i + 1], normals[i + 2]);
+        if (nl > 1e-8) {
+          normals[i] /= nl; normals[i + 1] /= nl; normals[i + 2] /= nl;
+        }
+      } else if (deform && spec.name === 'Tire') {
+        const r = Math.hypot(ly, lz);
+        if (r > 1e-6 && r > deform.tireMinR && r < deform.shoulderR) {
+          const k = deform.tireK;
+          const rNew = deform.shoulderR - (deform.shoulderR - r) * k;
+          const q = rNew / r;
+          const ey = ly / r, ez = lz / r;
+          const ny = normals[i + 1], nz = normals[i + 2];
+          const nr = ny * ey + nz * ez;
+          const ty = -ez, tz = ey;
+          const nt = ny * ty + nz * tz;
+          // Jacobian radial (k) dan tangensial (q) pada bidang YZ; normal = J^-T n.
+          normals[i + 1] = (nr / k) * ey + (nt / q) * ty;
+          normals[i + 2] = (nr / k) * ez + (nt / q) * tz;
+          const nl = Math.hypot(normals[i], normals[i + 1], normals[i + 2]);
+          if (nl > 1e-8) {
+            normals[i] /= nl; normals[i + 1] /= nl; normals[i + 2] /= nl;
+          }
+          ly *= q;
+          lz *= q;
+        }
+      }
+      positions[i] = lx;
+      positions[i + 1] = ly;
+      positions[i + 2] = lz;
     }
     const prim = dstDoc.createPrimitive();
     prim.setAttribute('POSITION', dstDoc.createAccessor().setType('VEC3').setArray(positions).setBuffer(buffer));
-    prim.setAttribute('NORMAL', dstDoc.createAccessor().setType('VEC3').setArray(new Float32Array(g.nrm)).setBuffer(buffer));
+    prim.setAttribute('NORMAL', dstDoc.createAccessor().setType('VEC3').setArray(normals).setBuffer(buffer));
     prim.setAttribute('TEXCOORD_0', dstDoc.createAccessor().setType('VEC2').setArray(new Float32Array(g.uv)).setBuffer(buffer));
     const idxArr = g.idx.length && g.pos.length / 3 > 65535 ? new Uint32Array(g.idx) : new Uint16Array(g.idx);
     prim.setIndices(dstDoc.createAccessor().setType('SCALAR').setArray(idxArr).setBuffer(buffer));
@@ -689,12 +765,12 @@ async function main() {
     return prim;
   }
 
-  function buildNode(name, specs, prefix, pivot) {
+  function buildNode(name, specs, prefix, pivot, wheel) {
     const mesh = dstDoc.createMesh(`${name}_mesh`);
     for (const spec of specs) {
       const bucket = `${prefix}:${spec.name}`;
       if (!buckets.has(bucket)) continue;
-      mesh.addPrimitive(buildPrimitive(bucket, spec, pivot));
+      mesh.addPrimitive(buildPrimitive(bucket, spec, pivot, wheel));
     }
     const node = dstDoc.createNode(name);
     if (pivot[0] || pivot[1] || pivot[2]) node.setTranslation(pivot);
@@ -703,10 +779,10 @@ async function main() {
     return node;
   }
 
-  carNode.addChild(buildNode('body', BODY_SPECS, 'body', [0, 0, 0]));
+  carNode.addChild(buildNode('body', BODY_SPECS, 'body', [0, 0, 0], null));
   for (const wheel of WHEELS) {
     const pivot = wheelPivot.get(wheel);
-    carNode.addChild(buildNode(wheel, WHEEL_SPECS, wheel, pivot));
+    carNode.addChild(buildNode(wheel, WHEEL_SPECS, wheel, pivot, wheel));
   }
 
   await dstDoc.transform(prune());

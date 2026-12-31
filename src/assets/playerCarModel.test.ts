@@ -73,10 +73,22 @@ describe('model mobil pemain (car_player.glb)', () => {
     }
     expect(totalTris).toBe(64597);
 
+    const radialRange = (prim: Primitive) => {
+      const pos = prim.getAttribute('POSITION')!.getArray()!;
+      let min = Infinity, max = -Infinity;
+      for (let i = 0; i < pos.length; i += 3) {
+        const r = Math.hypot(pos[i + 1], pos[i + 2]);
+        min = Math.min(min, r);
+        max = Math.max(max, r);
+      }
+      return { min, max };
+    };
     for (const wheel of wheels) {
       const prims = wheel.getMesh()!.listPrimitives();
       const tire = prims.find((p) => p.getMaterial()!.getName() === 'Tire');
+      const rim = prims.find((p) => p.getMaterial()!.getName() === 'Rim');
       expect(tire).toBeTruthy();
+      expect(rim).toBeTruthy();
       // Ban sumber utuh (dinding samping + seluruh tapak), bukan sisa decimation.
       expect(tire!.getIndices()!.getCount() / 3).toBe(2400);
       const arr = tire!.getAttribute('POSITION')!.getArray()!;
@@ -86,6 +98,18 @@ describe('model mobil pemain (car_player.glb)', () => {
         maxX = Math.max(maxX, arr[i]);
       }
       widths.push(maxX - minX);
+
+      // Dinding samping dipertebal dari 46 mm (sumber low-profile) ke ~67 mm tanpa
+      // mengubah diameter luar ban; bibir pelek tetap menutup bead ban.
+      const tireRad = radialRange(tire!);
+      const rimRad = radialRange(rim!);
+      expect(tireRad.max).toBeGreaterThan(0.266);
+      expect(tireRad.max).toBeLessThan(0.272);
+      const sidewall = tireRad.max - rimRad.max;
+      expect(sidewall).toBeGreaterThan(0.062);
+      expect(sidewall).toBeLessThan(0.072);
+      expect(rimRad.max).toBeGreaterThan(tireRad.min);
+      expect(rimRad.max - tireRad.min).toBeLessThan(0.012);
       // Dinding samping di kedua sisi ban harus tegak lurus sumbu putar lokal X.
       const innerTilt = planeNormalTiltDeg(tire!, (x) => x <= minX + 0.3 * (maxX - minX));
       const outerTilt = planeNormalTiltDeg(tire!, (x) => x >= maxX - 0.3 * (maxX - minX));
