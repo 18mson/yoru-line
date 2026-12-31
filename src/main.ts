@@ -9,7 +9,8 @@ import { Weather37, type TrafficSpraySource } from './render/weather37';
 import { computePixelRatio, createRenderer } from './render/renderer';
 import { OUTER_BARRIER_X } from './road/slice500';
 import { applyClayOverride, buildSlice31World, type ReflectionMode } from './render/slice31';
-import { DEFAULT_BODY_ENV_INTENSITY, setPlayerBodyEnvIntensity, upgradeCarMaterials } from './render/materials33';
+import { DEFAULT_BODY_ENV_INTENSITY, playerDropsStrength, setPlayerBodyEnvIntensity, upgradeCarMaterials } from './render/materials33';
+import { playerDropletStrength } from './render/rainDroplets';
 import { PhysicsClient } from './game/physicsClient';
 import { CollisionFeedback, rumbleFor, type RumblePulse } from './game/collisionFeedback';
 import { CollisionSparks } from './render/collisionSparks';
@@ -216,6 +217,9 @@ async function main(): Promise<void> {
   const layer33El = $<HTMLInputElement>('layer33');
   layer33El.checked = uiStore.getState().layer33Materials;
   layer33El.addEventListener('change', () => { layer33El.blur(); uiStore.getState().toggleLayer33(); });
+  const playerDropsEl = $<HTMLInputElement>('playerDrops');
+  playerDropsEl.checked = uiStore.getState().playerDrops;
+  playerDropsEl.addEventListener('change', () => { playerDropsEl.blur(); uiStore.getState().togglePlayerDrops(); });
 
   const layer34El = $<HTMLInputElement>('layer34');
   layer34El.checked = uiStore.getState().layer34Lighting;
@@ -664,6 +668,7 @@ async function main(): Promise<void> {
     }
 
     const camState = uiStore.getState();
+    playerDropsStrength.value = playerDropletStrength(Math.hypot(S.u, S.v), world.getTunnelBlend(), camState.playerDrops);
     // Fase 6.1–6.3: event tabrakan dari worker → getaran/FOV/flash/rumble + percikan.
     const carVx = S.u * Math.sin(psi) + S.v * Math.cos(psi);
     const carVz = S.u * Math.cos(psi) - S.v * Math.sin(psi);

@@ -29,6 +29,16 @@ describe('opsi suara mobil', () => {
   });
 });
 
+describe('toggle tetesan air mobil pemain (Fase 5.3)', () => {
+  it('default nyala dan bisa dimatikan lewat store', () => {
+    expect(uiStore.getState().playerDrops).toBe(true);
+    uiStore.getState().togglePlayerDrops();
+    expect(uiStore.getState().playerDrops).toBe(false);
+    uiStore.getState().togglePlayerDrops();
+    expect(uiStore.getState().playerDrops).toBe(true);
+  });
+});
+
 describe('toggle feedback tabrakan (Fase 6.2)', () => {
   it('shake dan flash default nyala dan bisa dimatikan terpisah', () => {
     expect(uiStore.getState().cameraShake).toBe(true);

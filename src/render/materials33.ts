@@ -1,11 +1,12 @@
 import * as THREE from 'three/webgpu';
 import {
-  abs, cameraPosition, clamp, dot, exp, float, floor, fract, fwidth, instanceIndex, length, max, min, mix, mod, normalMap, normalWorld, positionGeometry, positionLocal, positionWorld, pow, sin, smoothstep, sqrt, step, texture, uniform, uv, vec2, vec3,
+  abs, cameraPosition, clamp, dot, exp, float, floor, fract, fwidth, instanceIndex, length, max, min, mix, mod, normalLocal, normalMap, normalWorld, positionGeometry, positionLocal, positionWorld, pow, sin, smoothstep, sqrt, step, texture, transformNormalToView, uniform, uv, vec2, vec3,
 } from 'three/tsl';
 import { OUTER_BARRIER_X } from '../road/slice500';
 import { PJU_LIGHT_LATERAL, PJU_LIGHT_Y, PJU_PHASE, PJU_SPACING } from './pjuConfig';
 import { PUDDLE_ASPHALT_GAIN, PUDDLE_EDGE, PUDDLE_FAR_MEAN, PUDDLE_FW_END, PUDDLE_FW_START, PUDDLE_GAIN, PUDDLE_ROUGHNESS, PUDDLE_SCALE, PUDDLE_THRESHOLD } from './puddleMask';
 import { playerCarMaterialRole } from './playerCarMaterials';
+import { buildDropletNormalMap, DROPLET_TEXTURE_SIZE, DROPLET_TILE_METERS } from './rainDroplets';
 
 /** Setelan default geometri cermin & specular aspal PJU. */
 export const MIRROR_STRETCH_Y = 0.55;
@@ -973,6 +974,55 @@ export function setPlayerBodyEnvMap(root: THREE.Object3D, envMap: THREE.Texture 
   });
 }
 
+/** Kekuatan tetesan air pada cat & kaca mobil pemain (0 = mati, diisi dari main tiap frame). */
+export const playerDropsStrength = uniform(1.0);
+const DROPLET_PAINT_SCALE = 0.55;
+const DROPLET_TRIM_SCALE = 0.48;
+const DROPLET_GLASS_SCALE = 0.5;
+
+let dropletNormalTexture: THREE.DataTexture | null = null;
+
+function getDropletNormalTexture(): THREE.DataTexture {
+  if (!dropletNormalTexture) {
+    const size = DROPLET_TEXTURE_SIZE;
+    const data = buildDropletNormalMap(size);
+    const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.generateMipmaps = true;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    dropletNormalTexture = tex;
+  }
+  return dropletNormalTexture;
+}
+
+/**
+ * Perturbasi normal view-space dari normal map tetesan air, diproyeksikan triplanar
+ * di ruang lokal mobil sehingga tidak butuh atribut UV pada bodi/kaca.
+ */
+function createDropletNormalNode(strengthScale: number): THREE.Node<'vec3'> {
+  const tex = getDropletNormalTexture();
+  const p = positionLocal.div(DROPLET_TILE_METERS);
+  const n = normalLocal;
+  const wx = pow(abs(n.x), float(4));
+  const wy = pow(abs(n.y), float(4));
+  const wz = pow(abs(n.z), float(4));
+  const wSum = max(wx.add(wy).add(wz), float(1e-4));
+  const sx = texture(tex, p.zy).xy.mul(2.0).sub(1.0);
+  const sy = texture(tex, p.xz).xy.mul(2.0).sub(1.0);
+  const sz = texture(tex, p.xy).xy.mul(2.0).sub(1.0);
+  const perturb = vec3(
+    sy.x.mul(wy).add(sz.x.mul(wz)),
+    sx.y.mul(wx).add(sz.y.mul(wz)),
+    sx.x.mul(wx).add(sy.y.mul(wy)),
+  ).div(wSum).mul(playerDropsStrength).mul(strengthScale);
+  return transformNormalToView(n.normalize().add(perturb).normalize());
+}
+
 /** Upgrade material asli mobil (clearcoat cat dual-layer, kaca tinted Fresnel, kontras diffuser/knalpot, 4 lampu belakang HDR). */
 export function upgradeCarMaterials(
   root: THREE.Object3D,
@@ -995,6 +1045,7 @@ export function upgradeCarMaterials(
       });
       bodyMat.userData.playerBodyEnv = true;
       bodyMat.aoNode = createBodyPjuAoNode().mul(createNpcIblBoostNode());
+      bodyMat.clearcoatNormalNode = createDropletNormalNode(DROPLET_PAINT_SCALE);
       mesh.geometry.computeBoundingBox();
       const bb = mesh.geometry.boundingBox;
       if (bb) {
@@ -1015,6 +1066,7 @@ export function upgradeCarMaterials(
       });
       trimMat.userData.playerBodyEnv = true;
       trimMat.aoNode = createBodyPjuAoNode().mul(createNpcIblBoostNode());
+      trimMat.clearcoatNormalNode = createDropletNormalNode(DROPLET_TRIM_SCALE);
       trimMat.color.setHex(0x0b0d12);
       trimMat.metalness = 0.55;
       trimMat.roughness = 0.34;
@@ -1062,6 +1114,20 @@ export function upgradeCarMaterials(
         color: 0x9ea2aa, metalness: 0.92, roughness: 0.24,
         clearcoat: 0.2, clearcoatRoughness: 0.1, envMapIntensity: 1.0,
       });
+    } else if (role === 'glass') {
+      const glassMat = new THREE.MeshPhysicalNodeMaterial({
+        envMapIntensity: 1.1,
+        ior: 1.5,
+      });
+      glassMat.color.setHex(0x05080d);
+      glassMat.metalness = 0.05;
+      glassMat.roughness = 0.08;
+      glassMat.clearcoat = 0.0;
+      glassMat.transparent = true;
+      glassMat.opacity = 0.65;
+      glassMat.depthWrite = true;
+      glassMat.normalNode = createDropletNormalNode(DROPLET_GLASS_SCALE);
+      mesh.material = glassMat;
     } else if (name.includes('glass')) {
       mesh.material = new THREE.MeshPhysicalMaterial({
         color: 0x05080d,

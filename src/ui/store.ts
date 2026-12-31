@@ -17,6 +17,8 @@ export interface UiState {
   layer32ContactShadow: boolean;
   layer32AO: boolean;
   layer33Materials: boolean;
+  /** Fase 5.3: tetesan air (normal map) di cat & kaca mobil pemain. */
+  playerDrops: boolean;
   layer34Lighting: boolean;
   layer35Reflection: boolean;
   layer36MotionBlur: boolean;
@@ -52,6 +54,7 @@ export interface UiState {
   toggleContactShadow: () => void;
   toggleAO: () => void;
   toggleLayer33: () => void;
+  togglePlayerDrops: () => void;
   toggleLayer34: () => void;
   toggleLayer35: () => void;
   toggleLayer36: () => void;
@@ -80,6 +83,7 @@ export const uiStore = createStore<UiState>((set) => ({
   layer32ContactShadow: true,
   layer32AO: true,
   layer33Materials: true,
+  playerDrops: true,
   layer34Lighting: true,
   layer35Reflection: true,
   layer36MotionBlur: true,
@@ -124,6 +128,7 @@ export const uiStore = createStore<UiState>((set) => ({
   toggleContactShadow: () => set((s) => ({ layer32ContactShadow: !s.layer32ContactShadow })),
   toggleAO: () => set((s) => ({ layer32AO: !s.layer32AO })),
   toggleLayer33: () => set((s) => ({ layer33Materials: !s.layer33Materials })),
+  togglePlayerDrops: () => set((s) => ({ playerDrops: !s.playerDrops })),
   toggleLayer34: () => set((s) => ({ layer34Lighting: !s.layer34Lighting })),
   toggleLayer35: () => set((s) => ({ layer35Reflection: !s.layer35Reflection })),
   toggleLayer36: () => set((s) => ({ layer36MotionBlur: !s.layer36MotionBlur })),
