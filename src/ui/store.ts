@@ -71,7 +71,7 @@ export const uiStore = createStore<UiState>((set) => ({
   layer33Materials: true,
   layer34Lighting: true,
   layer35Reflection: true,
-  layer36MotionBlur: false,
+  layer36MotionBlur: true,
   layer37TAA: true,
   layer37Bloom: true,
   layer37Rain: true,

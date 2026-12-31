@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   RAIN_FALL_SPEED,
+  RAIN_LIGHT_RADIUS,
   clamp01,
   clampSprayIntensity,
   motionBlurSpeedFactor,
   rainFallVector,
+  rainLightFactor,
   rainStreakVector,
   smoothstepRange,
   sprayEmissionRate,
@@ -94,5 +96,13 @@ describe('render/effectsMath', () => {
     expect(turned.x).toBeLessThan(0);
     expect(turned.z).toBeCloseTo(0, 6);
     expect(Math.abs(turned.x)).toBeGreaterThan(0.5);
+  });
+
+  it('rainLightFactor: 0 di luar radius, 1 di lampu, menurun kuadratik', () => {
+    expect(rainLightFactor(0)).toBe(1);
+    expect(rainLightFactor(RAIN_LIGHT_RADIUS)).toBe(0);
+    expect(rainLightFactor(RAIN_LIGHT_RADIUS + 5)).toBe(0);
+    expect(rainLightFactor(RAIN_LIGHT_RADIUS / 2)).toBeCloseTo(0.25, 6);
+    expect(rainLightFactor(2)).toBeGreaterThan(rainLightFactor(5));
   });
 });

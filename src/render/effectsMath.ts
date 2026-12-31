@@ -38,6 +38,19 @@ export function sprayEmissionRate(kmh: number, intensity = SPRAY_INTENSITY_DEFAU
 /** Laju jatuh hujan (satuan dunia per detik) sebelum dikali variasi kecepatan tiap tetes. */
 export const RAIN_FALL_SPEED = 18;
 
+/** Radius (m) di sekitar kepala lampu jalan tempat tetesan hujan ikut tersinari. */
+export const RAIN_LIGHT_RADIUS = 10;
+
+/**
+ * 0..1: seberapa terang tetesan hujan yang melintas di dekat lampu.
+ * Kuadratik agar hanya tetes yang benar-benar dekat lampu yang menonjol.
+ */
+export function rainLightFactor(dist: number): number {
+  if (!(dist < RAIN_LIGHT_RADIUS)) return 0;
+  const t = Math.max(0, 1 - Math.max(0, dist) / RAIN_LIGHT_RADIUS);
+  return t * t;
+}
+
 /**
  * Vektor streak hujan relatif kamera (dari ujung bawah ke ujung atas).
  * Ujung atas bergeser ke depan (+forward) dan ke atas, ujung bawah tertinggal di belakang:

@@ -18,7 +18,7 @@ Target sesuai `PLAN.md`: **blur berbasis velocity** untuk rasa cepat (terutama d
    - Mobil pemain mengikuti kamera sehingga velocity-nya mendekati nol dan tetap tajam; aspal/guardrail/tiang/gedung di tepi bergerak cepat dan terblur.
    - Tanpa TAA, warna gabungan scene+cermin diubah ke `convertToTexture` sebelum `motionBlur` (memperbaiki error runtime `Method "sample()" is not available in the resolved node`).
 2. **Preset & toggle:**
-   - `src/render/presets.ts`: **motion blur default off di semua preset** (`Low`/`Medium`/`High`), jadi hanya aktif bila checkbox `3.6 Motion Blur` dinyalakan manual. `High` menyalakan TAA + bloom + hujan + grading; `Medium` bloom + hujan + grading (tanpa TAA); `Low` hanya grading + tone mapping.
+   - `src/render/presets.ts`: awalnya motion blur default off di semua preset. **Diperbarui Fase 4.4:** motion blur default nyala di `High`; `Medium`/`Low` tetap off. `High` menyalakan TAA + bloom + hujan + grading + motion blur; `Medium` bloom + hujan + grading (tanpa TAA); `Low` hanya grading + tone mapping.
    - Checkbox **`3.6 Motion Blur`** di panel Tuning, tombol **`Ukur`** (`bench36`), dan baris `gpu 3.6 ms   off <ms> | on <ms>` di overlay `F3`.
    - Saat motion blur mati, loop `motionBlur` tidak ada di pipeline; MRT velocity tetap ada hanya jika TAA (3.7) aktif, karena TAA membutuhkannya. Jika keduanya mati, tidak ada MRT velocity.
    - Cache pipeline per kombinasi flag (`MAX_CACHE = 4`) sehingga biaya hanya keluar saat efek dipakai.

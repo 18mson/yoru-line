@@ -13,12 +13,11 @@ export interface FinalImagePresetFlags {
 /**
  * Low: hanya grading + tone mapping (tanpa TAA, bloom, hujan).
  * Medium: bloom + hujan + grading (tanpa TAA).
- * High: TAA + bloom + hujan + grading.
- * Motion blur (3.6) default off di semua preset; nyalakan manual lewat checkbox.
+ * High: TAA + bloom + hujan + grading + motion blur (Fase 4.4).
  */
 export function presetFeatures(preset: GraphicsPreset): FinalImagePresetFlags {
   return {
-    motionBlur: false,
+    motionBlur: preset === 'high',
     taa: preset === 'high',
     bloom: preset !== 'low',
     rain: preset !== 'low',

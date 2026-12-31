@@ -5,7 +5,7 @@ import { DEFAULT_TUNING, bodySlip, clamp } from './physics/car';
 import { createContactShadowMesh } from './render/contactShadow';
 import { createScenePipeline, type AoStage, type GraphicsPreset } from './render/pipeline';
 import { motionBlurSpeedFactor } from './render/effectsMath';
-import { Weather37 } from './render/weather37';
+import { Weather37, type TrafficSpraySource } from './render/weather37';
 import { computePixelRatio, createRenderer } from './render/renderer';
 import { OUTER_BARRIER_X } from './road/slice500';
 import { applyClayOverride, buildSlice31World, type ReflectionMode } from './render/slice31';
@@ -68,6 +68,7 @@ async function main(): Promise<void> {
   car.add(playerShadow);
   scene.add(car);
   const weather = new Weather37(scene, car);
+  const trafficSpraySources: TrafficSpraySource[] = [];
   const head = new THREE.SpotLight(0xfff2dc, uiStore.getState().layer34Lighting ? PLAYER_HEADLIGHT_INTENSITY : 0, 95, 0.34, 0.5, 1.3);
   head.position.set(0, 0.72, 1.9);
   head.target.position.set(0, -1.2, 14);
@@ -735,7 +736,18 @@ async function main(): Promise<void> {
     const gradeOn = bench37 ? bench37.idx === 1 : st.layer37Grade;
     const skip = ablation?.step;
     weather.setRainEnabled(rainOn && skip !== 'rain');
-    weather.update({ dt: bench ? 0 : el, timeSec: t, speed: S.u, yaw: psi, camera: cam, car, tunnelBlend: world.getTunnelBlend() });
+    world.getTrafficSpraySources(trafficSpraySources);
+    weather.update({
+      dt: bench ? 0 : el,
+      timeSec: t,
+      speed: S.u,
+      yaw: psi,
+      camera: cam,
+      car,
+      tunnelBlend: world.getTunnelBlend(),
+      npcs: trafficSpraySources,
+      lights: world.getStreetLights(),
+    });
     const motionBlurStrength = motionBlurSpeedFactor(Math.abs(S.u) * 3.6) * 0.35;
     world.mirrorScene.visible = skip !== 'mirror';
     // Pisahkan biaya okluder (depth-only) dari emitor cahaya di pass cermin.

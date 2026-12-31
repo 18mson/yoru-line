@@ -12,6 +12,7 @@ import { buildNeonSigns, type NeonSignItem } from './neonSigns';
 import { PJU_ARM_LENGTH, PJU_ARM_Y, PJU_HEAD_LATERAL, PJU_HEAD_Y, PJU_LIGHT_LATERAL, PJU_PHASE, PJU_POLE_HEIGHT, PJU_SPACING } from './pjuConfig';
 import { PUDDLE_SCALE } from './puddleMask';
 import { TrafficRenderer } from './trafficRender';
+import type { TrafficSpraySource } from './weather37';
 import { setRoadSurfaceQuaternion } from './roadFrame';
 import { ROAD_MASK_LAYER } from './pipeline';
 
@@ -431,6 +432,10 @@ export interface Slice31World {
   setMirrorDepthOcclusion: (enabled: boolean) => void;
   /** 0 = luar, 1 = dalam terowongan (dipakai untuk meredam hujan di dalam). */
   getTunnelBlend: () => number;
+  /** Tiga lampu jalan bergulir (untuk penerangan tetesan hujan di shader cuaca). */
+  getStreetLights: () => readonly THREE.PointLight[];
+  /** Isi ulang daftar sumber cipratan ban NPC dalam koordinat dunia. */
+  getTrafficSpraySources: (out: TrafficSpraySource[]) => void;
 }
 
 export function buildSlice31World(
@@ -822,6 +827,37 @@ export function buildSlice31World(
     },
     setTrafficCars(cars: readonly TrafficCar[]) {
       currentTraffic = cars;
+    },
+    getStreetLights(): readonly THREE.PointLight[] {
+      return rollingLights.lights;
+    },
+    getTrafficSpraySources(out: TrafficSpraySource[]): void {
+      out.length = 0;
+      const spline = splineEnabled ? splineRoad.currentSpline : undefined;
+      for (const c of currentTraffic) {
+        const speed = Math.abs(c.v);
+        if (speed < 4) continue;
+        let x: number;
+        let y: number;
+        let z: number;
+        let fx: number;
+        let fz: number;
+        if (spline) {
+          const sp = spline.sampleAt(Math.max(0, c.s));
+          x = sp.x + c.d * sp.nx;
+          y = sp.y;
+          z = sp.z + c.d * sp.nz;
+          fx = sp.tx * c.dir;
+          fz = sp.tz * c.dir;
+        } else {
+          x = c.d;
+          y = 0;
+          z = c.s;
+          fx = 0;
+          fz = c.dir === 1 ? 1 : -1;
+        }
+        out.push({ id: c.id, x, y, z, fx, fz, speed });
+      }
     },
     setExpStreak(enabled: boolean, lengthM: number, intensity: number) {
       expPlayerStreakLen = lengthM;

@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { presetFeatures } from './presets';
 
 describe('render/presets', () => {
-  it('High menyalakan TAA, bloom, hujan, grading; motion blur tetap off default', () => {
-    expect(presetFeatures('high')).toEqual({ motionBlur: false, taa: true, bloom: true, rain: true, grade: true });
+  it('High menyalakan TAA, bloom, hujan, grading, dan motion blur (Fase 4.4)', () => {
+    expect(presetFeatures('high')).toEqual({ motionBlur: true, taa: true, bloom: true, rain: true, grade: true });
   });
 
   it('Medium mematikan motion blur & TAA tapi tetap bloom/hujan/grading', () => {
