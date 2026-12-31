@@ -70,12 +70,40 @@ export function carCornerXs(x: number, psi: number, halfW = PLAYER_HALF_W, halfL
   ];
 }
 
+/** Info kontak tembok pada satu langkah (Fase 6.1); normal mengarah ke dalam jalan. */
+export interface WallContact {
+  hit: boolean;
+  /** Titik kontak dunia. */
+  x: number;
+  z: number;
+  nx: number;
+  nz: number;
+  impactKmh: number;
+  slideKmh: number;
+}
+
+export function emptyWallContact(): WallContact {
+  return { hit: false, x: 0, z: 0, nx: 0, nz: 0, impactKmh: 0, slideKmh: 0 };
+}
+
+export function resetWallContact(out: WallContact | undefined): void {
+  if (!out) return;
+  out.hit = false;
+  out.x = 0;
+  out.z = 0;
+  out.nx = 0;
+  out.nz = 0;
+  out.impactKmh = 0;
+  out.slideKmh = 0;
+}
+
 /**
  * Tabrakan 4 sudut kotak mobil (ukuran dari manifest) terhadap median (±0.325 m)
  * dan pembatas luar (±13.325 m). Impuls diterapkan di titik kontak sehingga mobil
  * berputar sejajar dinding tanpa mental atau tersangkut.
  */
-export function collideSlice500(S: CarState, spec: CarSpec = DEFAULT_SPEC): void {
+export function collideSlice500(S: CarState, spec: CarSpec = DEFAULT_SPEC, contact?: WallContact): void {
+  resetWallContact(contact);
   const sp = Math.sin(S.psi);
   const cp = Math.cos(S.psi);
   const minX = S.x >= 0 ? HIGHWAY.medianHalfW : -OUTER_BARRIER_X;
@@ -118,12 +146,23 @@ export function collideSlice500(S: CarState, spec: CarSpec = DEFAULT_SPEC): void
   }
   rx /= count;
   rz /= count;
+  const contactX = S.x - wnx * penMax + rx;
+  const contactZ = S.z + rz;
 
   let vx = S.u * sp + S.v * cp;
   let vz = S.u * cp - S.v * sp;
   const vpx = vx + S.r * rz;
   const vpz = vz - S.r * rx;
   const vn = vpx * wnx;
+  if (contact) {
+    contact.hit = true;
+    contact.x = contactX;
+    contact.z = contactZ;
+    contact.nx = wnx;
+    contact.nz = 0;
+    contact.impactKmh = Math.max(0, -vn) * 3.6;
+    contact.slideKmh = Math.abs(vpz) * 3.6;
+  }
 
   if (vn < 0) {
     const M = spec.mass;

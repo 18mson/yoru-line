@@ -1,5 +1,5 @@
 import { DEFAULT_SPEC, clamp, type CarSpec, type CarState } from '../physics/car';
-import { HIGHWAY, OUTER_BARRIER_X, carCornerXs } from './slice500';
+import { HIGHWAY, OUTER_BARRIER_X, carCornerXs, resetWallContact, type WallContact } from './slice500';
 
 /**
  * Generator & evaluator spline jalan tol ber-elevasi halus (Langkah 4.1 + 4.5, murni tanpa three.js).
@@ -387,7 +387,9 @@ export function collideSpline(
   spline: RoadSpline,
   hintS?: number,
   spec: CarSpec = DEFAULT_SPEC,
+  contact?: WallContact,
 ): number {
+  resetWallContact(contact);
   const proj = spline.project(S.x, S.z, hintS);
   const { sample, d } = proj;
   const minD = d >= 0 ? HIGHWAY.medianHalfW : -OUTER_BARRIER_X;
@@ -433,6 +435,8 @@ export function collideSpline(
   const wnz = wnd * sample.nz;
   const wtx = sample.tx;
   const wtz = sample.tz;
+  const prevX = S.x;
+  const prevZ = S.z;
   S.x += wnx * penMax;
   S.z += wnz * penMax;
 
@@ -454,6 +458,15 @@ export function collideSpline(
   const vpx = vx + S.r * rz;
   const vpz = vz - S.r * rx;
   const vn = vpx * wnx + vpz * wnz;
+  if (contact) {
+    contact.hit = true;
+    contact.x = prevX + rx;
+    contact.z = prevZ + rz;
+    contact.nx = wnx;
+    contact.nz = wnz;
+    contact.impactKmh = Math.max(0, -vn) * 3.6;
+    contact.slideKmh = Math.abs(vpx * wtx + vpz * wtz) * 3.6;
+  }
 
   if (vn < 0) {
     const M = spec.mass;

@@ -2,6 +2,28 @@ import type { Input, Tuning } from './car';
 
 export type CollisionType = 'none' | 'scrape' | 'crash';
 
+export type CollisionKind = 'scrape' | 'hit' | 'crash';
+
+/** Event kontak tabrakan (Fase 6.1). Koordinat memakai origin floating saat kejadian. */
+export interface CollisionEvent {
+  seq: number;
+  kind: CollisionKind;
+  target: 'car' | 'wall';
+  x: number;
+  z: number;
+  /** Normal satuan yang mendorong pemain menjauh dari kontak (bidang XZ). */
+  nx: number;
+  nz: number;
+  /** Kecepatan relatif normal saat kontak (km/jam). */
+  impactKmh: number;
+  /** Kecepatan relatif tangensial/geser saat kontak (km/jam). */
+  slideKmh: number;
+  /** ID NPC; -1 untuk tembok. */
+  carId: number;
+  originX: number;
+  originZ: number;
+}
+
 export interface NearMissEvent {
   /** Nomor urut event sejak run dimulai (naik tiap near miss). */
   seq: number;
@@ -44,7 +66,9 @@ export type ToWorker =
   | { type: 'reset' }
   | { type: 'road'; enabled: boolean; seed: number; straightOnly: boolean; startS?: number }
   | { type: 'trafficDensity'; sameDir: number; oppDir: number }
-  | { type: 'npcPassThrough'; enabled: boolean };
+  | { type: 'npcPassThrough'; enabled: boolean }
+  /** Fase 6.2: slow-motion crash 0,6 dtk; preset Low mematikannya. */
+  | { type: 'slowmo'; enabled: boolean };
 
 export type FromWorker = {
   type: 'snapshot';
@@ -55,4 +79,6 @@ export type FromWorker = {
   /** Waktu epoch (ms) saat state traffic berada (akhir langkah fisika terakhir). */
   trafficTimeMs: number;
   run: RunStatus;
+  /** Ring 8 event tabrakan terakhir agar burst antar-snapshot tidak hilang. */
+  collisions: CollisionEvent[];
 };

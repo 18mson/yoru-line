@@ -19,7 +19,7 @@ import {
   segmentGradeAt,
   tunnelCeilingHeight,
 } from './spline';
-import { HIGHWAY, OUTER_BARRIER_X, SLICE_START, carCornerXs, collideSlice500 } from './slice500';
+import { HIGHWAY, OUTER_BARRIER_X, SLICE_START, carCornerXs, collideSlice500, emptyWallContact } from './slice500';
 
 describe('RoadSpline terowongan (Langkah 4.6)', () => {
   it('aturan chunk terowongan berkala deterministik dan mati pada straightOnly', () => {
@@ -191,6 +191,32 @@ describe('RoadSpline (Langkah 4.1)', () => {
     expect(b.u).toBeCloseTo(a.u, 9);
     expect(b.v).toBeCloseTo(a.v, 9);
     expect(b.r).toBeCloseTo(a.r, 9);
+  });
+
+  it('collideSpline mengisi out-param kontak tembok pada tikungan', () => {
+    const spline = new RoadSpline({ seed: 2026, straightOnly: false, elevation: false, initialChunks: 8 });
+    const curveSeg = spline.segments.find((seg) => seg.kind === 'curve')!;
+    const s = (curveSeg.s0 + curveSeg.s1) * 0.5;
+    const sp = spline.sampleAt(s);
+    const contact = emptyWallContact();
+    // Taruh mobil di luar pembatas luar dengan laju mengarah ke dinding.
+    const outsideD = OUTER_BARRIER_X + 0.2;
+    const S = createState(sp.x + outsideD * sp.nx, sp.z + outsideD * sp.nz, sp.yaw + 0.5);
+    S.u = 15;
+    const nextHint = collideSpline(S, spline, s, DEFAULT_SPEC, contact);
+    expect(contact.hit).toBe(true);
+    // Normal dorongan harus melawan arah keluar (berlawanan normal jalan lokal).
+    expect(contact.nx * sp.nx + contact.nz * sp.nz).toBeLessThan(-0.5);
+    expect(Math.hypot(contact.nx, contact.nz)).toBeCloseTo(1, 6);
+    expect(contact.impactKmh).toBeGreaterThan(0);
+    expect(Number.isFinite(contact.slideKmh)).toBe(true);
+    expect(Number.isFinite(nextHint)).toBe(true);
+
+    // Validasi keluar dari spline: kontak tembok bersih di tengah jalan.
+    const mid = spline.sampleAt(s);
+    const inside = createState(mid.x + 6.325 * mid.nx, mid.z + 6.325 * mid.nz, mid.yaw);
+    collideSpline(inside, spline, s, DEFAULT_SPEC, contact);
+    expect(contact.hit).toBe(false);
   });
 
   it('kontinuitas C2 kelengkungan dan sambungan posisi/yaw antar chunk berbasis seed', () => {

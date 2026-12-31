@@ -6,6 +6,7 @@ import {
   HARD_CRASH_KMH, TRAFFIC_MASS_KG, collideTraffic, obbGap, obbOverlap, playerObb, trafficObb,
   type Obb2D,
 } from './collision';
+import { collisionKindFor } from './collisionEvents';
 import type { TrafficCar } from './traffic';
 
 const DT = 1 / 240;
@@ -160,6 +161,45 @@ describe('traffic/collision — senggolan vs tabrakan keras', () => {
     expect(carHard.v).toBeGreaterThan(3.8889);
     expect(finiteState(hard)).toBe(true);
     expect(obbOverlap(playerObb(hard), trafficObb(carHard))?.penetration ?? 0).toBeLessThan(1e-6);
+  });
+
+  it('kontak tabrakan membawa titik, normal dorong, impact & geser untuk scrape/hit/crash', () => {
+    const playerL = MANIFEST['car.player'].size[2];
+    const sedanL = MANIFEST['car.sedan'].size[2];
+    const overlapS = (s: number) => s + (playerL + sedanL) * 0.5 - 0.05;
+    const base = makeCar({ modelId: 'car.sedan', d: 6.325, s: overlapS(50), v: 10 });
+
+    const run = (relKmh: number, lateralMs: number) => {
+      const S = createState(6.325, 50, 0);
+      S.u = 10 + relKmh / 3.6;
+      S.v = lateralMs;
+      const car = { ...base };
+      return collideTraffic(S, [car], { playerS: 50 });
+    };
+
+    const soft = run(2, 5);
+    expect(soft.contacts).toHaveLength(1);
+    const scrape = soft.contacts[0];
+    expect(scrape.carId).toBe(1);
+    expect(scrape.impactKmh).toBeCloseTo(2, 3);
+    expect(scrape.slideKmh).toBeCloseTo(5 * 3.6, 3);
+    expect(scrape.nx).toBeCloseTo(0, 6);
+    expect(scrape.nz).toBeCloseTo(-1, 6); // mendorong pemain menjauh (mundur)
+    expect(scrape.hard).toBe(false);
+    expect(collisionKindFor(scrape.impactKmh)).toBe('scrape');
+    expect(Number.isFinite(scrape.x) && Number.isFinite(scrape.z)).toBe(true);
+    expect(scrape.z).toBeGreaterThan(50);
+
+    const mid = run(20, 0);
+    expect(mid.contacts).toHaveLength(1);
+    expect(mid.contacts[0].hard).toBe(false);
+    expect(collisionKindFor(mid.contacts[0].impactKmh)).toBe('hit');
+    expect(mid.contacts[0].slideKmh).toBeLessThan(1);
+
+    const hard = run(45, 0);
+    expect(hard.contacts).toHaveLength(1);
+    expect(hard.contacts[0].hard).toBe(true);
+    expect(collisionKindFor(hard.contacts[0].impactKmh)).toBe('crash');
   });
 
   it('adu banteng lawan arah memicu keras dan membalik laju pemain', () => {

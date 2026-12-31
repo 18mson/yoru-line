@@ -25,6 +25,7 @@ canvas{display:block}
 #comboBar{height:4px;margin-top:6px;background:#2a3846;border-radius:2px;overflow:hidden}
 #comboFill{height:100%;width:0;background:var(--amber)}
 #runHud .rhMeta{display:flex;justify-content:space-between;gap:12px;margin-top:5px;font-size:11px;opacity:.75}
+#impactFlash{position:fixed;inset:0;background:#ffe9d2;opacity:0;pointer-events:none;z-index:8;will-change:opacity}
 #nearToast{position:fixed;top:96px;left:50%;transform:translate(-50%,-6px);background:var(--panel);border-radius:6px;padding:8px 14px;text-align:center;opacity:0;transition:opacity .18s ease,transform .18s ease;pointer-events:none;z-index:5}
 #nearToast.show{opacity:1;transform:translate(-50%,0)}
 #nearToast b{color:var(--amber);font-size:16px;font-variant-numeric:tabular-nums}
@@ -67,6 +68,7 @@ Klik layar dulu. W/S gas dan rem, A/D belok, Spasi rem tangan, Q/E turun/naik gi
 <label><input type="checkbox" id="tc" checked> Traction control</label>
 <label><input type="checkbox" id="auto" checked> Transmisi otomatis</label>
 <label><input type="checkbox" id="cameraShake" checked> Getaran kamera</label>
+<label><input type="checkbox" id="cameraFlash" checked> Kilatan tabrakan</label>
 <label><input type="checkbox" id="layer31" checked> Lapisan 3.1 Mesh (Clay)</label>
 <label><input type="checkbox" id="layer32Shd" checked> 3.2 Contact Shadow</label>
 <label><input type="checkbox" id="layer32Ao" checked> 3.2 Ambient Occlusion <button type="button" id="benchAo" style="margin-left:4px;font-size:11px">Ukur pecahan</button></label>
@@ -144,6 +146,7 @@ Klik layar dulu. W/S gas dan rem, A/D belok, Spasi rem tangan, Q/E turun/naik gi
     <button type="button" id="runAgain">Main Lagi <span>R</span></button>
   </div>
 </div>
+<div id="impactFlash" aria-hidden="true"></div>
 <div class="box" id="debug"></div>
 <script type="module" src="/src/main.ts"></script>
 </body>

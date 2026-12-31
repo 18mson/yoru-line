@@ -6,6 +6,7 @@ export interface UiState {
   tuning: Tuning;
   cameraMode: 0 | 1;
   cameraShake: boolean;
+  cameraFlash: boolean;
   debugVisible: boolean;
   preset: GraphicsPreset;
   layer31Mesh: boolean;
@@ -38,6 +39,7 @@ export interface UiState {
   setTuning: (patch: Partial<Tuning>) => void;
   toggleCamera: () => void;
   toggleCameraShake: () => void;
+  toggleCameraFlash: () => void;
   toggleDebug: () => void;
   setPreset: (preset: GraphicsPreset) => void;
   toggleLayer31: () => void;
@@ -63,6 +65,7 @@ export const uiStore = createStore<UiState>((set) => ({
   tuning: { ...DEFAULT_TUNING },
   cameraMode: 0,
   cameraShake: true,
+  cameraFlash: true,
   debugVisible: false,
   preset: 'high',
   layer31Mesh: true,
@@ -94,6 +97,7 @@ export const uiStore = createStore<UiState>((set) => ({
   setTuning: (patch) => set((s) => ({ tuning: { ...s.tuning, ...patch } })),
   toggleCamera: () => set((s) => ({ cameraMode: s.cameraMode ? 0 : 1 })),
   toggleCameraShake: () => set((s) => ({ cameraShake: !s.cameraShake })),
+  toggleCameraFlash: () => set((s) => ({ cameraFlash: !s.cameraFlash })),
   toggleDebug: () => set((s) => ({ debugVisible: !s.debugVisible })),
   setPreset: (preset) => {
     const f = presetFeatures(preset);

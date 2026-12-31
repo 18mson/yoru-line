@@ -11,6 +11,8 @@ import { OUTER_BARRIER_X } from './road/slice500';
 import { applyClayOverride, buildSlice31World, type ReflectionMode } from './render/slice31';
 import { DEFAULT_BODY_ENV_INTENSITY, setPlayerBodyEnvIntensity, upgradeCarMaterials } from './render/materials33';
 import { PhysicsClient } from './game/physicsClient';
+import { CollisionFeedback, rumbleFor, type RumblePulse } from './game/collisionFeedback';
+import { CollisionSparks } from './render/collisionSparks';
 import { InputController } from './game/input';
 import { SIDE_CAM_HEIGHT, sideCamOffset, smoothSideBlend } from './game/sideCamera';
 import { Ablation } from './render/ablation';
@@ -68,6 +70,43 @@ async function main(): Promise<void> {
   car.add(playerShadow);
   scene.add(car);
   const weather = new Weather37(scene, car);
+  const collisionSparks = new CollisionSparks(scene);
+  const collisionFeedback = new CollisionFeedback();
+  const impactFlashEl = $<HTMLElement>('impactFlash');
+  let lastCollisionSeq = 0;
+  let lastCollisionKind = '-';
+  let lastFlashOpacity = -1;
+  let lastRumbleAt = -1000;
+  const playRumble = (pulse: RumblePulse): void => {
+    const nowMs = performance.now();
+    if (nowMs - lastRumbleAt < 140) return;
+    lastRumbleAt = nowMs;
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const pad of pads) {
+      const actuator = pad?.vibrationActuator;
+      if (!pad || !actuator || typeof actuator.playEffect !== 'function') continue;
+      try {
+        const p = actuator.playEffect('dual-rumble', {
+          startDelay: 0,
+          duration: pulse.durationMs,
+          weakMagnitude: pulse.weak,
+          strongMagnitude: pulse.strong,
+        });
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch {
+        // Gamepad tanpa dukungan dual-rumble.
+      }
+    }
+  };
+  function resetCollisionFx(): void {
+    collisionFeedback.reset();
+    collisionSparks.reset();
+    collisionSparks.update(0, cam.position);
+    lastFlashOpacity = 0;
+    impactFlashEl.style.opacity = '0';
+    lastRumbleAt = -1000;
+    lastCollisionKind = '-';
+  }
   const trafficSpraySources: TrafficSpraySource[] = [];
   const head = new THREE.SpotLight(0xfff2dc, uiStore.getState().layer34Lighting ? PLAYER_HEADLIGHT_INTENSITY : 0, 95, 0.34, 0.5, 1.3);
   head.position.set(0, 0.72, 1.9);
@@ -126,6 +165,12 @@ async function main(): Promise<void> {
   cameraShakeEl.addEventListener('change', () => {
     cameraShakeEl.blur();
     uiStore.getState().toggleCameraShake();
+  });
+  const cameraFlashEl = $<HTMLInputElement>('cameraFlash');
+  cameraFlashEl.checked = uiStore.getState().cameraFlash;
+  cameraFlashEl.addEventListener('change', () => {
+    cameraFlashEl.blur();
+    uiStore.getState().toggleCameraFlash();
   });
 
   const layer31El = $<HTMLInputElement>('layer31');
@@ -391,6 +436,8 @@ async function main(): Promise<void> {
   }
   physics.setTrafficDensity(initSt.trafficSame, initSt.trafficOpp);
   physics.setNpcPassThrough(initSt.npcPassThrough);
+  physics.setSlowmo(initSt.preset !== 'low');
+  collisionSparks.setDensity(initSt.preset === 'low' ? 0.5 : 1);
   const S = physics.state;
   world.setExpStreak(initSt.expCamStreak, initSt.expStreakLen, initSt.expStreakInt);
 
@@ -418,6 +465,7 @@ async function main(): Promise<void> {
       look = 0;
       world.sliceGroup.visible = s.layer31Mesh && !s.roadSpline;
       world.splineGroup.visible = s.layer31Mesh && s.roadSpline;
+      resetCollisionFx();
     }
     if (s.layer33Materials !== prevState.layer33Materials) {
       world.setMaterialsEnabled(s.layer33Materials, model?.root);
@@ -459,13 +507,15 @@ async function main(): Promise<void> {
       presetEl.value = s.preset;
       pipeline.setPreset(s.preset);
       applyPixelRatioAndSize();
+      physics.setSlowmo(s.preset !== 'low');
+      collisionSparks.setDensity(s.preset === 'low' ? 0.5 : 1);
     }
   });
 
   const input = new InputController();
   input.onShift = (d) => physics.shift(d);
   input.onCamera = () => uiStore.getState().toggleCamera();
-  input.onReset = () => { physics.reset(); resetEndOverlay(); };
+  input.onReset = () => { physics.reset(); resetEndOverlay(); resetCollisionFx(); };
   input.onDebug = () => uiStore.getState().toggleDebug();
   input.onLampRefl = () => world.toggleLampStreaks();
   input.onHideUi = () => {
@@ -523,7 +573,7 @@ async function main(): Promise<void> {
     if (toastTimer) { window.clearTimeout(toastTimer); toastTimer = 0; }
     lastNearSeq = 0;
   }
-  runAgainBtn.onclick = () => { physics.reset(); resetEndOverlay(); runAgainBtn.blur(); };
+  runAgainBtn.onclick = () => { physics.reset(); resetEndOverlay(); resetCollisionFx(); runAgainBtn.blur(); };
 
   renderer.info.autoReset = false;
   const gpuTimer = new THREE.GPUTimer(renderer);
@@ -572,12 +622,33 @@ async function main(): Promise<void> {
     }
 
     const camState = uiStore.getState();
+    // Fase 6.1–6.3: event tabrakan dari worker → getaran/FOV/flash/rumble + percikan.
+    const carVx = S.u * Math.sin(psi) + S.v * Math.cos(psi);
+    const carVz = S.u * Math.cos(psi) - S.v * Math.sin(psi);
+    for (const ev of physics.collisions) {
+      if (ev.seq <= lastCollisionSeq) continue;
+      lastCollisionSeq = ev.seq;
+      lastCollisionKind = ev.kind;
+      const evx = ev.x + ev.originX - originX;
+      const evz = ev.z + ev.originZ - originZ;
+      const evProj = world.projectSpline(evx, evz);
+      const evGround = evProj ? evProj.sample.y : roadY;
+      collisionSparks.onCollision({ ...ev, x: evx, z: evz }, evGround, carVx, carVz);
+      collisionFeedback.trigger(ev.kind, ev.impactKmh, ev.slideKmh);
+      if (camState.cameraShake) {
+        const pulse = rumbleFor(ev.kind, ev.impactKmh);
+        if (pulse) playRumble(pulse);
+      }
+    }
+    const feedback = collisionFeedback.update(el);
     const camMode = camState.cameraMode;
     const speed = Math.abs(S.u);
     const sh = camState.cameraShake ? Math.max(0, speed - 30) * 0.0004 : 0;
+    const collisionShake = camState.cameraShake ? feedback.shake : 0;
     // Noise halus berbasis waktu (bukan acak per frame) agar getaran tidak memicu crawl texel refleksi.
     const shakeX = (Math.sin(t * 7.3) + Math.sin(t * 13.7 + 1.3) + Math.sin(t * 23.1 + 4.1)) / 3;
     const shakeY = (Math.sin(t * 9.1 + 2.2) + Math.sin(t * 17.3 + 0.7) + Math.sin(t * 27.9 + 5.0)) / 3;
+    const shakeZ = (Math.sin(t * 8.7 + 0.6) + Math.sin(t * 15.9 + 2.8) + Math.sin(t * 25.3 + 3.7)) / 3;
     const deltaPsi = Math.atan2(Math.sin(psi - look), Math.cos(psi - look));
     // Bekukan arah kamera saat berhenti: jitter mikro pose pemain saat idle tidak boleh
     // menggeser pandang; fitur jauh subpiksel (kepala lampu) akan berkedip karenanya.
@@ -605,6 +676,11 @@ async function main(): Promise<void> {
     const camProjFinal = world.projectSpline(camX, camZ);
     const camGroundY = camProjFinal ? camProjFinal.sample.y : roadY;
     cam.position.set(camX, camGroundY + camHeight + shakeY * 0.5 * sh, camZ);
+    if (collisionShake > 0) {
+      cam.position.x += shakeX * 0.28 * collisionShake;
+      cam.position.y += shakeY * 0.18 * collisionShake;
+      cam.position.z += shakeZ * 0.24 * collisionShake;
+    }
     const baseLookX = x + fx * 12;
     const baseLookZ = z + fz * 12;
     const lookX = baseLookX + (x + fx * 0.4 - baseLookX) * side.weight;
@@ -614,8 +690,14 @@ async function main(): Promise<void> {
     const baseLookY = lookGroundY + (camMode ? 1.2 : expOn ? 0.75 : 0.9);
     const lookY = baseLookY + (roadY + 0.85 - baseLookY) * side.weight;
     cam.lookAt(lookX, lookY, lookZ);
-    cam.fov = (expOn ? camState.expCamFov : 65) + Math.min(22, speed * 0.3);
+    const fovKick = camState.cameraShake ? feedback.fovKick : 0;
+    cam.fov = (expOn ? camState.expCamFov : 65) + Math.min(22, speed * 0.3) + fovKick;
     cam.updateProjectionMatrix();
+    const flashOpacity = Math.round((camState.cameraFlash ? feedback.flash : 0) * 1000) / 1000;
+    if (flashOpacity !== lastFlashOpacity) {
+      lastFlashOpacity = flashOpacity;
+      impactFlashEl.style.opacity = String(flashOpacity);
+    }
 
     if (lightsOff.includes('spot')) head.intensity = 0;
     world.setTrafficCars(physics.trafficAt(renderMs));
@@ -748,6 +830,7 @@ async function main(): Promise<void> {
       npcs: trafficSpraySources,
       lights: world.getStreetLights(),
     });
+    if (!bench) collisionSparks.update(el, cam.position);
     const motionBlurStrength = motionBlurSpeedFactor(Math.abs(S.u) * 3.6) * 0.35;
     world.mirrorScene.visible = skip !== 'mirror';
     // Pisahkan biaya okluder (depth-only) dari emitor cahaya di pass cermin.
@@ -943,6 +1026,7 @@ async function main(): Promise<void> {
       runCrashed: physics.run.crashed, runCollisions: physics.run.collisions, runLastType: physics.run.lastType, runLastImpactKmh: physics.run.lastImpactKmh,
       runScore: physics.run.score, runMultiplier: physics.run.multiplier, runNearMisses: physics.run.nearMisses,
       runClosestNearMissCm: physics.run.closestNearMissCm, runDistanceM: physics.run.distanceM, runPeakSpeedKmh: physics.run.peakSpeedKmh,
+      sparksAlive: collisionSparks.activeCount, collisionShake, lastCollisionKind,
     });
   }
   requestAnimationFrame(frame);

@@ -1,6 +1,6 @@
 import { createState, unpackState, type CarState, type Input, type Tuning } from '../physics/car';
 import { MAX_EXTRAPOLATE, SNAPSHOT_LENGTH, poseAt, type Pose } from '../physics/sim';
-import type { FromWorker, RunStatus, ToWorker } from '../physics/protocol';
+import type { CollisionEvent, FromWorker, RunStatus, ToWorker } from '../physics/protocol';
 import { emptyRunStatus } from '../traffic/runScore';
 import { extrapolateTrafficCars, unpackTrafficCars, type TrafficCar } from '../traffic/traffic';
 
@@ -8,6 +8,8 @@ import { extrapolateTrafficCars, unpackTrafficCars, type TrafficCar } from '../t
 export class PhysicsClient {
   readonly state: CarState = createState();
   run: RunStatus = emptyRunStatus();
+  /** Ring 8 event tabrakan terakhir dari worker (Fase 6.1). */
+  collisions: CollisionEvent[] = [];
   private snap: Float64Array = new Float64Array(SNAPSHOT_LENGTH);
   private readonly latestTraffic: TrafficCar[] = [];
   private readonly renderTraffic: TrafficCar[] = [];
@@ -17,13 +19,14 @@ export class PhysicsClient {
 
   constructor() {
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => {
-      const { data, steps, traffic, trafficTimeMs, run } = e.data;
+      const { data, steps, traffic, trafficTimeMs, run, collisions } = e.data;
       unpackState(data, this.state);
       this.snap = data;
       this.steps = steps;
       unpackTrafficCars(traffic, this.latestTraffic);
       this.trafficTimeMs = trafficTimeMs;
       this.run = run;
+      this.collisions = collisions ?? [];
     };
   }
 
@@ -50,5 +53,8 @@ export class PhysicsClient {
   }
   setNpcPassThrough(enabled: boolean): void {
     this.post({ type: 'npcPassThrough', enabled });
+  }
+  setSlowmo(enabled: boolean): void {
+    this.post({ type: 'slowmo', enabled });
   }
 }

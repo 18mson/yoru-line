@@ -10,3 +10,17 @@ describe('opsi tembus NPC', () => {
     expect(uiStore.getState().npcPassThrough).toBe(false);
   });
 });
+
+describe('toggle feedback tabrakan (Fase 6.2)', () => {
+  it('shake dan flash default nyala dan bisa dimatikan terpisah', () => {
+    expect(uiStore.getState().cameraShake).toBe(true);
+    expect(uiStore.getState().cameraFlash).toBe(true);
+    uiStore.getState().toggleCameraShake();
+    expect(uiStore.getState().cameraShake).toBe(false);
+    expect(uiStore.getState().cameraFlash).toBe(true);
+    uiStore.getState().toggleCameraShake();
+    uiStore.getState().toggleCameraFlash();
+    expect(uiStore.getState().cameraFlash).toBe(false);
+    uiStore.getState().toggleCameraFlash();
+  });
+});

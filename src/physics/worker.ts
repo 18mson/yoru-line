@@ -1,12 +1,54 @@
 import { PHYSICS_DT, Simulation } from './sim';
-import { SLICE_START, collideSlice500 } from '../road/slice500';
+import { SLICE_START, collideSlice500, emptyWallContact } from '../road/slice500';
 import { RoadSpline, collideSpline } from '../road/spline';
 import { TrafficManager, packTrafficCars } from '../traffic/traffic';
 import { collideTraffic } from '../traffic/collision';
+import { collisionKindFor, pushCollisionEvent, snapshotCollisionRing } from '../traffic/collisionEvents';
 import { RunTracker } from '../traffic/runScore';
-import type { FromWorker, ToWorker } from './protocol';
+import type { CollisionEvent, CollisionKind, FromWorker, ToWorker } from './protocol';
 
 const ORIGIN_THRESHOLD = 2000;
+/** Fase 6.2: slow-motion hanya untuk crash, diterapkan di worker agar fisika & render sinkron. */
+const SLOWMO_DURATION_S = 0.6;
+const SLOWMO_SCALE = 0.35;
+const SCRAPE_EVENT_INTERVAL_S = 0.12;
+const IMPACT_EVENT_INTERVAL_S = 0.3;
+let slowmoRemaining = 0;
+let slowmoEnabled = true;
+let collisionSeq = 0;
+const collisionRing: CollisionEvent[] = [];
+const wallContact = emptyWallContact();
+let wallEventTimer = 0;
+const carEventTimers = new Map<number, number>();
+
+function emitCollision(
+  kind: CollisionKind,
+  target: 'car' | 'wall',
+  x: number,
+  z: number,
+  nx: number,
+  nz: number,
+  impactKmh: number,
+  slideKmh: number,
+  carId: number,
+  triggerSlowmo: boolean,
+): void {
+  pushCollisionEvent(collisionRing, {
+    seq: ++collisionSeq,
+    kind,
+    target,
+    x,
+    z,
+    nx,
+    nz,
+    impactKmh,
+    slideKmh,
+    carId,
+    originX: sim.originX,
+    originZ: sim.originZ,
+  });
+  if (triggerSlowmo && slowmoEnabled) slowmoRemaining = SLOWMO_DURATION_S;
+}
 // Setelah crash, input pemain dikunci dan mobil direm otomatis (tanpa setir) sampai berhenti;
 // popup Akhir Run di main thread baru muncul setelah mobil tenang.
 const CRASH_INPUT = { thr: 0, brk: 1, steer: 0, hand: 0 };
@@ -30,6 +72,10 @@ function resetTraffic(playerS: number): void {
   currentPlayerS = playerS;
   tracker.reset();
   contactCooldown.clear();
+  collisionRing.length = 0;
+  wallEventTimer = 0;
+  carEventTimers.clear();
+  slowmoRemaining = 0;
 }
 
 const sim = new Simulation(SLICE_START, (S) => {
@@ -37,12 +83,12 @@ const sim = new Simulation(SLICE_START, (S) => {
   let playerD: number;
   let splineSample: { tx: number; tz: number; nx: number; nz: number } | null = null;
   if (!roadEnabled) {
-    collideSlice500(S);
+    collideSlice500(S, undefined, wallContact);
     playerS = S.z;
     playerD = S.x;
   } else {
     while (hintS + 750 > spline.totalLength) spline.appendChunk();
-    hintS = collideSpline(S, spline, hintS);
+    hintS = collideSpline(S, spline, hintS, undefined, wallContact);
     const proj = spline.project(S.x, S.z, hintS);
     hintS = proj.s;
     playerS = proj.s;
@@ -50,6 +96,28 @@ const sim = new Simulation(SLICE_START, (S) => {
     splineSample = proj.sample;
   }
   currentPlayerS = playerS;
+
+  wallEventTimer = Math.max(0, wallEventTimer - PHYSICS_DT);
+  if (wallContact.hit) {
+    const kind = collisionKindFor(wallContact.impactKmh);
+    if (wallEventTimer <= 0) {
+      wallEventTimer = kind === 'scrape' ? SCRAPE_EVENT_INTERVAL_S : IMPACT_EVENT_INTERVAL_S;
+      const crashedBefore = tracker.crashed;
+      if (kind === 'crash' && !crashedBefore) tracker.recordCollision(true, wallContact.impactKmh, -1);
+      emitCollision(
+        kind,
+        'wall',
+        wallContact.x,
+        wallContact.z,
+        wallContact.nx,
+        wallContact.nz,
+        wallContact.impactKmh,
+        wallContact.slideKmh,
+        -1,
+        kind === 'crash' && !crashedBefore,
+      );
+    }
+  }
   // Kecepatan pemain dalam koordinat jalan: sepanjang +s dan lateral +d.
   const psi = S.psi;
   const pvx = S.u * Math.sin(psi) + S.v * Math.cos(psi);
@@ -63,6 +131,11 @@ const sim = new Simulation(SLICE_START, (S) => {
     if (next <= 0) contactCooldown.delete(id);
     else contactCooldown.set(id, next);
   }
+  for (const [id, t] of carEventTimers) {
+    const next = t - PHYSICS_DT;
+    if (next <= 0) carEventTimers.delete(id);
+    else carEventTimers.set(id, next);
+  }
 
   // Tabrakan fisik tetap dihitung walau run sudah berakhir, supaya mobil yang masih
   // meluncur tidak menembus NPC. Status run hanya dicatat sampai crash pertama.
@@ -73,9 +146,31 @@ const sim = new Simulation(SLICE_START, (S) => {
       spline: roadEnabled ? spline : undefined,
     });
     if (res.hit) tracker.markContact(res.carId);
-    if (res.hit && res.carId !== null && !contactCooldown.has(res.carId)) {
-      contactCooldown.set(res.carId, 0.35);
-      tracker.recordCollision(res.hard, res.impactKmh, res.carId);
+    const crashedBefore = tracker.crashed;
+    const newContact = res.hit && res.carId !== null && !contactCooldown.has(res.carId);
+    if (newContact) {
+      contactCooldown.set(res.carId!, 0.35);
+      tracker.recordCollision(res.hard, res.impactKmh, res.carId!);
+    }
+    const crashTriggered = newContact && !crashedBefore && tracker.crashed;
+    for (const ct of res.contacts) {
+      const kind = collisionKindFor(ct.impactKmh);
+      const timer = carEventTimers.get(ct.carId) ?? 0;
+      if (timer > 0) continue;
+      carEventTimers.set(ct.carId, kind === 'scrape' ? SCRAPE_EVENT_INTERVAL_S : IMPACT_EVENT_INTERVAL_S);
+      const newCrash = crashTriggered && ct.hard;
+      emitCollision(
+        kind,
+        'car',
+        ct.x,
+        ct.z,
+        ct.nx,
+        ct.nz,
+        ct.impactKmh,
+        ct.slideKmh,
+        ct.carId,
+        newCrash,
+      );
     }
   }
   tracker.update(PHYSICS_DT, S, trafficMgr.cars, {
@@ -133,15 +228,21 @@ ctx.onmessage = (e) => {
     trafficMgr.setDensity(trafficSame, trafficOpp, currentPlayerS);
   } else if (m.type === 'npcPassThrough') {
     npcPassThrough = m.enabled;
+  } else if (m.type === 'slowmo') {
+    slowmoEnabled = m.enabled;
+    if (!slowmoEnabled) slowmoRemaining = 0;
   }
 };
 
 // Jam sendiri di worker: fisika tetap jalan walau thread utama sibuk merender.
 setInterval(() => {
   const now = performance.now();
-  if (tracker.crashed) sim.input = { ...CRASH_INPUT };
-  sim.advance((now - last) / 1000);
+  const rawDt = (now - last) / 1000;
   last = now;
+  if (tracker.crashed) sim.input = { ...CRASH_INPUT };
+  const slowmo = slowmoRemaining > 0;
+  if (slowmo) slowmoRemaining = Math.max(0, slowmoRemaining - rawDt);
+  sim.advance(rawDt * (slowmo ? SLOWMO_SCALE : 1));
   if (roadEnabled && Math.hypot(sim.state.x, sim.state.z) > ORIGIN_THRESHOLD) {
     const dx = Math.round(sim.state.x);
     const dz = Math.round(sim.state.z);
@@ -158,6 +259,7 @@ setInterval(() => {
     // State traffic berasal dari akhir langkah terakhir, bukan waktu dinding `now`.
     trafficTimeMs: performance.timeOrigin + now - sim.pendingSeconds * 1000,
     run: tracker.snapshot(),
+    collisions: snapshotCollisionRing(collisionRing),
   };
   ctx.postMessage(msg, [data.buffer, traffic.buffer]);
 }, 4);

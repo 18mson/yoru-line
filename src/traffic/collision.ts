@@ -53,6 +53,20 @@ export interface TrafficCollisionContext {
   hardCrashKmh?: number;
 }
 
+export interface TrafficContact {
+  carId: number;
+  /** Titik kontak dunia (x, z). */
+  x: number;
+  z: number;
+  /** Normal satuan yang mendorong pemain menjauh dari NPC. */
+  nx: number;
+  nz: number;
+  impactKmh: number;
+  /** Kecepatan relatif tangensial (geser) saat kontak, km/jam. */
+  slideKmh: number;
+  hard: boolean;
+}
+
 export interface TrafficCollisionResult {
   hit: boolean;
   hard: boolean;
@@ -60,6 +74,8 @@ export interface TrafficCollisionResult {
   impactKmh: number;
   /** ID mobil NPC yang bertabrakan (bila ada). */
   carId: number | null;
+  /** Semua kontak pada langkah ini (bisa lebih dari satu NPC). */
+  contacts: TrafficContact[];
 }
 
 interface BodyPose {
@@ -303,7 +319,7 @@ function resolveHit(
   spec: CarSpec,
   spline: RoadSpline | undefined,
   hardCrashKmh: number,
-): number {
+): { impactKmh: number; slideKmh: number } {
   const massA = spec.mass;
   const massB = TRAFFIC_MASS_KG[car.modelId] ?? 1400;
   const invMA = 1 / massA;
@@ -330,6 +346,7 @@ function resolveHit(
   const { nx, nz, penetration } = h;
   const vn = rvx * nx + rvz * nz;
   const impactKmh = Math.max(0, vn) * 3.6;
+  const slideKmh = Math.abs(rvx * -nz + rvz * nx) * 3.6;
   const hard = impactKmh >= hardCrashKmh;
 
   if (vn > 1e-6) {
@@ -387,7 +404,7 @@ function resolveHit(
     car.toD += bdx;
   }
 
-  return impactKmh;
+  return { impactKmh, slideKmh };
 }
 
 /**
@@ -411,6 +428,7 @@ export function collideTraffic(
   let maxImpact = 0;
   let maxCarId: number | null = null;
   let hardCarId: number | null = null;
+  const contacts: TrafficContact[] = [];
 
   for (const car of cars) {
     if (Math.abs(car.s - ctx.playerS) >= COLLISION_BROADPHASE_S) continue;
@@ -420,7 +438,7 @@ export function collideTraffic(
     if (!h) continue;
 
     hit = true;
-    const impact = resolveHit(S, car, pose, h, spec, spline, hardCrashKmh);
+    const { impactKmh: impact, slideKmh } = resolveHit(S, car, pose, h, spec, spline, hardCrashKmh);
     if (impact >= hardCrashKmh) {
       hard = true;
       hardCarId = car.id;
@@ -429,6 +447,17 @@ export function collideTraffic(
       maxImpact = impact;
       maxCarId = car.id;
     }
+    contacts.push({
+      carId: car.id,
+      x: h.contactX,
+      z: h.contactZ,
+      // h.nx/nz dari pemain ke NPC; dorongan terhadap pemain berlawanan arah.
+      nx: -h.nx,
+      nz: -h.nz,
+      impactKmh: impact,
+      slideKmh,
+      hard: impact >= hardCrashKmh,
+    });
   }
 
   return {
@@ -436,5 +465,6 @@ export function collideTraffic(
     hard,
     impactKmh: maxImpact,
     carId: hardCarId ?? maxCarId,
+    contacts,
   };
 }

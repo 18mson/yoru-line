@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { MANIFEST } from '../assets/manifest.data';
 import { DEFAULT_SPEC, DEFAULT_TUNING, createState, stepCar } from '../physics/car';
 import {
-  HIGHWAY, OUTER_BARRIER_X, SLICE_START, carCornerXs, collideSlice500, leftLaneCenterX, rightLaneCenterX,
+  HIGHWAY, OUTER_BARRIER_X, SLICE_START, carCornerXs, collideSlice500, emptyWallContact, leftLaneCenterX, rightLaneCenterX,
 } from './slice500';
 
 const DT = 1 / 240;
@@ -48,6 +49,27 @@ describe('road/slice500', () => {
       }
     }
   }
+
+  it('collideSlice500 mengisi out-param kontak tembok (normal ke dalam, impact & geser)', () => {
+    const contact = emptyWallContact();
+    const halfL = MANIFEST['car.player'].size[2] * 0.5;
+    const S = createState(OUTER_BARRIER_X - halfL + 0.05, 50, Math.PI / 2);
+    S.u = 20;
+    collideSlice500(S, DEFAULT_SPEC, contact);
+    expect(contact.hit).toBe(true);
+    expect(contact.nx).toBeCloseTo(-1, 6);
+    expect(contact.nz).toBeCloseTo(0, 6);
+    expect(contact.impactKmh).toBeCloseTo(72, 3);
+    expect(contact.slideKmh).toBeGreaterThanOrEqual(0);
+    expect(contact.x).toBeCloseTo(OUTER_BARRIER_X + 0.05, 3);
+    expect(Number.isFinite(contact.z)).toBe(true);
+
+    // Tanpa kontak, out-param di-reset (tidak membawa sisa langkah sebelumnya).
+    const clear = createState(6.325, 50, 0);
+    collideSlice500(clear, DEFAULT_SPEC, contact);
+    expect(contact.hit).toBe(false);
+    expect(contact.impactKmh).toBe(0);
+  });
 
   it('mundur dan berputar di dekat median & guardrail tidak menembus batas', () => {
     for (const wall of ['median', 'guardrail'] as const) {
