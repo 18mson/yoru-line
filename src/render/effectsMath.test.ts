@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   RAIN_FALL_SPEED,
   RAIN_LIGHT_RADIUS,
+  SPLASH_FWD_MIN,
+  SPLASH_FWD_RANGE,
+  SPLASH_LATERAL_HALF,
   clamp01,
   clampSprayIntensity,
   motionBlurSpeedFactor,
@@ -9,6 +12,8 @@ import {
   rainLightFactor,
   rainStreakVector,
   smoothstepRange,
+  splashFade,
+  splashOffset,
   sprayEmissionRate,
   sprayStrength,
 } from './effectsMath';
@@ -96,6 +101,31 @@ describe('render/effectsMath', () => {
     expect(turned.x).toBeLessThan(0);
     expect(turned.z).toBeCloseTo(0, 6);
     expect(Math.abs(turned.x)).toBeGreaterThan(0.5);
+  });
+
+  it('splashOffset: selalu di depan kamera (bukan tepat di lensa) dengan lateral simetris', () => {
+    const min = splashOffset(0, 0);
+    const max = splashOffset(1, 1);
+    const mid = splashOffset(0.5, 0.5);
+    expect(min.forward).toBe(SPLASH_FWD_MIN);
+    expect(max.forward).toBeCloseTo(SPLASH_FWD_MIN + SPLASH_FWD_RANGE, 9);
+    expect(mid.forward).toBeCloseTo(SPLASH_FWD_MIN + SPLASH_FWD_RANGE * 0.5, 9);
+    expect(min.lateral).toBe(-SPLASH_LATERAL_HALF);
+    expect(max.lateral).toBe(SPLASH_LATERAL_HALF);
+    expect(mid.lateral).toBeCloseTo(0, 9);
+    // Nilai acak di luar 0..1 tetap dijepit.
+    expect(splashOffset(-1, 2).forward).toBe(SPLASH_FWD_MIN);
+    expect(splashOffset(-1, 2).lateral).toBe(SPLASH_LATERAL_HALF);
+  });
+
+  it('splashFade: meredup cepat, nol setelah umur habis, mengikuti redaman terowongan', () => {
+    expect(splashFade(0)).toBeCloseTo(0.34, 9);
+    expect(splashFade(0.5)).toBeCloseTo(0.34 / 8, 9);
+    expect(splashFade(1)).toBe(0);
+    expect(splashFade(2)).toBe(0);
+    expect(splashFade(-0.1)).toBe(0);
+    expect(splashFade(0, 0.5)).toBeCloseTo(0.17, 9);
+    expect(splashFade(0.2, 0)).toBe(0);
   });
 
   it('rainLightFactor: 0 di luar radius, 1 di lampu, menurun kuadratik', () => {

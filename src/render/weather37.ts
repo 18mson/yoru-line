@@ -6,6 +6,8 @@ import {
   sprayStrength,
   rainStreakVector,
   rainFallVector,
+  splashFade,
+  splashOffset,
 } from './effectsMath';
 
 /** Fase 4.1: 2500 tetesan dalam kotak yang lebih rapat di sekitar kamera. */
@@ -18,9 +20,9 @@ const RAIN_BOX_Y_MIN = -3;
 const SPRAY_COUNT = 140;
 /** Fase 4.2: pool cipratan NPC (dunia) terpisah dari cipratan pemain. */
 const SPRAY_NPC_COUNT = 320;
-/** Fase 4.3: percikan hujan kecil di aspal dekat kamera. */
+/** Fase 4.3: percikan hujan kecil di aspal dekat kamera (dunia, bukan menempel kamera). */
 const SPLASH_COUNT = 72;
-const SPLASH_RATE = 130;
+const SPLASH_RATE = 160;
 /** Pengali tetap kecerahan cipratan air. */
 const SPRAY_INTENSITY = 0.1;
 /** Pengali terpisah untuk laju pancaran agar lebih tebal di kecepatan tinggi tanpa membuat tiap partikel lebih terang. */
@@ -58,9 +60,9 @@ function makeSplashRing(): THREE.CanvasTexture {
   const g = c.getContext('2d')!;
   const grad = g.createRadialGradient(24, 24, 0, 24, 24, 24);
   grad.addColorStop(0, 'rgba(255,255,255,0)');
-  grad.addColorStop(0.45, 'rgba(255,255,255,0.04)');
-  grad.addColorStop(0.68, 'rgba(255,255,255,0.8)');
-  grad.addColorStop(0.86, 'rgba(255,255,255,0.18)');
+  grad.addColorStop(0.36, 'rgba(255,255,255,0.03)');
+  grad.addColorStop(0.64, 'rgba(255,255,255,0.55)');
+  grad.addColorStop(0.8, 'rgba(255,255,255,0.12)');
   grad.addColorStop(1, 'rgba(255,255,255,0)');
   g.fillStyle = grad;
   g.fillRect(0, 0, 48, 48);
@@ -225,12 +227,13 @@ interface SplashParticle {
   age: number;
   life: number;
   x: number;
+  y: number;
   z: number;
   size: number;
 }
 
-/** Percikan hujan kecil berupa cincin pipih di aspal dekat kamera (ruang lokal mobil). */
-function createSplash(car: THREE.Object3D): {
+/** Percikan hujan berupa cincin pipih di aspal, dipaku di koordinat dunia agar tidak ikut kamera. */
+function createSplash(scene: THREE.Scene): {
   mesh: THREE.InstancedMesh;
   particles: SplashParticle[];
   rnd: () => number;
@@ -256,9 +259,9 @@ function createSplash(car: THREE.Object3D): {
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   const particles: SplashParticle[] = [];
   for (let i = 0; i < SPLASH_COUNT; i++) {
-    particles.push({ alive: false, age: 0, life: 1, x: 0, z: 0, size: 0.3 });
+    particles.push({ alive: false, age: 0, life: 1, x: 0, y: 0, z: 0, size: 0.2 });
   }
-  car.add(mesh);
+  scene.add(mesh);
   return { mesh, particles, rnd };
 }
 
@@ -292,6 +295,8 @@ export interface WeatherUpdate {
   npcs?: readonly TrafficSpraySource[];
   /** Lampu jalan aktif untuk menerangi tetesan hujan (Fase 4.1). */
   lights?: readonly THREE.PointLight[];
+  /** Tinggi aspal di titik dunia (x, z); null = di luar jalan (tidak ada percikan). */
+  groundHeight?: (x: number, z: number) => number | null;
 }
 
 export class Weather37 {
@@ -340,7 +345,7 @@ export class Weather37 {
     this.npcParticles = npcSpray.particles;
     this.npcRnd = npcSpray.rnd;
 
-    const splash = createSplash(car);
+    const splash = createSplash(scene);
     this.splash = splash.mesh;
     this.splashParticles = splash.particles;
     this.splashRnd = splash.rnd;
@@ -466,7 +471,7 @@ export class Weather37 {
     if (this.spray.instanceColor) this.spray.instanceColor.needsUpdate = true;
 
     this.updateNpcSpray(o, dt, rainVis);
-    this.updateSplash(dt, rainVis);
+    this.updateSplash(dt, rainVis, o);
   }
 
   private updateNpcSpray(o: WeatherUpdate, dt: number, rainVis: number): void {
@@ -557,7 +562,7 @@ export class Weather37 {
     if (this.npcSpray.instanceColor) this.npcSpray.instanceColor.needsUpdate = true;
   }
 
-  private updateSplash(dt: number, rainVis: number): void {
+  private updateSplash(dt: number, rainVis: number, o: WeatherUpdate): void {
     const visible = this.rainOn && rainVis > 0.05;
     this.splash.visible = visible;
     if (!visible) {
@@ -566,23 +571,43 @@ export class Weather37 {
       return;
     }
     if (dt > 0) {
+      // Arah pandang kamera diproyeksikan ke bidang XZ; percikan lahir di depan kamera
+      // lalu tetap di titik dunia itu saat kamera/mobil melaju, sehingga terlihat menempel aspal.
+      const dir = tmpSplashDir;
+      o.camera.getWorldDirection(dir);
+      dir.y = 0;
+      if (dir.lengthSq() < 1e-6) dir.set(Math.sin(o.yaw), 0, Math.cos(o.yaw));
+      dir.normalize();
+      const rx = dir.z;
+      const rz = -dir.x;
+      const camX = o.camera.position.x;
+      const camZ = o.camera.position.z;
       this.splashAcc += dt * SPLASH_RATE * (0.55 + 0.45 * rainVis);
       let guard = 0;
       while (this.splashAcc >= 1 && guard++ < 24) {
         this.splashAcc -= 1;
         const slot = this.splashParticles.find((p) => !p.alive);
         if (!slot) break;
+        const off = splashOffset(this.splashRnd(), this.splashRnd());
+        const sx = camX + dir.x * off.forward + rx * off.lateral;
+        const sz = camZ + dir.z * off.forward + rz * off.lateral;
+        // Jangan lahir di bawah bodi mobil (mencegah cincin tembus dari kolong).
+        const cdx = sx - o.car.position.x;
+        const cdz = sz - o.car.position.z;
+        if (cdx * cdx + cdz * cdz < 2.3 * 2.3) continue;
+        const gy = o.groundHeight ? o.groundHeight(sx, sz) : o.car.position.y;
+        if (gy === null) continue;
         slot.alive = true;
         slot.age = 0;
-        slot.life = 0.2 + this.splashRnd() * 0.18;
-        // Ruang lokal mobil: x kiri/kanan, z depan (+Z) dekat kamera s/d ~22 m ke depan.
-        slot.x = (this.splashRnd() * 2 - 1) * 7.5;
-        slot.z = -3 + this.splashRnd() * 25;
-        slot.size = 0.22 + this.splashRnd() * 0.26;
+        slot.life = 0.11 + this.splashRnd() * 0.09;
+        slot.x = sx;
+        slot.y = gy;
+        slot.z = sz;
+        slot.size = 0.13 + this.splashRnd() * 0.13;
       }
     }
     const col = tmpC3;
-    const base = tmpC4.setRGB(0.42, 0.52, 0.7);
+    const base = tmpC4.setRGB(0.36, 0.46, 0.62);
     const pos = tmpV2;
     const scale = tmpS2;
     const qId = tmpQ2.identity();
@@ -601,9 +626,9 @@ export class Weather37 {
         continue;
       }
       const t = p.age / p.life;
-      const fade = Math.pow(1 - t, 2) * 0.55 * rainVis;
-      const s = p.size * (0.35 + t * 1.5);
-      pos.set(p.x, 0.035, p.z);
+      const fade = splashFade(t, rainVis);
+      const s = p.size * (0.55 + t * 1.35);
+      pos.set(p.x, p.y + 0.025, p.z);
       scale.set(s, 1, s);
       tmpM.compose(pos, qId, scale);
       this.splash.setMatrixAt(i, tmpM);
@@ -628,6 +653,7 @@ export class Weather37 {
 
 const tmpQ = new THREE.Quaternion();
 const tmpQ2 = new THREE.Quaternion();
+const tmpSplashDir = new THREE.Vector3();
 const tmpV = new THREE.Vector3();
 const tmpV2 = new THREE.Vector3();
 const tmpS = new THREE.Vector3();

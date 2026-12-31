@@ -70,6 +70,15 @@ async function main(): Promise<void> {
   car.add(playerShadow);
   scene.add(car);
   const weather = new Weather37(scene, car);
+  const splashGroundHeight = (gx: number, gz: number): number | null => {
+    const proj = world.projectSpline(gx, gz);
+    if (proj) {
+      const ad = Math.abs(proj.d);
+      if (ad < 0.7 || ad > OUTER_BARRIER_X - 0.4) return null;
+      return proj.sample.y;
+    }
+    return Math.abs(gx) < OUTER_BARRIER_X - 0.4 ? 0 : null;
+  };
   const collisionSparks = new CollisionSparks(scene);
   const collisionFeedback = new CollisionFeedback();
   const impactFlashEl = $<HTMLElement>('impactFlash');
@@ -829,6 +838,7 @@ async function main(): Promise<void> {
       tunnelBlend: world.getTunnelBlend(),
       npcs: trafficSpraySources,
       lights: world.getStreetLights(),
+      groundHeight: splashGroundHeight,
     });
     if (!bench) collisionSparks.update(el, cam.position);
     const motionBlurStrength = motionBlurSpeedFactor(Math.abs(S.u) * 3.6) * 0.35;

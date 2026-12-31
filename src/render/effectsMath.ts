@@ -35,6 +35,26 @@ export function sprayEmissionRate(kmh: number, intensity = SPRAY_INTENSITY_DEFAU
   return (26 + 110 * sprayStrength(kmh)) * clampSprayIntensity(intensity);
 }
 
+/** Area spawn percikan hujan di aspal di depan kamera (meter, bidang XZ). */
+export const SPLASH_FWD_MIN = 2.6;
+export const SPLASH_FWD_RANGE = 21.5;
+export const SPLASH_LATERAL_HALF = 6.5;
+
+/** Offset percikan dari kamera: maju searah pandang + geser kiri/kanan. */
+export function splashOffset(u: number, v: number): { forward: number; lateral: number } {
+  return {
+    forward: SPLASH_FWD_MIN + clamp01(u) * SPLASH_FWD_RANGE,
+    lateral: (clamp01(v) * 2 - 1) * SPLASH_LATERAL_HALF,
+  };
+}
+
+/** Opasitas percikan aspal pada umur t = age/life (0..1); memudar cepat, nol di luar rentang. */
+export function splashFade(t: number, rainVis = 1): number {
+  if (!(t >= 0) || t >= 1) return 0;
+  const inv = 1 - t;
+  return inv * inv * inv * 0.34 * clamp01(rainVis);
+}
+
 /** Laju jatuh hujan (satuan dunia per detik) sebelum dikali variasi kecepatan tiap tetes. */
 export const RAIN_FALL_SPEED = 18;
 
