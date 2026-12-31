@@ -1,5 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { TRAFFIC_MODEL_IDS, TRAFFIC_ZONE, TrafficManager, laneCenterD } from './traffic';
+import { MANIFEST } from '../assets/manifest.data';
+import {
+  TRAFFIC_MODEL_IDS, TRAFFIC_PACK_STRIDE, TRAFFIC_ZONE, TrafficManager, extrapolateTrafficCars, laneCenterD,
+  packTrafficCars, unpackTrafficCars, type TrafficCar,
+} from './traffic';
+
+const [PLAYER_W, , PLAYER_L] = MANIFEST['car.player'].size;
+
+/** Jarak bersih pemain–NPC pada koridor lateral yang sama; Infinity bila tidak sejajar. */
+function playerGap(c: TrafficCar, playerS: number, playerD: number): number {
+  const lat = Math.abs(c.d - playerD) - (c.halfW + PLAYER_W * 0.5);
+  if (lat >= 0) return Infinity;
+  const lon = Math.abs(c.s - playerS) - (c.halfL + PLAYER_L * 0.5);
+  return Math.max(lon, 0);
+}
+
+function minPlayerGap(tm: TrafficManager, playerS: number, playerD: number): number {
+  let best = Infinity;
+  for (const c of tm.cars) best = Math.min(best, playerGap(c, playerS, playerD));
+  return best;
+}
 
 function assertNoOverlap(tm: TrafficManager): void {
   for (let i = 0; i < tm.cars.length; i++) {
@@ -83,6 +103,148 @@ describe('TrafficManager (Langkah 5.1)', () => {
     // Pastikan ada NPC searah yang sudah respawn dari belakang (relS < 0) dan menyalip
     const passedOrBehind = tm.cars.some((c) => c.dir === 1 && c.s < playerS);
     expect(passedOrBehind).toBe(true);
+  });
+
+  it('pack/unpack state traffic bolak-balik dan memakai ulang objek tujuan', () => {
+    const tm = new TrafficManager({ seed: 77, sameDirCount: 5, oppDirCount: 2 }, 40);
+    tm.cars[0].braking = true;
+    tm.cars[1].blinker = -1;
+    tm.cars[2].laneChangeProgress = 0.4;
+    const buf = packTrafficCars(tm.cars);
+    expect(buf.length).toBe(tm.cars.length * TRAFFIC_PACK_STRIDE);
+
+    const out: TrafficCar[] = [];
+    unpackTrafficCars(buf, out);
+    expect(out).toEqual(tm.cars);
+
+    const first = out[0];
+    const tm2 = new TrafficManager({ seed: 77, sameDirCount: 3, oppDirCount: 1 }, 40);
+    const buf2 = packTrafficCars(tm2.cars);
+    unpackTrafficCars(buf2, out);
+    expect(out.length).toBe(tm2.cars.length);
+    expect(out[0]).toBe(first);
+    expect(out).toEqual(tm2.cars);
+  });
+
+  it('ekstrapolasi traffic ke waktu render menggeser s sesuai arah & kecepatan, objek dipakai ulang', () => {
+    const tm = new TrafficManager({ seed: 11, sameDirCount: 2, oppDirCount: 1 }, 40);
+    const same = tm.cars[0];
+    const opp = tm.cars.find((c) => c.dir === -1)!;
+    same.s = 100; same.v = 25; same.braking = true;
+    opp.s = 200; opp.v = -20; opp.blinker = 1;
+
+    const out: TrafficCar[] = [];
+    extrapolateTrafficCars(tm.cars, out, 0.012);
+    expect(out.length).toBe(tm.cars.length);
+    expect(out[0].s).toBeCloseTo(100 + 25 * 0.012, 9);
+    expect(out[0].braking).toBe(true);
+    expect(out[0].d).toBe(same.d);
+    const oppOut = out.find((c) => c.id === opp.id)!;
+    expect(oppOut.s).toBeCloseTo(200 - 20 * 0.012, 9);
+    expect(oppOut.blinker).toBe(1);
+
+    const first = out[0];
+    extrapolateTrafficCars(tm.cars, out, 0.016);
+    expect(out[0]).toBe(first);
+    expect(out[0].s).toBeCloseTo(100 + 25 * 0.016, 9);
+
+    extrapolateTrafficCars([], out, 0.016);
+    expect(out.length).toBe(0);
+  });
+
+  it('NPC menghindari pemain yang berhenti: melambat, menyalakan sein dulu, lalu pindah lajur tanpa menabrak', () => {
+    const tm = new TrafficManager({ seed: 1, sameDirCount: 1, oppDirCount: 0 }, 0);
+    const c = tm.cars[0];
+    c.lane = 1; c.targetLane = 1; c.d = laneCenterD(1, 1); c.fromD = c.d; c.toD = c.d;
+    c.s = 100; c.v = 25; c.targetSpeed = 25;
+    const playerS = 160;
+    const playerD = laneCenterD(1, 1);
+    let minGap = Infinity;
+    let brakeStep = -1;
+    let blinkStep = -1;
+    let moveStep = -1;
+    for (let step = 0; step < 200; step++) {
+      tm.update(0.05, playerS, playerD, 0);
+      minGap = Math.min(minGap, minPlayerGap(tm, playerS, playerD));
+      if (brakeStep < 0 && c.braking) brakeStep = step;
+      if (blinkStep < 0 && c.blinker !== 0) blinkStep = step;
+      if (moveStep < 0 && Math.abs(c.d - laneCenterD(1, 1)) > 0.05) moveStep = step;
+    }
+    expect(minGap).toBeGreaterThan(1);
+    expect(brakeStep).toBeGreaterThanOrEqual(0);
+    expect(blinkStep).toBeGreaterThanOrEqual(0);
+    expect(brakeStep).toBeLessThanOrEqual(blinkStep);
+    // Sein menyala ±1,1 dtk sebelum mulai bergeser lateral.
+    expect(moveStep - blinkStep).toBeGreaterThan(18);
+    expect(c.lane).not.toBe(1);
+    expect(c.s).toBeGreaterThan(playerS);
+  });
+
+  it('pemain berhenti mendadak: NPC mengerem keras dan/atau menghindar tanpa menabrak', () => {
+    const tm = new TrafficManager({ seed: 5, sameDirCount: 1, oppDirCount: 0 }, 0);
+    const c = tm.cars[0];
+    c.lane = 1; c.targetLane = 1; c.d = laneCenterD(1, 1); c.fromD = c.d; c.toD = c.d;
+    c.s = 100; c.v = 25; c.targetSpeed = 25;
+    let playerS = 100 + 40 + c.halfL + PLAYER_L * 0.5;
+    const playerD = laneCenterD(1, 1);
+    let minGap = Infinity;
+    let brakingSteps = 0;
+    let maxDecel = 0;
+    for (let step = 0; step < 240; step++) {
+      const playerV = step < 40 ? 25 : 0;
+      playerS += playerV * 0.05;
+      const before = c.v;
+      tm.update(0.05, playerS, playerD, playerV);
+      minGap = Math.min(minGap, playerGap(c, playerS, playerD));
+      if (c.braking) brakingSteps++;
+      maxDecel = Math.max(maxDecel, (before - c.v) / 0.05);
+    }
+    expect(minGap).toBeGreaterThan(2);
+    expect(brakingSteps).toBeGreaterThan(5);
+    expect(maxDecel).toBeGreaterThan(4);
+  });
+
+  it('NPC terjepit di belakang pemain yang berhenti 2 m di depan: mundur dulu menjauh lalu berhenti aman', () => {
+    const tm = new TrafficManager({ seed: 3, sameDirCount: 3, oppDirCount: 0 }, 0);
+    const [moving, left, right] = tm.cars;
+    for (const [car, lane, s] of [[left, 0, 96], [right, 2, 96], [moving, 1, 100]] as const) {
+      car.lane = lane; car.targetLane = lane;
+      car.d = laneCenterD(1, lane); car.fromD = car.d; car.toD = car.d;
+      car.s = s; car.v = 0; car.targetSpeed = 0;
+    }
+    const playerS = 100 + PLAYER_L * 0.5 + 2 + moving.halfL;
+    const playerD = laneCenterD(1, 1);
+    const startGap = playerGap(moving, playerS, playerD);
+    expect(startGap).toBeCloseTo(2, 5);
+    let sawReverse = false;
+    let minGap = Infinity;
+    let maxGap = 0;
+    for (let step = 0; step < 140; step++) {
+      tm.update(0.05, playerS, playerD, 0);
+      const gap = playerGap(moving, playerS, playerD);
+      minGap = Math.min(minGap, gap);
+      maxGap = Math.max(maxGap, gap);
+      if (moving.v < -0.1) sawReverse = true;
+    }
+    expect(sawReverse).toBe(true);
+    expect(minGap).toBeGreaterThanOrEqual(1.9);
+    expect(maxGap).toBeGreaterThan(startGap + 3);
+    expect(moving.s).toBeLessThan(100);
+  });
+
+  it('pemain diam tidak pernah ditabrak NPC di beberapa seed (5 × 60 dtk)', () => {
+    for (const seed of [2026, 99, 7, 123, 555]) {
+      const tm = new TrafficManager({ seed, sameDirCount: 14, oppDirCount: 4 }, 40);
+      const playerS = 40;
+      const playerD = laneCenterD(1, 1);
+      let minGap = Infinity;
+      for (let step = 0; step < 1200; step++) {
+        tm.update(0.05, playerS, playerD, 0);
+        assertNoOverlap(tm);
+        minGap = Math.min(minGap, minPlayerGap(tm, playerS, playerD));
+      }
+      expect(minGap).toBeGreaterThan(1);
+    }
   });
 
   it('skenario pemain 80 km/jam dan 250 km/jam: spawn sesuai kecepatan relatif, di luar pandangan, & tanpa tumpang tindih', () => {

@@ -2,7 +2,7 @@ import { DEFAULT_SPEC, clamp, type CarSpec, type CarState } from '../physics/car
 import { HIGHWAY, OUTER_BARRIER_X, carCornerXs } from './slice500';
 
 /**
- * Generator & evaluator spline jalan tol datar (Langkah 4.1, murni tanpa three.js).
+ * Generator & evaluator spline jalan tol ber-elevasi halus (Langkah 4.1 + 4.5, murni tanpa three.js).
  *
  * Konvensi koordinat (sama dengan slice500.ts):
  * - s = jarak busur sepanjang garis tengah jalan (m), dimulai dari s = 0 di (0, 0) arah +Z (yaw = 0).
@@ -19,6 +19,21 @@ export const MIN_CURVE_RADIUS = 500;
 export const MAX_CURVE_RADIUS = 950;
 export const CHUNK_LEN = 250;
 export const SAMPLE_STEP = 2.0;
+/** Gradien elevasi maksimum (4%) dan minimum saat chunk ber-elevasi. */
+export const MAX_GRADE = 0.04;
+export const MIN_GRADE = 0.02;
+
+/** Penanda terowongan berkala: chunk 4, 10, 16, ... (satu chunk 250 m tiap 6 chunk). */
+export const TUNNEL_FIRST_CHUNK = 4;
+export const TUNNEL_CHUNK_PERIOD = 6;
+/** Lebar setengah ruang dalam terowongan (sedikit di dalam tepi dek agar tanpa celah/z-fight). */
+export const TUNNEL_HALF_WIDTH = OUTER_BARRIER_X + 0.69;
+export const TUNNEL_WALL_HEIGHT = 4.2;
+export const TUNNEL_ARCH_RISE = 3.4;
+/** Offset lateral lampu strip atap internal (m). */
+export const TUNNEL_LIGHT_LATERAL = 5.8;
+/** Jarak transisi fog/cahaya di sekitar mulut terowongan (m). */
+export const TUNNEL_BLEND_FADE = 20;
 
 export type SegmentKind = 'straight' | 'curve';
 
@@ -29,12 +44,34 @@ export interface SplineSegment {
   s1: number;
   /** Kelengkungan puncak bertanda (1/R, rad/m); >0 belok kanan/kiri sesuai konvensi yaw. */
   peakCurvature: number;
+  /** Gradien elevasi puncak bertanda (dy/ds, tanpa dimensi); 0 = chunk datar. */
+  peakGrade: number;
+  /** True bila chunk ini dibungkus dinding + atap terowongan. */
+  tunnel: boolean;
+}
+
+/** Tinggi langit-langit melengkung terowongan pada offset lateral d (m di atas permukaan jalan). */
+export function tunnelCeilingHeight(d: number): number {
+  const q = Math.min(1, Math.abs(d) / TUNNEL_HALF_WIDTH);
+  return TUNNEL_WALL_HEIGHT + TUNNEL_ARCH_RISE * Math.sqrt(Math.max(0, 1 - q * q));
+}
+
+/** Aturan deterministik segmen terowongan berkala; jalan straightOnly tetap bebas terowongan. */
+export function isTunnelChunk(index: number, straightOnly: boolean): boolean {
+  if (straightOnly || index < TUNNEL_FIRST_CHUNK) return false;
+  return (index - TUNNEL_FIRST_CHUNK) % TUNNEL_CHUNK_PERIOD === 0;
 }
 
 export interface SplineSample {
   s: number;
   x: number;
   z: number;
+  /** Elevasi permukaan jalan di s (m). */
+  y: number;
+  /** Kemiringan dy/ds (tanpa dimensi). */
+  slope: number;
+  /** Sudut pitch jalan atan(slope) (rad). */
+  pitch: number;
   yaw: number;
   tx: number;
   tz: number;
@@ -71,10 +108,21 @@ export function segmentCurvatureAt(seg: SplineSegment, s: number): number {
   return seg.peakCurvature * 0.5 * (1 - Math.cos(2 * Math.PI * t));
 }
 
+/** Gradien elevasi raised-cosine: 0 di batas chunk (C1 kontinu), puncak di tengah. */
+export function segmentGradeAt(seg: SplineSegment, s: number): number {
+  if (seg.peakGrade === 0) return 0;
+  const len = seg.s1 - seg.s0;
+  if (len <= 0) return 0;
+  const t = Math.max(0, Math.min(1, (s - seg.s0) / len));
+  return seg.peakGrade * 0.5 * (1 - Math.cos(2 * Math.PI * t));
+}
+
 export interface RoadSplineOptions {
   seed?: number;
   /** Jika true, seluruh segmen memiliki kelengkungan 0 (ekuivalen jalan lurus slice500). */
   straightOnly?: boolean;
+  /** Profil elevasi Y(s) (Langkah 4.5); default true, false = jalan datar Y = 0. */
+  elevation?: boolean;
   /** Jumlah chunk awal yang di-generate (masing-masing CHUNK_LEN = 250 m). */
   initialChunks?: number;
 }
@@ -86,10 +134,12 @@ export interface RoadSplineOptions {
 export class RoadSpline {
   readonly seed: number;
   readonly straightOnly: boolean;
+  readonly elevation: boolean;
   readonly segments: SplineSegment[] = [];
   private readonly samples: SplineSample[] = [];
   private curX = 0;
   private curZ = 0;
+  private curY = 0;
   private curYaw = 0;
   private curS = 0;
   private lastDir = 1;
@@ -99,8 +149,9 @@ export class RoadSpline {
   constructor(opts: RoadSplineOptions = {}) {
     this.seed = opts.seed ?? 2026;
     this.straightOnly = opts.straightOnly ?? false;
+    this.elevation = opts.elevation ?? true;
     this.samples.push({
-      s: 0, x: 0, z: 0, yaw: 0, tx: 0, tz: 1, nx: 1, nz: 0, curvature: 0,
+      s: 0, x: 0, z: 0, y: 0, slope: 0, pitch: 0, yaw: 0, tx: 0, tz: 1, nx: 1, nz: 0, curvature: 0,
     });
     const count = opts.initialChunks ?? 8;
     for (let i = 0; i < count; i++) this.appendChunk();
@@ -149,7 +200,19 @@ export class RoadSpline {
       s0: this.curS,
       s1: this.curS + CHUNK_LEN,
       peakCurvature,
+      peakGrade: 0,
+      tunnel: false,
     };
+    // Profil elevasi: chunk 0 datar (spawn bersih); setelahnya acak naik/turun landai.
+    // Cenderung kembali ke 0 agar elevasi tidak melayang jauh setelah puluhan km.
+    const tunnel = isTunnelChunk(index, this.straightOnly);
+    // Terowongan selalu datar agar tidak berada di transisi elevasi curam.
+    if (this.elevation && !this.straightOnly && !tunnel && index > 0 && rnd() < 0.75) {
+      const mag = MIN_GRADE + rnd() * (MAX_GRADE - MIN_GRADE);
+      const sign = this.curY > 6 ? -1 : this.curY < -6 ? 1 : rnd() < 0.5 ? -1 : 1;
+      seg.peakGrade = sign * mag;
+    }
+    seg.tunnel = tunnel;
     this.segments.push(seg);
 
     // Integrasi RK4 tiap SAMPLE_STEP (2 m) supaya drift posisi/sudut sangat kecil
@@ -163,6 +226,9 @@ export class RoadSpline {
       const k1 = segmentCurvatureAt(seg, sA);
       const k2 = segmentCurvatureAt(seg, sM);
       const k4 = segmentCurvatureAt(seg, sB);
+      const g1 = segmentGradeAt(seg, sA);
+      const g2 = segmentGradeAt(seg, sM);
+      const g4 = segmentGradeAt(seg, sB);
 
       const y1 = this.curYaw;
       const y2 = y1 + 0.5 * ds * k1;
@@ -172,12 +238,16 @@ export class RoadSpline {
       this.curX += (ds / 6) * (Math.sin(y1) + 2 * Math.sin(y2) + 2 * Math.sin(y3) + Math.sin(y4));
       this.curZ += (ds / 6) * (Math.cos(y1) + 2 * Math.cos(y2) + 2 * Math.cos(y3) + Math.cos(y4));
       this.curYaw += (ds / 6) * (k1 + 4 * k2 + k4);
+      this.curY += (ds / 6) * (g1 + 4 * g2 + g4);
       this.curS = sB;
 
       this.samples.push({
         s: this.curS,
         x: this.curX,
         z: this.curZ,
+        y: this.curY,
+        slope: g4,
+        pitch: Math.atan(g4),
         yaw: this.curYaw,
         tx: Math.sin(this.curYaw),
         tz: Math.cos(this.curYaw),
@@ -199,10 +269,27 @@ export class RoadSpline {
     const a = this.samples[i0];
     const b = this.samples[i0 + 1];
     const yaw = a.yaw + (b.yaw - a.yaw) * t;
+    // Hermite kubik untuk elevasi memakai slope ujung agar y(s) tetap C1.
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const h = SAMPLE_STEP;
+    const y =
+      (2 * t3 - 3 * t2 + 1) * a.y +
+      (t3 - 2 * t2 + t) * h * a.slope +
+      (-2 * t3 + 3 * t2) * b.y +
+      (t3 - t2) * h * b.slope;
+    const slope =
+      ((6 * t2 - 6 * t) * a.y +
+        (3 * t2 - 4 * t + 1) * h * a.slope +
+        (-6 * t2 + 6 * t) * b.y +
+        (3 * t2 - 2 * t) * h * b.slope) / h;
     return {
       s: clampedS,
       x: a.x + (b.x - a.x) * t,
       z: a.z + (b.z - a.z) * t,
+      y,
+      slope,
+      pitch: Math.atan(slope),
       yaw,
       tx: Math.sin(yaw),
       tz: Math.cos(yaw),
@@ -210,6 +297,46 @@ export class RoadSpline {
       nz: -Math.sin(yaw),
       curvature: a.curvature + (b.curvature - a.curvature) * t,
     };
+  }
+
+  /**
+   * Faktor interior terowongan pada posisi s: 0 di luar, 1 di dalam, dengan transisi
+   * smoothstep selebar 2*fade di sekitar mulut masuk/keluar (0,5 tepat di bidang portal).
+   */
+  tunnelBlendAt(s: number, fade = TUNNEL_BLEND_FADE): number {
+    if (fade <= 0) {
+      for (const seg of this.segments) {
+        if (seg.tunnel && s >= seg.s0 && s <= seg.s1) return 1;
+      }
+      return 0;
+    }
+    const smooth = (x: number) => {
+      const t = Math.max(0, Math.min(1, x));
+      return t * t * (3 - 2 * t);
+    };
+    let best = 0;
+    let runStart = -1;
+    let runEnd = -1;
+    const evalRun = () => {
+      const enter = smooth((s - runStart + fade) / (2 * fade));
+      const exit = 1 - smooth((s - runEnd + fade) / (2 * fade));
+      return enter * exit;
+    };
+    for (const seg of this.segments) {
+      if (!seg.tunnel) continue;
+      if (runStart < 0) {
+        runStart = seg.s0;
+        runEnd = seg.s1;
+      } else if (seg.s0 <= runEnd + 1e-6) {
+        runEnd = seg.s1;
+      } else {
+        best = Math.max(best, evalRun());
+        runStart = seg.s0;
+        runEnd = seg.s1;
+      }
+    }
+    if (runStart >= 0) best = Math.max(best, evalRun());
+    return best;
   }
 
   /**

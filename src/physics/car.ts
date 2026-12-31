@@ -120,8 +120,15 @@ export function stepCar(
 
   const ratio = spec.gears[S.gear] * spec.finalDrive;
   const rear = (S.w[2] + S.w[3]) / 2;
-  S.rpm = clamp(Math.abs(rear * ratio) * 9.549, 1000, 7800);
+  // Putaran mesin hanya mengikuti roda saat roda berputar searah gigi terpilih. Jika roda
+  // berputar berlawanan (mis. meluncur mundur di gigi maju setelah tergelincir), kopling slip
+  // dan mesin jatuh ke idle; mesin tidak boleh "ikut mundur" lalu mendorong mobil mundur.
+  const wheelRpm = rear * ratio * 9.549;
+  S.rpm = clamp(wheelRpm, 1000, 7800);
   S.cool -= dt;
+  // Meluncur mundur di gigi maju: paksa gigi 1 segera agar gas memulihkan arah maju dan
+  // indikator tidak pernah menunjukkan gigi 2-3 saat mobil bergerak mundur.
+  if (t.auto && S.gear > 1 && S.u < -0.5) { S.gear = 1; S.cool = 0.3; }
   if (t.auto && S.gear > 0 && S.cool < 0) {
     if (S.rpm > 7000 && S.gear < 6) { S.gear++; S.cool = 0.5; }
     else if (S.rpm < 3200 && S.gear > 1) { S.gear--; S.cool = 0.5; }
@@ -137,7 +144,18 @@ export function stepCar(
   const torque = (340 - 150 * x * x) * t.power;
   let drive = (thr * torque * ratio * 0.9) / 2;
   if (S.rpm >= 7800) drive = 0;
-  if (!inp.thr && S.rpm > 1100) drive = (-S.rpm * 0.006 * ratio) / 2;
+  if (!inp.thr) {
+    if (wheelRpm < -1) {
+      // Roda berputar berlawanan arah gigi (mis. meluncur mundur di gigi maju): mesin
+      // terseret mundur. Seret kompresi diperkuat dan tetap bekerja sampai kecepatan rendah
+      // agar mobil tidak meluncur mundur lama di gigi maju.
+      const brakeRpm = clamp(-wheelRpm, 1000, 7800);
+      drive = (-Math.sign(rear) * brakeRpm * 5 * 0.006 * Math.abs(ratio)) / 2;
+    } else if (wheelRpm > 1100) {
+      // Engine braking normal searah gigi: melawan putaran roda.
+      drive = (-Math.sign(rear) * clamp(wheelRpm, 1000, 7800) * 0.006 * Math.abs(ratio)) / 2;
+    }
+  }
 
   const down = 0.3 * S.u * S.u;
   const hL = (M * S.pitch * 0.5) / wheelbase;

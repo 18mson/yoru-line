@@ -24,6 +24,11 @@ export class InputController {
     addEventListener('blur', () => { this.keys = {}; });
   }
 
+  /** -1 = J (kamera ke sisi kiri mobil), +1 = L (sisi kanan), 0 = tidak ditekan. */
+  sideView(): number {
+    return (this.keys.KeyL ? 1 : 0) - (this.keys.KeyJ ? 1 : 0);
+  }
+
   read(): Input {
     const k = (a: string, b: string) => (this.keys[a] || this.keys[b] ? 1 : 0);
     let thr = k('KeyW', 'ArrowUp'), brk = k('KeyS', 'ArrowDown');

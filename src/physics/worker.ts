@@ -1,21 +1,82 @@
-import { Simulation } from './sim';
+import { PHYSICS_DT, Simulation } from './sim';
 import { SLICE_START, collideSlice500 } from '../road/slice500';
 import { RoadSpline, collideSpline } from '../road/spline';
+import { TrafficManager, packTrafficCars } from '../traffic/traffic';
+import { collideTraffic } from '../traffic/collision';
+import { RunTracker } from '../traffic/runScore';
 import type { FromWorker, ToWorker } from './protocol';
 
 const ORIGIN_THRESHOLD = 2000;
+// Setelah crash, input pemain dikunci dan mobil direm otomatis (tanpa setir) sampai berhenti;
+// popup Akhir Run di main thread baru muncul setelah mobil tenang.
+const CRASH_INPUT = { thr: 0, brk: 1, steer: 0, hand: 0 };
 let roadEnabled = false;
 let startS = 0;
 let spline = new RoadSpline({ seed: 2026, straightOnly: false, initialChunks: 8 });
 let hintS: number = SLICE_START.z;
+let trafficSame = 14;
+let trafficOpp = 4;
+let trafficMgr = new TrafficManager({ seed: 2026, sameDirCount: trafficSame, oppDirCount: trafficOpp }, SLICE_START.z);
+let currentPlayerS: number = SLICE_START.z;
+const tracker = new RunTracker();
+const contactCooldown = new Map<number, number>();
+
+function resetTraffic(playerS: number): void {
+  trafficMgr = new TrafficManager(
+    { seed: spline.seed, sameDirCount: trafficSame, oppDirCount: trafficOpp },
+    playerS,
+  );
+  currentPlayerS = playerS;
+  tracker.reset();
+  contactCooldown.clear();
+}
 
 const sim = new Simulation(SLICE_START, (S) => {
+  let playerS: number;
+  let playerD: number;
+  let splineSample: { tx: number; tz: number; nx: number; nz: number } | null = null;
   if (!roadEnabled) {
     collideSlice500(S);
-    return;
+    playerS = S.z;
+    playerD = S.x;
+  } else {
+    while (hintS + 750 > spline.totalLength) spline.appendChunk();
+    hintS = collideSpline(S, spline, hintS);
+    const proj = spline.project(S.x, S.z, hintS);
+    hintS = proj.s;
+    playerS = proj.s;
+    playerD = proj.d;
+    splineSample = proj.sample;
   }
-  while (hintS + 750 > spline.totalLength) spline.appendChunk();
-  hintS = collideSpline(S, spline, hintS);
+  currentPlayerS = playerS;
+  // Kecepatan pemain dalam koordinat jalan: sepanjang +s dan lateral +d.
+  const psi = S.psi;
+  const pvx = S.u * Math.sin(psi) + S.v * Math.cos(psi);
+  const pvz = S.u * Math.cos(psi) - S.v * Math.sin(psi);
+  const playerVs = splineSample ? pvx * splineSample.tx + pvz * splineSample.tz : pvz;
+  const playerVd = splineSample ? pvx * splineSample.nx + pvz * splineSample.nz : pvx;
+  trafficMgr.update(PHYSICS_DT, playerS, playerD, playerVs, playerVd);
+
+  for (const [id, t] of contactCooldown) {
+    const next = t - PHYSICS_DT;
+    if (next <= 0) contactCooldown.delete(id);
+    else contactCooldown.set(id, next);
+  }
+
+  // Tabrakan fisik tetap dihitung walau run sudah berakhir, supaya mobil yang masih
+  // meluncur tidak menembus NPC. Status run hanya dicatat sampai crash pertama.
+  const res = collideTraffic(S, trafficMgr.cars, {
+    playerS,
+    spline: roadEnabled ? spline : undefined,
+  });
+  if (res.hit) tracker.markContact(res.carId);
+  if (res.hit && res.carId !== null && !contactCooldown.has(res.carId)) {
+    contactCooldown.set(res.carId, 0.35);
+    tracker.recordCollision(res.hard, res.impactKmh, res.carId);
+  }
+  tracker.update(PHYSICS_DT, S, trafficMgr.cars, {
+    spline: roadEnabled ? spline : undefined,
+  });
 });
 let last = performance.now();
 
@@ -25,6 +86,7 @@ function resetToRoadStart(): void {
     hintS = SLICE_START.z;
     sim.setStart(SLICE_START);
     sim.reset(0, 0);
+    resetTraffic(SLICE_START.z);
     return;
   }
   const spawnS = startS + SLICE_START.z;
@@ -41,6 +103,7 @@ function resetToRoadStart(): void {
   });
   sim.reset(ox, oz);
   hintS = spawnS;
+  resetTraffic(spawnS);
 }
 
 // tsconfig memakai lib DOM; tipe worker dipersempit di sini agar tidak bentrok.
@@ -51,7 +114,7 @@ const ctx = self as unknown as {
 
 ctx.onmessage = (e) => {
   const m = e.data;
-  if (m.type === 'input') sim.input = m.input;
+  if (m.type === 'input') sim.input = tracker.crashed ? { ...CRASH_INPUT } : m.input;
   else if (m.type === 'tuning') sim.tuning = m.tuning;
   else if (m.type === 'shift') sim.shift(m.d);
   else if (m.type === 'reset') resetToRoadStart();
@@ -60,12 +123,17 @@ ctx.onmessage = (e) => {
     roadEnabled = m.enabled;
     startS = Math.max(0, m.startS ?? 0);
     resetToRoadStart();
+  } else if (m.type === 'trafficDensity') {
+    trafficSame = Math.max(0, Math.floor(m.sameDir));
+    trafficOpp = Math.max(0, Math.floor(m.oppDir));
+    trafficMgr.setDensity(trafficSame, trafficOpp, currentPlayerS);
   }
 };
 
 // Jam sendiri di worker: fisika tetap jalan walau thread utama sibuk merender.
 setInterval(() => {
   const now = performance.now();
+  if (tracker.crashed) sim.input = { ...CRASH_INPUT };
   sim.advance((now - last) / 1000);
   last = now;
   if (roadEnabled && Math.hypot(sim.state.x, sim.state.z) > ORIGIN_THRESHOLD) {
@@ -75,6 +143,15 @@ setInterval(() => {
     spline.shiftOrigin(dx, dz);
   }
   const data = sim.snapshot(performance.timeOrigin + now);
-  const msg: FromWorker = { type: 'snapshot', data, steps: sim.steps };
-  ctx.postMessage(msg, [data.buffer]);
+  const traffic = packTrafficCars(trafficMgr.cars);
+  const msg: FromWorker = {
+    type: 'snapshot',
+    data,
+    steps: sim.steps,
+    traffic,
+    // State traffic berasal dari akhir langkah terakhir, bukan waktu dinding `now`.
+    trafficTimeMs: performance.timeOrigin + now - sim.pendingSeconds * 1000,
+    run: tracker.snapshot(),
+  };
+  ctx.postMessage(msg, [data.buffer, traffic.buffer]);
 }, 4);

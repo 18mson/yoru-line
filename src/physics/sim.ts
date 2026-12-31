@@ -51,6 +51,12 @@ export class Simulation {
 
   shift(d: number): void { shift(this.state, d); }
 
+  /**
+   * Sisa waktu dinding yang belum dijalankan sebagai langkah fisika (detik).
+   * State traffic terakhir berada pada waktu `now - pendingSeconds`.
+   */
+  get pendingSeconds(): number { return this.acc; }
+
   /** Majukan waktu `seconds` (waktu dinding). Mengembalikan jumlah langkah. */
   advance(seconds: number): number {
     this.acc += Math.min(MAX_CATCHUP, Math.max(0, seconds));

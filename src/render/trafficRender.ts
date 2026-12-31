@@ -1,10 +1,12 @@
 import * as THREE from 'three/webgpu';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { loadCar } from '../assets/loader';
 import { MANIFEST, type AssetId } from '../assets/manifest';
 import type { RoadSpline } from '../road/spline';
 import { TRAFFIC_MODEL_IDS, type TrafficCar } from '../traffic/traffic';
 import { createContactShadowMesh } from './contactShadow';
-import { upgradeCarMaterials, type PbrMaterialSet } from './materials33';
+import { createTrafficTaillightMirrorGeometry, MIRROR_STRETCH_Y, NPC_BEAM_FAR, NPC_BEAM_NEAR, NPC_LAMPS, upgradeCarMaterials, type PbrMaterialSet } from './materials33';
+import { setRoadFrameQuaternion, setRoadSurfaceQuaternion } from './roadFrame';
 
 const MAX_TRAFFIC = 64;
 
@@ -22,6 +24,26 @@ export const TAILLIGHT_OFFSETS: Record<AssetId, { x: number; y: number; z: numbe
   'car.suv': { x: 0.48, y: 0.95, z: -2.22 },
   'car.wagon': { x: 0.46, y: 0.72, z: -2.08 },
 };
+
+/** Posisi tiap lampu depan (x = jarak dari tengah, +Z depan) untuk ke-10 model NPC. */
+export const HEADLIGHT_OFFSETS: Record<AssetId, { x: number; y: number; z: number }> = {
+  'car.player': { x: 0.5, y: 0.54, z: 1.63 },
+  'car.compact': { x: 0.51, y: 0.67, z: 1.38 },
+  'car.coupe': { x: 0.49, y: 0.63, z: 1.93 },
+  'car.hatchback': { x: 0.58, y: 0.72, z: 1.83 },
+  'car.minivan': { x: 0.68, y: 0.74, z: 2.2 },
+  'car.offroad': { x: 0.52, y: 0.8, z: 1.72 },
+  'car.pickup': { x: 0.67, y: 0.88, z: 2.45 },
+  'car.sedan': { x: 0.62, y: 0.62, z: 2.05 },
+  'car.sport': { x: 0.5, y: 0.54, z: 1.63 },
+  'car.suv': { x: 0.67, y: 0.86, z: 2.17 },
+  'car.wagon': { x: 0.62, y: 0.62, z: 2.06 },
+};
+
+/** Jarak kolam cahaya NPC dari moncong mobil mengikuti NPC_BEAM_NEAR/FAR (m), tinggi di atas aspal. */
+const BEAM_NEAR = NPC_BEAM_NEAR;
+const BEAM_FAR = NPC_BEAM_FAR;
+const BEAM_LIFT = 0.14;
 
 interface PrimitiveInstancer {
   mesh: THREE.InstancedMesh;
@@ -47,19 +69,41 @@ export class TrafficRenderer {
   private readonly tlMesh: THREE.InstancedMesh;
   private readonly brakeMesh: THREE.InstancedMesh;
   private readonly blinkerMesh: THREE.InstancedMesh;
+  private readonly hlGlowMesh: THREE.InstancedMesh;
+  private readonly hlBeamMesh: THREE.InstancedMesh;
   private readonly mirrorOccMesh: THREE.InstancedMesh;
   private readonly mirrorTlMesh: THREE.InstancedMesh;
+  private readonly mirrorStreakMesh: THREE.InstancedMesh;
 
   private readonly brakeMat: THREE.MeshStandardMaterial;
   private readonly blinkerMat: THREE.MeshStandardMaterial;
   private readonly clayMat: THREE.Material;
-  private readonly dummy = new THREE.Object3D();
   private readonly carMat = new THREE.Matrix4();
+  private readonly mirrorMat = new THREE.Matrix4();
   private readonly instMat = new THREE.Matrix4();
+  private readonly localMat = new THREE.Matrix4();
+  private readonly tmpPos = new THREE.Vector3();
+  private readonly tmpPos2 = new THREE.Vector3();
+  private readonly carQuat = new THREE.Quaternion();
+  private readonly mirrorQuat = new THREE.Quaternion();
+  private readonly surfaceQuat = new THREE.Quaternion();
+  private readonly tmpT = new THREE.Matrix4();
+  private readonly tmpS = new THREE.Matrix4();
+  private readonly tmpScale = new THREE.Vector3(1, 1, 1);
+  private readonly one = new THREE.Vector3(1, 1, 1);
 
   private usePbr = true;
   private mirrorStencil = false;
   private contactShadowVisible = true;
+  private headlightsEnabled = true;
+  private readonly lampRelS = [-Infinity, -Infinity, -Infinity];
+  private readonly beamStart = new THREE.Vector3();
+  private readonly beamEnd = new THREE.Vector3();
+  private readonly beamX = new THREE.Vector3();
+  private readonly beamY = new THREE.Vector3();
+  private readonly beamZ = new THREE.Vector3();
+  private expStreakEnabled = false;
+  private expStreakLen = 8;
 
   constructor(
     pbr: PbrMaterialSet,
@@ -103,13 +147,32 @@ export class TrafficRenderer {
 
     this.group.add(this.tlMesh, this.brakeMesh, this.blinkerMesh);
 
+    // Titik glow lampu depan (2 per mobil) + kolam cahaya jauh di aspal (1 per mobil)
+    this.hlGlowMesh = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(0.11, 8, 6),
+      pbr.trafficHeadlightGlow,
+      MAX_TRAFFIC * 2,
+    );
+    this.hlGlowMesh.frustumCulled = false;
+    this.hlGlowMesh.count = 0;
+
+    const hlBeamGeo = new THREE.PlaneGeometry(1, 1);
+    hlBeamGeo.rotateX(-Math.PI / 2);
+    hlBeamGeo.translate(0, 0, 0.5);
+    this.hlBeamMesh = new THREE.InstancedMesh(hlBeamGeo, pbr.trafficHeadlightBeam, MAX_TRAFFIC);
+    this.hlBeamMesh.frustumCulled = false;
+    this.hlBeamMesh.renderOrder = 2;
+    this.hlBeamMesh.count = 0;
+
+    this.group.add(this.hlGlowMesh, this.hlBeamMesh);
+
     this.mirrorOccMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), pbr.mirrorOccluder, MAX_TRAFFIC);
     this.mirrorOccMesh.frustumCulled = false;
     this.mirrorOccMesh.renderOrder = 0;
     this.mirrorOccMesh.count = 0;
 
     this.mirrorTlMesh = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(0.76, 0.36, 0.06),
+      createTrafficTaillightMirrorGeometry(),
       pbr.mirrorTrafficTaillight,
       MAX_TRAFFIC * 2,
     );
@@ -117,20 +180,52 @@ export class TrafficRenderer {
     this.mirrorTlMesh.renderOrder = 1;
     this.mirrorTlMesh.count = 0;
 
-    this.mirrorGroup.add(this.mirrorOccMesh, this.mirrorTlMesh);
+    const streakGeo = new THREE.PlaneGeometry(0.46, 1.0);
+    streakGeo.rotateX(-Math.PI / 2);
+    streakGeo.translate(0, 0, 0.5);
+    this.mirrorStreakMesh = new THREE.InstancedMesh(streakGeo, pbr.mirrorTrafficStreak, MAX_TRAFFIC * 2);
+    this.mirrorStreakMesh.frustumCulled = false;
+    this.mirrorStreakMesh.renderOrder = 1;
+    this.mirrorStreakMesh.count = 0;
+    this.mirrorStreakMesh.visible = false;
 
-    // Preload seluruh 10 model GLB dan bangun InstancedMesh per (modelId, primitif)
+    this.mirrorGroup.add(this.mirrorOccMesh, this.mirrorTlMesh, this.mirrorStreakMesh);
+
+    // Preload seluruh 10 model GLB. Primitive yang berbagi material di-merge menjadi satu
+    // geometry agar tiap model hanya 4 InstancedMesh (body/kaca/optics/roda), bukan 7-11.
     for (const id of TRAFFIC_MODEL_IDS) {
       void loadCar(id).then((loaded) => {
-        upgradeCarMaterials(loaded.root, false);
         loaded.root.updateMatrixWorld(true);
-        const primitives: PrimitiveInstancer[] = [];
+        const rawByMat = new Map<THREE.Material, { geo: THREE.BufferGeometry; matrix: THREE.Matrix4 }[]>();
         loaded.root.traverse((o) => {
           const m = o as THREE.Mesh;
-          if (!m.isMesh) return;
-          const origMat = m.material;
+          if (!m.isMesh || Array.isArray(m.material)) return;
+          let arr = rawByMat.get(m.material);
+          if (!arr) {
+            arr = [];
+            rawByMat.set(m.material, arr);
+          }
+          arr.push({ geo: m.geometry, matrix: m.matrixWorld.clone() });
+        });
+
+        const primitives: PrimitiveInstancer[] = [];
+        for (const [srcMat, entries] of rawByMat) {
+          const transformed = entries.map(({ geo, matrix }) => {
+            const g = geo.clone();
+            g.applyMatrix4(matrix);
+            return g;
+          });
+          const merged = transformed.length === 1 ? transformed[0] : mergeGeometries(transformed, false);
+          if (merged && merged !== transformed[0]) {
+            for (const g of transformed) g.dispose();
+          }
+          if (!merged) continue;
+
+          const probe = new THREE.Mesh(merged, srcMat);
+          upgradeCarMaterials(probe, false);
+          const origMat = probe.material;
           const activeMat = this.usePbr ? origMat : this.clayMat;
-          const inst = new THREE.InstancedMesh(m.geometry, activeMat, MAX_TRAFFIC);
+          const inst = new THREE.InstancedMesh(merged, activeMat, MAX_TRAFFIC);
           inst.frustumCulled = false;
           inst.count = 0;
           const mats = Array.isArray(activeMat) ? activeMat : [activeMat];
@@ -138,10 +233,10 @@ export class TrafficRenderer {
           this.group.add(inst);
           primitives.push({
             mesh: inst,
-            relMatrix: m.matrixWorld.clone(),
+            relMatrix: new THREE.Matrix4(),
             origMaterial: origMat,
           });
-        });
+        }
         this.models.set(id, { primitives, count: 0 });
       });
     }
@@ -158,6 +253,69 @@ export class TrafficRenderer {
     }
   }
 
+  /** Simpan 3 NPC terdekat (relS terbesar) sebagai sumber cahaya pada bodi pemain. */
+  private addPlayerLamp(relS: number, hl: { y: number; z: number }): void {
+    let slot = 0;
+    for (let i = 1; i < this.lampRelS.length; i++) {
+      if (this.lampRelS[i] < this.lampRelS[slot]) slot = i;
+    }
+    if (relS <= this.lampRelS[slot]) return;
+    this.lampRelS[slot] = relS;
+    const lamp = NPC_LAMPS[slot];
+    lamp.position.value.set(0, hl.y, hl.z).applyMatrix4(this.carMat);
+    // Sedikit menunduk, seperti lampu dekat.
+    lamp.direction.value.set(0, -0.04, 1).normalize().applyQuaternion(this.carQuat);
+    lamp.active.value = 1;
+  }
+
+  /**
+   * Kolam cahaya lampu depan BEAM_NEAR..BEAM_FAR m di depan mobil. Kedua ujungnya diambil dari
+   * spline, jadi dekal mengikuti tanjakan dan tikungan, tidak kaku mengikuti bodi mobil.
+   */
+  private setBeamInstance(
+    index: number,
+    c: TrafficCar,
+    frontZ: number,
+    width: number,
+    spline?: RoadSpline,
+  ): boolean {
+    const s0 = c.s + c.dir * (frontZ + BEAM_NEAR);
+    const s1 = c.s + c.dir * (frontZ + BEAM_FAR);
+    if (spline) {
+      const a = spline.sampleAt(Math.max(0, s0));
+      this.beamStart.set(a.x + c.d * a.nx, a.y + BEAM_LIFT, a.z + c.d * a.nz);
+      const b = spline.sampleAt(Math.max(0, s1));
+      this.beamEnd.set(b.x + c.d * b.nx, b.y + BEAM_LIFT, b.z + c.d * b.nz);
+    } else {
+      this.beamStart.set(c.d, BEAM_LIFT, s0);
+      this.beamEnd.set(c.d, BEAM_LIFT, s1);
+    }
+    this.beamEnd.sub(this.beamStart);
+    const length = this.beamEnd.length();
+    if (length < 1) return false;
+    this.beamZ.copy(this.beamEnd).divideScalar(length);
+    this.beamX.set(0, 1, 0).cross(this.beamZ).normalize();
+    this.beamY.crossVectors(this.beamZ, this.beamX);
+    this.localMat.makeBasis(this.beamX, this.beamY, this.beamZ);
+    this.localMat.scale(this.tmpScale.set(width, 1, length));
+    this.localMat.setPosition(this.beamStart);
+    this.hlBeamMesh.setMatrixAt(index, this.localMat);
+    return true;
+  }
+
+  setExpStreak(enabled: boolean, lengthM: number): void {
+    this.expStreakEnabled = enabled;
+    this.expStreakLen = lengthM;
+    this.mirrorTlMesh.visible = !enabled;
+    this.mirrorStreakMesh.visible = enabled;
+  }
+
+  setHeadlightsEnabled(enabled: boolean): void {
+    this.headlightsEnabled = enabled;
+    this.hlGlowMesh.visible = this.usePbr && enabled;
+    this.hlBeamMesh.visible = this.usePbr && enabled;
+  }
+
   setState(usePbr: boolean, mirrorStencil: boolean, contactShadowVisible: boolean): void {
     this.usePbr = usePbr;
     this.mirrorStencil = mirrorStencil;
@@ -166,6 +324,8 @@ export class TrafficRenderer {
     this.tlMesh.visible = usePbr;
     this.brakeMesh.visible = usePbr;
     this.blinkerMesh.visible = usePbr;
+    this.hlGlowMesh.visible = usePbr && this.headlightsEnabled;
+    this.hlBeamMesh.visible = usePbr && this.headlightsEnabled;
 
     for (const mat of [this.brakeMat, this.blinkerMat, this.shadowMesh.material as THREE.Material]) {
       this.setMeshStencil(mat, mirrorStencil);
@@ -179,15 +339,37 @@ export class TrafficRenderer {
     }
   }
 
+  /** Set instance dari frame 3D (posisi + rotasi) dan offset lokal car; skala lokal T*S. */
+  private setLocalInstance(
+    mesh: THREE.InstancedMesh,
+    index: number,
+    frame: THREE.Matrix4,
+    lx: number,
+    ly: number,
+    lz: number,
+    sx = 1,
+    sy = 1,
+    sz = 1,
+  ): void {
+    this.tmpT.makeTranslation(lx, ly, lz);
+    this.tmpS.makeScale(sx, sy, sz);
+    this.localMat.copy(frame).multiply(this.tmpT).multiply(this.tmpS);
+    mesh.setMatrixAt(index, this.localMat);
+  }
+
   update(
     cars: readonly TrafficCar[],
     playerS: number,
     timeSec: number,
+    camX: number,
+    camZ: number,
     spline?: RoadSpline,
   ): void {
     const blinkOn = Math.sin(timeSec * Math.PI * 3.0) > 0;
 
     for (const model of this.models.values()) model.count = 0;
+    for (const lamp of NPC_LAMPS) lamp.active.value = 0;
+    this.lampRelS.fill(-Infinity);
 
     let shdCount = 0;
     let tlCount = 0;
@@ -195,29 +377,31 @@ export class TrafficRenderer {
     let blCount = 0;
     let mOccCount = 0;
     let mTlCount = 0;
+    let hlGlowCount = 0;
+    let hlBeamCount = 0;
 
     for (let i = 0; i < cars.length && i < MAX_TRAFFIC; i++) {
       const c = cars[i];
       const relS = c.s - playerS;
       if (relS < -60 || relS > 480) continue;
 
-      let wx = c.d;
-      let wz = c.s;
-      let wyaw = c.dir === 1 ? 0 : Math.PI;
-      if (spline) {
-        const sp = spline.sampleAt(Math.max(0, c.s));
-        wx = sp.x + c.d * sp.nx;
-        wz = sp.z + c.d * sp.nz;
-        wyaw = sp.yaw + (c.dir === 1 ? 0 : Math.PI);
-      }
+      const sp = spline ? spline.sampleAt(Math.max(0, c.s)) : null;
+      const yawFlat = c.dir === 1 ? 0 : Math.PI;
+      const tx = sp ? sp.tx : Math.sin(yawFlat);
+      const tz = sp ? sp.tz : Math.cos(yawFlat);
+      const nx = sp ? sp.nx : Math.cos(yawFlat);
+      const nz = sp ? sp.nz : -Math.sin(yawFlat);
+      const slope = sp ? sp.slope : 0;
+      const roadY = sp ? sp.y : 0;
+      const wx = sp ? sp.x + c.d * sp.nx : c.d;
+      const wz = sp ? sp.z + c.d * sp.nz : c.s;
+
+      setRoadFrameQuaternion(this.carQuat, tx, tz, nx, nz, slope, c.dir);
+      this.tmpPos.set(wx, roadY, wz);
+      this.carMat.compose(this.tmpPos, this.carQuat, this.one);
 
       const model = this.models.get(c.modelId);
       if (model && model.count < MAX_TRAFFIC) {
-        this.dummy.position.set(wx, 0, wz);
-        this.dummy.rotation.set(0, wyaw, 0);
-        this.dummy.scale.set(1, 1, 1);
-        this.dummy.updateMatrix();
-        this.carMat.copy(this.dummy.matrix);
         const slotIdx = model.count++;
         for (const p of model.primitives) {
           this.instMat.multiplyMatrices(this.carMat, p.relMatrix);
@@ -226,56 +410,71 @@ export class TrafficRenderer {
       }
 
       const [w, h, l] = MANIFEST[c.modelId].size;
-      const sn = Math.sin(wyaw);
-      const cs = Math.cos(wyaw);
+      const hl = HEADLIGHT_OFFSETS[c.modelId];
+      // Hanya NPC searah di belakang/sejajar pemain yang sorotnya bisa mengenai mobil pemain.
+      if (c.dir === 1 && relS > -35 && relS < 2) this.addPlayerLamp(relS, hl);
+
+      // Glow 2 lampu depan (terlihat dari samping) + kolam cahaya di aspal depan mobil
+      for (const side of [-1, 1]) {
+        this.setLocalInstance(this.hlGlowMesh, hlGlowCount++, this.carMat, side * hl.x, hl.y, hl.z);
+      }
+      if (this.setBeamInstance(hlBeamCount, c, hl.z, w * 7, spline)) hlBeamCount++;
 
       if (this.contactShadowVisible) {
-        this.dummy.position.set(wx, 0.022, wz);
-        this.dummy.rotation.set(0, wyaw, 0);
-        this.dummy.scale.set(w, 1, l);
-        this.dummy.updateMatrix();
-        this.shadowMesh.setMatrixAt(shdCount++, this.dummy.matrix);
+        this.setLocalInstance(this.shadowMesh, shdCount++, this.carMat, 0, 0.022, 0, w, 1, l);
       }
 
       const tl = TAILLIGHT_OFFSETS[c.modelId];
+      // Frame cermin: geometri sudah dibalik di sumbu Y lokal, jadi pakai arah jalan.
+      // slope dibagi MIRROR_STRETCH_Y untuk mengompensasi scale.y global mirrorScene.
+      setRoadFrameQuaternion(this.mirrorQuat, tx, tz, nx, nz, slope / MIRROR_STRETCH_Y, c.dir);
+      this.tmpPos.set(wx, roadY / MIRROR_STRETCH_Y, wz);
+      this.mirrorMat.compose(this.tmpPos, this.mirrorQuat, this.one);
+
       for (const side of [-1, 1]) {
         const lx = side * tl.x;
         const lz = tl.z;
-        this.dummy.position.set(wx + lx * cs + lz * sn, tl.y, wz - lx * sn + lz * cs);
-        this.dummy.rotation.set(0, wyaw, 0);
-        this.dummy.scale.set(1, 1, 1);
-        this.dummy.updateMatrix();
         if (c.braking) {
-          this.brakeMesh.setMatrixAt(brkCount++, this.dummy.matrix);
+          this.setLocalInstance(this.brakeMesh, brkCount++, this.carMat, lx, tl.y, lz);
         } else {
-          this.tlMesh.setMatrixAt(tlCount++, this.dummy.matrix);
+          this.setLocalInstance(this.tlMesh, tlCount++, this.carMat, lx, tl.y, lz);
         }
 
-        // Cermin lampu belakang
-        const mlz = tl.z - 0.04;
-        this.dummy.position.set(wx + lx * cs + mlz * sn, -tl.y, wz - lx * sn + mlz * cs);
-        this.dummy.scale.set(1, -1, 1);
-        this.dummy.updateMatrix();
-        this.mirrorTlMesh.setMatrixAt(mTlCount++, this.dummy.matrix);
+        // Cermin lampu belakang (default) atau garis merah panjang mengarah ke kamera (percobaan)
+        if (this.expStreakEnabled) {
+          this.tmpPos.set(lx, tl.y, lz).applyMatrix4(this.carMat);
+          const dxCam = camX - this.tmpPos.x;
+          const dzCam = camZ - this.tmpPos.z;
+          const distCam = Math.hypot(dxCam, dzCam);
+          const effLen = Math.min(this.expStreakLen, Math.max(0.5, distCam - 0.35));
+          setRoadSurfaceQuaternion(this.surfaceQuat, tx, tz, nx, nz, slope / MIRROR_STRETCH_Y, dxCam, dzCam);
+          this.tmpPos2.set(this.tmpPos.x, (roadY - 0.02) / MIRROR_STRETCH_Y, this.tmpPos.z);
+          this.tmpScale.set(1, 1, effLen);
+          this.localMat.compose(this.tmpPos2, this.surfaceQuat, this.tmpScale);
+          this.mirrorStreakMesh.setMatrixAt(mTlCount++, this.localMat);
+        } else {
+          this.setLocalInstance(this.mirrorTlMesh, mTlCount++, this.mirrorMat, lx, -tl.y, tl.z - 0.04);
+        }
       }
 
       // Sein berkedip
       if (c.blinker !== 0 && blinkOn) {
         const lx = c.blinker * (tl.x + 0.19);
-        const lz = tl.z + 0.01;
-        this.dummy.position.set(wx + lx * cs + lz * sn, tl.y, wz - lx * sn + lz * cs);
-        this.dummy.rotation.set(0, wyaw, 0);
-        this.dummy.scale.set(1, 1, 1);
-        this.dummy.updateMatrix();
-        this.blinkerMesh.setMatrixAt(blCount++, this.dummy.matrix);
+        this.setLocalInstance(this.blinkerMesh, blCount++, this.carMat, lx, tl.y, tl.z + 0.01);
       }
 
       // Okluder bodi cermin
-      this.dummy.position.set(wx + 0.2 * sn, -(h / 2), wz + 0.2 * cs);
-      this.dummy.rotation.set(0, wyaw, 0);
-      this.dummy.scale.set(w, -h, Math.max(0.5, l - 0.3));
-      this.dummy.updateMatrix();
-      this.mirrorOccMesh.setMatrixAt(mOccCount++, this.dummy.matrix);
+      this.setLocalInstance(
+        this.mirrorOccMesh,
+        mOccCount++,
+        this.mirrorMat,
+        0,
+        -(h / 2),
+        0.2,
+        w,
+        -h,
+        Math.max(0.5, l - 0.3),
+      );
     }
 
     for (const model of this.models.values()) {
@@ -289,14 +488,20 @@ export class TrafficRenderer {
     this.tlMesh.count = tlCount;
     this.brakeMesh.count = brkCount;
     this.blinkerMesh.count = blCount;
+    this.hlGlowMesh.count = hlGlowCount;
+    this.hlBeamMesh.count = hlBeamCount;
     this.mirrorOccMesh.count = mOccCount;
-    this.mirrorTlMesh.count = mTlCount;
+    this.mirrorTlMesh.count = this.expStreakEnabled ? 0 : mTlCount;
+    this.mirrorStreakMesh.count = this.expStreakEnabled ? mTlCount : 0;
 
     this.shadowMesh.instanceMatrix.needsUpdate = true;
     this.tlMesh.instanceMatrix.needsUpdate = true;
     this.brakeMesh.instanceMatrix.needsUpdate = true;
     this.blinkerMesh.instanceMatrix.needsUpdate = true;
+    this.hlGlowMesh.instanceMatrix.needsUpdate = true;
+    this.hlBeamMesh.instanceMatrix.needsUpdate = true;
     this.mirrorOccMesh.instanceMatrix.needsUpdate = true;
     this.mirrorTlMesh.instanceMatrix.needsUpdate = true;
+    this.mirrorStreakMesh.instanceMatrix.needsUpdate = true;
   }
 }

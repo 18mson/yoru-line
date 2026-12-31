@@ -1,10 +1,53 @@
 import * as THREE from 'three/webgpu';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { HIGHWAY, OUTER_BARRIER_X, leftLaneCenterX, rightLaneCenterX } from '../road/slice500';
-import { CHUNK_LEN, RoadSpline, type SplineSample } from '../road/spline';
+import {
+  CHUNK_LEN,
+  RoadSpline,
+  TUNNEL_ARCH_RISE,
+  TUNNEL_HALF_WIDTH,
+  TUNNEL_LIGHT_LATERAL,
+  TUNNEL_WALL_HEIGHT,
+  tunnelCeilingHeight,
+  type SplineSample,
+} from '../road/spline';
 import type { PbrMaterialSet } from './materials33';
+import { MIRROR_STRETCH_Y } from './materials33';
 import { CLAY_MATERIALS } from './slice31';
+import { ROAD_MASK_LAYER } from './pipeline';
 
 const EXTRUDE_STEPS = 50; // 5 m per segmen di dalam chunk 250 m
+const TUNNEL_ARCH_SEGS = 10;
+const TUNNEL_PORTAL_THICK = 0.9;
+const TUNNEL_LIGHT_HALF_W = 0.18;
+
+const TUNNEL_PROFILE: { d: number; y: number }[] = (() => {
+  const pts: { d: number; y: number }[] = [];
+  pts.push({ d: TUNNEL_HALF_WIDTH, y: -0.1 });
+  pts.push({ d: TUNNEL_HALF_WIDTH, y: TUNNEL_WALL_HEIGHT });
+  for (let k = 1; k < TUNNEL_ARCH_SEGS; k++) {
+    const a = (k / TUNNEL_ARCH_SEGS) * Math.PI;
+    pts.push({
+      d: TUNNEL_HALF_WIDTH * Math.cos(a),
+      y: TUNNEL_WALL_HEIGHT + TUNNEL_ARCH_RISE * Math.sin(a),
+    });
+  }
+  pts.push({ d: -TUNNEL_HALF_WIDTH, y: TUNNEL_WALL_HEIGHT });
+  pts.push({ d: -TUNNEL_HALF_WIDTH, y: -0.1 });
+  return pts;
+})();
+
+const TUNNEL_PROFILE_OUTER: { d: number; y: number }[] = (() => {
+  const src = TUNNEL_PROFILE;
+  return src.map((p, i) => {
+    const a = src[Math.max(0, i - 1)];
+    const b = src[Math.min(src.length - 1, i + 1)];
+    const tx = b.d - a.d;
+    const ty = b.y - a.y;
+    const len = Math.hypot(tx, ty) || 1;
+    return { d: p.d + (ty / len) * TUNNEL_PORTAL_THICK, y: p.y + (-tx / len) * TUNNEL_PORTAL_THICK };
+  });
+})();
 
 function mulberry32(seed: number): () => number {
   return () => {
@@ -32,6 +75,7 @@ function buildExtrudedBoxes(
   rects: ProfileRect[],
   uvScaleX = 1,
   uvScaleS = 1,
+  yMap?: (sp: SplineSample, localY: number) => number,
 ): THREE.BufferGeometry {
   const pos: number[] = [];
   const norm: number[] = [];
@@ -42,7 +86,7 @@ function buildExtrudedBoxes(
     const baseVertexOffset = pos.length / 3;
     const w = r.dMax - r.dMin;
     const h = r.yMax - r.yMin;
-    // 4 sisi memanjang: atas (+Y), kiri (+N), kanan (-N), bawah (-Y) -> 8 vertex per step (flat normals per sisi)
+    // 4 sisi memanjang: atas (+Y), kiri (+N), kanan (-N) -> 6 vertex per step (flat normals per sisi)
     for (let i = 0; i < samples.length; i++) {
       const sp = samples[i];
       const uS = sp.s * uvScaleS;
@@ -50,19 +94,26 @@ function buildExtrudedBoxes(
       const zL = sp.z + r.dMax * sp.nz;
       const xR = sp.x + r.dMin * sp.nx;
       const zR = sp.z + r.dMin * sp.nz;
+      const yTop = yMap ? yMap(sp, r.yMax) : sp.y + r.yMax;
+      const yBot = yMap ? yMap(sp, r.yMin) : sp.y + r.yMin;
+      // Normal atas miring mengikuti gradien jalan: normalize(T3D × N)
+      const inv = 1 / Math.hypot(1, sp.slope);
+      const upX = sp.slope * sp.nz * inv;
+      const upY = inv;
+      const upZ = -sp.slope * sp.nx * inv;
 
       // 0,1: atas (L, R)
-      pos.push(xL, r.yMax, zL, xR, r.yMax, zR);
-      norm.push(0, 1, 0, 0, 1, 0);
+      pos.push(xL, yTop, zL, xR, yTop, zR);
+      norm.push(upX, upY, upZ, upX, upY, upZ);
       uvs.push(w * uvScaleX, uS, 0, uS);
 
       // 2,3: sisi kiri (+N: top, bot)
-      pos.push(xL, r.yMax, zL, xL, r.yMin, zL);
+      pos.push(xL, yTop, zL, xL, yBot, zL);
       norm.push(sp.nx, 0, sp.nz, sp.nx, 0, sp.nz);
       uvs.push(h * uvScaleX, uS, 0, uS);
 
       // 4,5: sisi kanan (-N: bot, top)
-      pos.push(xR, r.yMin, zR, xR, r.yMax, zR);
+      pos.push(xR, yBot, zR, xR, yTop, zR);
       norm.push(-sp.nx, 0, -sp.nz, -sp.nx, 0, -sp.nz);
       uvs.push(0, uS, h * uvScaleX, uS);
     }
@@ -88,6 +139,90 @@ function buildExtrudedBoxes(
   return g;
 }
 
+/** Cangkang terowongan: dinding vertikal + atap lengkung + ring mulut portal (satu mesh). */
+function buildTunnelShell(samples: SplineSample[]): THREE.BufferGeometry {
+  const P = TUNNEL_PROFILE.length;
+  const pos: number[] = [];
+  const uvs: number[] = [];
+  const idx: number[] = [];
+  for (let i = 0; i < samples.length; i++) {
+    const sp = samples[i];
+    for (let j = 0; j < P; j++) {
+      const q = TUNNEL_PROFILE[j];
+      pos.push(sp.x + q.d * sp.nx, sp.y + q.y, sp.z + q.d * sp.nz);
+      uvs.push(q.d * 0.25, sp.s * 0.25);
+    }
+  }
+  for (let i = 0; i < samples.length - 1; i++) {
+    for (let j = 0; j < P - 1; j++) {
+      const a = i * P + j;
+      const b = (i + 1) * P + j;
+      const c = a + 1;
+      const d = b + 1;
+      idx.push(a, b, c, c, b, d);
+    }
+  }
+  // Ring portal tebal di kedua ujung agar mulut terowongan tidak tampak setipis kertas.
+  for (const i of [0, samples.length - 1]) {
+    const sp = samples[i];
+    const base = pos.length / 3;
+    for (let j = 0; j < P; j++) {
+      const qi = TUNNEL_PROFILE[j];
+      const qo = TUNNEL_PROFILE_OUTER[j];
+      pos.push(sp.x + qi.d * sp.nx, sp.y + qi.y, sp.z + qi.d * sp.nz);
+      uvs.push(qi.d * 0.25, sp.s * 0.25);
+      pos.push(sp.x + qo.d * sp.nx, sp.y + qo.y, sp.z + qo.d * sp.nz);
+      uvs.push(qo.d * 0.25, sp.s * 0.25);
+    }
+    for (let j = 0; j < P - 1; j++) {
+      const a = base + j * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = b + 2;
+      idx.push(a, b, c, c, b, d);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  g.computeBoundingSphere();
+  return g;
+}
+
+/** Dua strip lampu LED memanjang di atap terowongan (satu mesh emissive, 2 segitiga per sampel). */
+function buildTunnelLightStrips(samples: SplineSample[]): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const uvs: number[] = [];
+  const idx: number[] = [];
+  for (const side of [1, -1]) {
+    const dc = side * TUNNEL_LIGHT_LATERAL;
+    const base = pos.length / 3;
+    for (let i = 0; i < samples.length; i++) {
+      const sp = samples[i];
+      for (const sgn of [1, -1]) {
+        const d = dc + sgn * TUNNEL_LIGHT_HALF_W;
+        const yy = sp.y + tunnelCeilingHeight(d) - 0.09;
+        pos.push(sp.x + d * sp.nx, yy, sp.z + d * sp.nz);
+        uvs.push(sgn < 0 ? 0 : 1, sp.s * 0.2);
+      }
+    }
+    for (let i = 0; i < samples.length - 1; i++) {
+      const a = base + i * 2;
+      const b = a + 2;
+      idx.push(a, a + 1, b + 1, a, b + 1, b);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  g.computeBoundingSphere();
+  return g;
+}
+
 /** Ekstrusi strip datar (marka jalan) di sepanjang sampel kurva sA..sB. */
 function appendFlatStrip(
   samples: SplineSample[],
@@ -106,8 +241,13 @@ function appendFlatStrip(
     const zL = sp.z + dMax * sp.nz;
     const xR = sp.x + dMin * sp.nx;
     const zR = sp.z + dMin * sp.nz;
-    pos.push(xL, y, zL, xR, y, zR);
-    norm.push(0, 1, 0, 0, 1, 0);
+    const inv = 1 / Math.hypot(1, sp.slope);
+    const upX = sp.slope * sp.nz * inv;
+    const upY = inv;
+    const upZ = -sp.slope * sp.nx * inv;
+    const yW = sp.y + y;
+    pos.push(xL, yW, zL, xR, yW, zR);
+    norm.push(upX, upY, upZ, upX, upY, upZ);
     uvs.push(1, sp.s * 0.25, 0, sp.s * 0.25);
   }
   for (let i = 0; i < samples.length - 1; i++) {
@@ -141,6 +281,41 @@ function addSplineInstanced(
   return m;
 }
 
+interface SplineTransform {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  sx?: number;
+  sy?: number;
+  sz?: number;
+}
+
+/** Gabungkan beberapa geometry + transform menjadi satu BufferGeometry (satu draw call per material). */
+function mergeSplineParts(parts: { geo: THREE.BufferGeometry; transforms: SplineTransform[] }[]): THREE.BufferGeometry {
+  const list: THREE.BufferGeometry[] = [];
+  const d = new THREE.Object3D();
+  for (const part of parts) {
+    for (const t of part.transforms) {
+      d.position.set(t.x, t.y, t.z);
+      d.rotation.set(0, t.yaw, 0);
+      d.scale.set(t.sx ?? 1, t.sy ?? 1, t.sz ?? 1);
+      d.updateMatrix();
+      const g = part.geo.clone();
+      g.applyMatrix4(d.matrix);
+      list.push(g);
+    }
+    part.geo.dispose();
+  }
+  const merged = list.length === 1 ? list[0] : mergeGeometries(list, false);
+  if (merged && list.length > 1) {
+    for (const g of list) g.dispose();
+  }
+  if (!merged) throw new Error('mergeSplineParts: mergeGeometries gagal');
+  merged.computeBoundingSphere();
+  return merged;
+}
+
 function disposeGroupGeometries(group: THREE.Group): void {
   group.traverse((o) => {
     const m = o as THREE.Mesh;
@@ -159,6 +334,7 @@ function buildSplineChunkGroup(
   const g = new THREE.Group();
   const s0 = chunkIdx * CHUNK_LEN;
   const s1 = s0 + CHUNK_LEN;
+  const isTunnel = spline.segments[chunkIdx]?.tunnel ?? false;
   const ds = CHUNK_LEN / EXTRUDE_STEPS;
   const samples: SplineSample[] = [];
   for (let i = 0; i <= EXTRUDE_STEPS; i++) {
@@ -176,8 +352,23 @@ function buildSplineChunkGroup(
   const deck = new THREE.Mesh(deckGeo, usePbr ? pbr.road : CLAY_MATERIALS.road);
   deck.userData.matPair = { clay: CLAY_MATERIALS.road, pbr: pbr.road };
   deck.userData.isRoadDeck = true;
+  deck.layers.enable(ROAD_MASK_LAYER);
   deck.renderOrder = mirrorStencil ? -1 : 0;
   g.add(deck);
+
+  if (isTunnel) {
+    const shell = new THREE.Mesh(buildTunnelShell(samples), usePbr ? pbr.tunnel : CLAY_MATERIALS.tunnel);
+    shell.userData.matPair = { clay: CLAY_MATERIALS.tunnel, pbr: pbr.tunnel };
+    shell.userData.isTunnelShell = true;
+    g.add(shell);
+    const strip = new THREE.Mesh(
+      buildTunnelLightStrips(samples),
+      usePbr ? (isNight ? pbr.tunnelStrip : pbr.metal) : CLAY_MATERIALS.tunnelStrip,
+    );
+    strip.userData.matPair = { clay: CLAY_MATERIALS.tunnelStrip, pbr: pbr.tunnelStrip };
+    strip.userData.isTunnelStrip = true;
+    g.add(strip);
+  }
 
   // 2. Marka lajur: tepi solid + garis putus-putus mengikuti kurva (1 draw call)
   const mPos: number[] = [];
@@ -216,26 +407,25 @@ function buildSplineChunkGroup(
   markMesh.userData.matPair = { clay: CLAY_MATERIALS.marking, pbr: pbr.marking };
   g.add(markMesh);
 
-  // 3. Sambungan ekspansi & pilar bawah dek (instanced)
-  const joints: { x: number; y: number; z: number; yaw: number }[] = [];
-  const piers: { x: number; y: number; z: number; yaw: number }[] = [];
+  // 3. Sambungan ekspansi (instanced) & pilar bawah dek
+  const joints: SplineTransform[] = [];
+  const piers: SplineTransform[] = [];
   for (let s = s0 + 12.5; s < s1; s += 25) {
     const sp = spline.sampleAt(s);
-    joints.push({ x: sp.x, y: 0.006, z: sp.z, yaw: sp.yaw });
+    joints.push({ x: sp.x, y: sp.y + 0.006, z: sp.z, yaw: sp.yaw });
     piers.push(
-      { x: sp.x + 6.5 * sp.nx, y: -HIGHWAY.deckThickness - 9, z: sp.z + 6.5 * sp.nz, yaw: sp.yaw },
-      { x: sp.x - 6.5 * sp.nx, y: -HIGHWAY.deckThickness - 9, z: sp.z - 6.5 * sp.nz, yaw: sp.yaw },
+      { x: sp.x + 6.5 * sp.nx, y: sp.y - HIGHWAY.deckThickness - 9, z: sp.z + 6.5 * sp.nz, yaw: sp.yaw },
+      { x: sp.x - 6.5 * sp.nx, y: sp.y - HIGHWAY.deckThickness - 9, z: sp.z - 6.5 * sp.nz, yaw: sp.yaw },
     );
   }
   addSplineInstanced(g, new THREE.BoxGeometry(OUTER_BARRIER_X * 2, 0.01, 0.11), CLAY_MATERIALS.concrete, pbr.joint, usePbr, joints);
-  addSplineInstanced(g, new THREE.BoxGeometry(2.2, 18, 2.2), CLAY_MATERIALS.concrete, pbr.concrete, usePbr, piers);
 
-  // 4. Pembatas tengah & peredam suara (paruh kedua chunk genap sebagai variasi seperti slice500)
+  // 4. Pembatas tengah, peredam suara, & pilar (satu mesh beton per chunk)
   const concreteRects: ProfileRect[] = [
     { dMin: -HIGHWAY.medianHalfW, dMax: HIGHWAY.medianHalfW, yMin: 0, yMax: 0.25 },
     { dMin: -0.14, dMax: 0.14, yMin: 0.25, yMax: HIGHWAY.medianH },
   ];
-  const hasSoundWall = chunkIdx % 2 === 1;
+  const hasSoundWall = !isTunnel && chunkIdx % 2 === 1;
   if (hasSoundWall) {
     concreteRects.push(
       { dMin: OUTER_BARRIER_X + 0.07, dMax: OUTER_BARRIER_X + 0.25, yMin: 0, yMax: HIGHWAY.soundBarrierH },
@@ -243,29 +433,31 @@ function buildSplineChunkGroup(
     );
   }
   const concreteMesh = new THREE.Mesh(
-    buildExtrudedBoxes(samples, concreteRects, 0.2, 0.1),
+    mergeSplineParts([
+      { geo: buildExtrudedBoxes(samples, concreteRects, 0.2, 0.1), transforms: [{ x: 0, y: 0, z: 0, yaw: 0 }] },
+      { geo: new THREE.BoxGeometry(2.2, 18, 2.2), transforms: piers },
+    ]),
     usePbr ? pbr.concrete : CLAY_MATERIALS.concrete,
   );
   concreteMesh.userData.matPair = { clay: CLAY_MATERIALS.concrete, pbr: pbr.concrete };
   g.add(concreteMesh);
 
-  // 5. Guardrail & tiang pembatas
-  const metalPosts: { x: number; y: number; z: number; yaw: number; sy: number }[] = [];
+  // 5-7. Semua elemen logam (guardrail/tiang, tiang+arm lampu, gantry) digabung jadi satu mesh per chunk
+  const metalParts: { geo: THREE.BufferGeometry; transforms: SplineTransform[] }[] = [];
+  const metalPosts: SplineTransform[] = [];
   if (!hasSoundWall) {
-    const railMesh = new THREE.Mesh(
-      buildExtrudedBoxes(samples, [
+    metalParts.push({
+      geo: buildExtrudedBoxes(samples, [
         { dMin: OUTER_BARRIER_X, dMax: OUTER_BARRIER_X + 0.14, yMin: 0.44, yMax: 0.72 },
         { dMin: -(OUTER_BARRIER_X + 0.14), dMax: -OUTER_BARRIER_X, yMin: 0.44, yMax: 0.72 },
       ], 0.2, 0.1),
-      usePbr ? pbr.metal : CLAY_MATERIALS.metal,
-    );
-    railMesh.userData.matPair = { clay: CLAY_MATERIALS.metal, pbr: pbr.metal };
-    g.add(railMesh);
+      transforms: [{ x: 0, y: 0, z: 0, yaw: 0 }],
+    });
     for (let s = s0 + 1.25; s < s1; s += 2.5) {
       const sp = spline.sampleAt(s);
       for (const side of [1, -1]) {
         const d = side * (OUTER_BARRIER_X + 0.12);
-        metalPosts.push({ x: sp.x + d * sp.nx, y: HIGHWAY.guardrailH / 2, z: sp.z + d * sp.nz, yaw: sp.yaw, sy: HIGHWAY.guardrailH });
+        metalPosts.push({ x: sp.x + d * sp.nx, y: sp.y + HIGHWAY.guardrailH / 2, z: sp.z + d * sp.nz, yaw: sp.yaw, sy: HIGHWAY.guardrailH });
       }
     }
   } else {
@@ -273,69 +465,86 @@ function buildSplineChunkGroup(
       const sp = spline.sampleAt(s);
       for (const side of [1, -1]) {
         const d = side * (OUTER_BARRIER_X + 0.28);
-        metalPosts.push({ x: sp.x + d * sp.nx, y: HIGHWAY.soundBarrierH / 2, z: sp.z + d * sp.nz, yaw: sp.yaw, sy: HIGHWAY.soundBarrierH + 0.1 });
+        metalPosts.push({ x: sp.x + d * sp.nx, y: sp.y + HIGHWAY.soundBarrierH / 2, z: sp.z + d * sp.nz, yaw: sp.yaw, sy: HIGHWAY.soundBarrierH + 0.1 });
       }
     }
   }
-  addSplineInstanced(g, new THREE.BoxGeometry(0.14, 1, 0.18), CLAY_MATERIALS.metal, pbr.metal, usePbr, metalPosts);
+  metalParts.push({ geo: new THREE.BoxGeometry(0.14, 1, 0.18), transforms: metalPosts });
 
-  // 6. Lampu jalan di median tiap 25 m
-  const lampPoles: { x: number; y: number; z: number; yaw: number }[] = [];
-  const lampArms: { x: number; y: number; z: number; yaw: number }[] = [];
-  const lampHeads: { x: number; y: number; z: number; yaw: number }[] = [];
-  for (let s = s0 + 12.5; s < s1; s += 25) {
-    const sp = spline.sampleAt(s);
-    lampPoles.push({ x: sp.x, y: 4.75, z: sp.z, yaw: sp.yaw });
-    lampArms.push({ x: sp.x, y: 9.45, z: sp.z, yaw: sp.yaw });
-    lampHeads.push(
-      { x: sp.x + 2.8 * sp.nx, y: 9.35, z: sp.z + 2.8 * sp.nz, yaw: sp.yaw },
-      { x: sp.x - 2.8 * sp.nx, y: 9.35, z: sp.z - 2.8 * sp.nz, yaw: sp.yaw },
+  // 6. Lampu jalan di median tiap 25 m (tidak ada di dalam terowongan; pakai strip atap)
+  const lampPoles: SplineTransform[] = [];
+  const lampArms: SplineTransform[] = [];
+  const lampHeads: SplineTransform[] = [];
+  if (!isTunnel) {
+    for (let s = s0 + 12.5; s < s1; s += 25) {
+      const sp = spline.sampleAt(s);
+      lampPoles.push({ x: sp.x, y: sp.y + 4.75, z: sp.z, yaw: sp.yaw });
+      lampArms.push({ x: sp.x, y: sp.y + 9.45, z: sp.z, yaw: sp.yaw });
+      lampHeads.push(
+        { x: sp.x + 2.8 * sp.nx, y: sp.y + 9.35, z: sp.z + 2.8 * sp.nz, yaw: sp.yaw },
+        { x: sp.x - 2.8 * sp.nx, y: sp.y + 9.35, z: sp.z - 2.8 * sp.nz, yaw: sp.yaw },
+      );
+    }
+    metalParts.push({ geo: new THREE.CylinderGeometry(0.1, 0.16, 9.5, 8), transforms: lampPoles });
+    metalParts.push({ geo: new THREE.BoxGeometry(6.0, 0.14, 0.14), transforms: lampArms });
+    const headsMesh = addSplineInstanced(
+      g,
+      new THREE.BoxGeometry(0.95, 0.16, 0.4),
+      CLAY_MATERIALS.metal,
+      isNight ? pbr.lampHead : pbr.metal,
+      usePbr,
+      lampHeads,
     );
-  }
-  addSplineInstanced(g, new THREE.CylinderGeometry(0.1, 0.16, 9.5, 8), CLAY_MATERIALS.metal, pbr.metal, usePbr, lampPoles);
-  addSplineInstanced(g, new THREE.BoxGeometry(6.0, 0.14, 0.14), CLAY_MATERIALS.metal, pbr.metal, usePbr, lampArms);
-  const headsMesh = addSplineInstanced(
-    g,
-    new THREE.BoxGeometry(0.95, 0.16, 0.4),
-    CLAY_MATERIALS.metal,
-    isNight ? pbr.lampHead : pbr.metal,
-    usePbr,
-    lampHeads,
-  );
-  if (headsMesh) {
-    headsMesh.userData.matPair = { clay: CLAY_MATERIALS.metal, pbr: pbr.metal };
-    headsMesh.userData.isLampHead = true;
+    if (headsMesh) {
+      headsMesh.userData.matPair = { clay: CLAY_MATERIALS.metal, pbr: pbr.metal };
+      headsMesh.userData.isLampHead = true;
+    }
   }
 
-  // 7. Gantry di tengah chunk (s0 + 160)
-  const gS = s0 + 160;
-  const gSp = spline.sampleAt(gS);
-  const spanX = OUTER_BARRIER_X * 2 + 1.6;
-  addSplineInstanced(g, new THREE.CylinderGeometry(0.22, 0.25, 6.8, 8), CLAY_MATERIALS.metal, pbr.metal, usePbr, [
-    { x: gSp.x + (OUTER_BARRIER_X + 0.7) * gSp.nx, y: 3.4, z: gSp.z + (OUTER_BARRIER_X + 0.7) * gSp.nz, yaw: gSp.yaw },
-    { x: gSp.x - (OUTER_BARRIER_X + 0.7) * gSp.nx, y: 3.4, z: gSp.z - (OUTER_BARRIER_X + 0.7) * gSp.nz, yaw: gSp.yaw },
-  ]);
-  addSplineInstanced(g, new THREE.BoxGeometry(spanX, 0.8, 0.55), CLAY_MATERIALS.metal, pbr.metal, usePbr, [
-    { x: gSp.x, y: HIGHWAY.gantryClearance + 0.5, z: gSp.z, yaw: gSp.yaw },
-  ]);
-  addSplineInstanced(g, new THREE.BoxGeometry(1, 1, 0.12), CLAY_MATERIALS.concrete, pbr.sign, usePbr, [
-    {
-      x: gSp.x + leftLaneCenterX(1) * gSp.nx - 0.35 * gSp.tx,
-      y: HIGHWAY.gantryClearance + 0.85,
-      z: gSp.z + leftLaneCenterX(1) * gSp.nz - 0.35 * gSp.tz,
-      yaw: gSp.yaw,
-      sx: 6.2,
-      sy: 1.9,
-    },
-    {
-      x: gSp.x + rightLaneCenterX(1) * gSp.nx + 0.35 * gSp.tx,
-      y: HIGHWAY.gantryClearance + 0.85,
-      z: gSp.z + rightLaneCenterX(1) * gSp.nz + 0.35 * gSp.tz,
-      yaw: gSp.yaw,
-      sx: 6.2,
-      sy: 1.9,
-    },
-  ]);
+  // 7. Gantry di tengah chunk (s0 + 160), dilewati di dalam terowongan
+  if (!isTunnel) {
+    const gS = s0 + 160;
+    const gSp = spline.sampleAt(gS);
+    const spanX = OUTER_BARRIER_X * 2 + 1.6;
+    metalParts.push({
+      geo: new THREE.CylinderGeometry(0.22, 0.25, 6.8, 8),
+      transforms: [
+        { x: gSp.x + (OUTER_BARRIER_X + 0.7) * gSp.nx, y: gSp.y + 3.4, z: gSp.z + (OUTER_BARRIER_X + 0.7) * gSp.nz, yaw: gSp.yaw },
+        { x: gSp.x - (OUTER_BARRIER_X + 0.7) * gSp.nx, y: gSp.y + 3.4, z: gSp.z - (OUTER_BARRIER_X + 0.7) * gSp.nz, yaw: gSp.yaw },
+      ],
+    });
+    metalParts.push({
+      geo: new THREE.BoxGeometry(spanX, 0.8, 0.55),
+      transforms: [{ x: gSp.x, y: gSp.y + HIGHWAY.gantryClearance + 0.5, z: gSp.z, yaw: gSp.yaw }],
+    });
+  }
+  const metalMesh = new THREE.Mesh(
+    mergeSplineParts(metalParts),
+    usePbr ? pbr.metal : CLAY_MATERIALS.metal,
+  );
+  metalMesh.userData.matPair = { clay: CLAY_MATERIALS.metal, pbr: pbr.metal };
+  g.add(metalMesh);
+  if (!isTunnel) {
+    const gSp = spline.sampleAt(s0 + 160);
+    addSplineInstanced(g, new THREE.BoxGeometry(1, 1, 0.12), CLAY_MATERIALS.concrete, pbr.sign, usePbr, [
+      {
+        x: gSp.x + leftLaneCenterX(1) * gSp.nx - 0.35 * gSp.tx,
+        y: gSp.y + HIGHWAY.gantryClearance + 0.85,
+        z: gSp.z + leftLaneCenterX(1) * gSp.nz - 0.35 * gSp.tz,
+        yaw: gSp.yaw,
+        sx: 6.2,
+        sy: 1.9,
+      },
+      {
+        x: gSp.x + rightLaneCenterX(1) * gSp.nx + 0.35 * gSp.tx,
+        y: gSp.y + HIGHWAY.gantryClearance + 0.85,
+        z: gSp.z + rightLaneCenterX(1) * gSp.nz + 0.35 * gSp.tz,
+        yaw: gSp.yaw,
+        sx: 6.2,
+        sy: 1.9,
+      },
+    ]);
+  }
 
   // 8. Gedung kota 3 lapis jarak: cek proyeksi terhadap spline agar tidak masuk badan jalan di sisi dalam tikungan
   const rnd = mulberry32((spline.seed ^ Math.imul(chunkIdx + 1, 0x85ebca6b)) >>> 0);
@@ -361,7 +570,7 @@ function buildSplineChunkGroup(
       const pProbe = spline.project(bx, bz, probeS);
       if (Math.abs(pProbe.d) < minClear) return;
     }
-    arr.push({ x: bx, y: h / 2 - 10, z: bz, yaw: sp.yaw, sx: w, sy: h, sz: d });
+    arr.push({ x: bx, y: sp.y + h / 2 - 10, z: bz, yaw: sp.yaw, sx: w, sy: h, sz: d });
   };
 
   for (const side of [1, -1]) {
@@ -399,7 +608,7 @@ export class SplineRoadManager {
     private isNight: boolean,
     private mirrorStencil: boolean,
   ) {
-    this.spline = new RoadSpline({ seed, straightOnly, initialChunks: 6 });
+    this.spline = new RoadSpline({ seed, straightOnly, initialChunks: 6, elevation: true });
     this.update(0, 0);
   }
 
@@ -447,7 +656,7 @@ export class SplineRoadManager {
     this.originX = 0;
     this.originZ = 0;
     this.hintS = startS;
-    this.spline = new RoadSpline({ seed, straightOnly, initialChunks: 6 });
+    this.spline = new RoadSpline({ seed, straightOnly, initialChunks: 6, elevation: true });
     while (startS + 750 > this.spline.totalLength) this.spline.appendChunk();
     if (startS <= 0) this.update(0, 0);
   }
@@ -461,6 +670,10 @@ export class SplineRoadManager {
       if (m.userData.isRoadDeck) m.renderOrder = mirrorStencil ? -1 : 0;
       if (m.userData.isLampHead) {
         m.material = usePbr ? (isNight ? this.pbr.lampHead : this.pbr.metal) : CLAY_MATERIALS.metal;
+        return;
+      }
+      if (m.userData.isTunnelStrip) {
+        m.material = usePbr ? (isNight ? this.pbr.tunnelStrip : this.pbr.metal) : CLAY_MATERIALS.tunnelStrip;
         return;
       }
       const pair = m.userData.matPair as { clay: THREE.Material; pbr: THREE.Material } | undefined;
@@ -512,7 +725,8 @@ export class SplineRoadManager {
         const ds = CHUNK_LEN / EXTRUDE_STEPS;
         const samples: SplineSample[] = [];
         for (let i = 0; i <= EXTRUDE_STEPS; i++) samples.push(this.spline.sampleAt(s0 + i * ds));
-        const hasSoundWall = idx % 2 === 1;
+        const tunnel = this.spline.segments[idx]?.tunnel ?? false;
+        const hasSoundWall = !tunnel && idx % 2 === 1;
         const occRects: ProfileRect[] = [
           { dMin: -HIGHWAY.medianHalfW, dMax: HIGHWAY.medianHalfW, yMin: 0, yMax: HIGHWAY.medianH },
           ...(hasSoundWall
@@ -524,10 +738,20 @@ export class SplineRoadManager {
                 { dMin: OUTER_BARRIER_X, dMax: OUTER_BARRIER_X + 0.14, yMin: 0, yMax: HIGHWAY.guardrailH },
                 { dMin: -(OUTER_BARRIER_X + 0.14), dMax: -OUTER_BARRIER_X, yMin: 0, yMax: HIGHWAY.guardrailH },
               ]),
+          ...(tunnel
+            ? [
+                { dMin: TUNNEL_HALF_WIDTH - 0.12, dMax: TUNNEL_HALF_WIDTH + 0.12, yMin: 0, yMax: TUNNEL_WALL_HEIGHT + TUNNEL_ARCH_RISE },
+                { dMin: -(TUNNEL_HALF_WIDTH + 0.12), dMax: -(TUNNEL_HALF_WIDTH - 0.12), yMin: 0, yMax: TUNNEL_WALL_HEIGHT + TUNNEL_ARCH_RISE },
+              ]
+            : []),
         ];
         const mGrp = new THREE.Group();
-        const mMesh = new THREE.Mesh(buildExtrudedBoxes(samples, occRects), this.pbr.mirrorOccluder);
-        mMesh.scale.y = -1;
+        // Okluder cermin: koordinat pre-scale mirrorScene (scene.scale.y = MIRROR_STRETCH_Y),
+        // sehingga dunia cermin berada di sp.y - MIRROR_STRETCH_Y * localY.
+        const mMesh = new THREE.Mesh(
+          buildExtrudedBoxes(samples, occRects, 1, 1, (sp, localY) => sp.y / MIRROR_STRETCH_Y - localY),
+          this.pbr.mirrorOccluder,
+        );
         mMesh.renderOrder = 0;
         mGrp.add(mMesh);
         this.mirrorSlots.set(idx, mGrp);

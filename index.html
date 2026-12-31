@@ -16,13 +16,50 @@ canvas{display:block}
 #tune label{display:block;margin-top:8px;max-width:100%}#tune input[type=range]{width:100%;accent-color:var(--amber);box-sizing:border-box}#tune input[type=file]{width:100%;max-width:100%;box-sizing:border-box}#info{overflow-wrap:anywhere}
 #help{left:12px;top:calc(12px + env(safe-area-inset-top,0px));max-width:260px;font-size:12px}
 #debug{right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));font:12px/1.5 ui-monospace,monospace;white-space:pre;min-width:260px}
+#runHud{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);display:flex;align-items:flex-end;gap:18px;background:var(--panel);border-radius:6px;padding:10px 16px;pointer-events:none;font-variant-numeric:tabular-nums;z-index:5}
+#runHud .rhLabel{display:block;font-size:10px;letter-spacing:.08em;text-transform:uppercase;opacity:.65}
+#score{min-width:96px;text-align:right;font:700 36px/1 system-ui;color:var(--amber)}
+#runHud .rhRight{min-width:132px}
+#runHud .rhMult{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:12px}
+#mult{font-size:20px;line-height:1}
+#comboBar{height:4px;margin-top:6px;background:#2a3846;border-radius:2px;overflow:hidden}
+#comboFill{height:100%;width:0;background:var(--amber)}
+#runHud .rhMeta{display:flex;justify-content:space-between;gap:12px;margin-top:5px;font-size:11px;opacity:.75}
+#nearToast{position:fixed;top:96px;left:50%;transform:translate(-50%,-6px);background:var(--panel);border-radius:6px;padding:8px 14px;text-align:center;opacity:0;transition:opacity .18s ease,transform .18s ease;pointer-events:none;z-index:5}
+#nearToast.show{opacity:1;transform:translate(-50%,0)}
+#nearToast b{color:var(--amber);font-size:16px;font-variant-numeric:tabular-nums}
+#nearToast .sub{font-size:11px;opacity:.8;margin-top:2px}
+#runEnd{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(6,11,20,.55);z-index:10}
+#runEnd[hidden]{display:none}
+#runEnd .card{background:var(--panel);border:1px solid rgba(255,181,71,.45);border-radius:10px;padding:22px 26px;text-align:center;min-width:300px;max-width:calc(100vw - 32px);box-shadow:0 12px 40px rgba(0,0,0,.45)}
+#runEnd .tag{font:800 28px/1.1 system-ui;letter-spacing:.04em;color:var(--amber)}
+#runEnd .why{margin:8px 0 16px;font-size:13px;opacity:.85}
+#runEnd .summary{display:grid;grid-template-columns:1fr 1fr;gap:12px 22px;margin:0 0 18px;text-align:left}
+#runEnd .summary .main{grid-column:1/-1;text-align:center}
+#runEnd dt{font-size:10px;letter-spacing:.06em;text-transform:uppercase;opacity:.6}
+#runEnd dd{margin:2px 0 0;font:700 18px/1.2 system-ui;font-variant-numeric:tabular-nums}
+#runEnd .summary .main dd{font-size:34px;color:var(--amber)}
+#runEnd button{background:var(--amber);color:#1a1206;border:0;border-radius:6px;padding:10px 18px;font:700 14px/1 system-ui;cursor:pointer}
+#runEnd button:hover{filter:brightness(1.08)}
+#runEnd button:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+#runEnd button span{font-weight:500;opacity:.7;margin-left:4px}
+@media (max-width:720px){
+  #runHud{top:calc(52px + env(safe-area-inset-top,0px));gap:10px;padding:8px 12px}
+  #score{font-size:28px;min-width:72px}
+  #runHud .rhRight{min-width:108px}
+  #nearToast{top:136px}
+  #runEnd .card{padding:18px 16px;min-width:0;width:calc(100vw - 32px);box-sizing:border-box}
+}
+@media (prefers-reduced-motion:reduce){
+  #nearToast{transition:none}
+}
 summary{cursor:pointer}
 </style>
 </head>
 <body>
 <details class="box" id="help" open><summary>Kontrol</summary>
 Klik layar dulu. W/S gas dan rem, A/D belok, Spasi rem tangan, Q/E turun/naik gigi (Q saat berhenti untuk mundur), C ganti kamera, R reset, F3 overlay debug. Gamepad: stik kiri, RT gas, LT rem, A rem tangan.</details>
-<details class="box" id="tune" open><summary>Tuning</summary>
+<details class="box" id="tune"><summary>Tuning</summary>
 <label>Grip ban <input type="range" id="grip" min="0.6" max="1.8" step="0.05" value="1.1"></label>
 <label>Tenaga <input type="range" id="power" min="0.5" max="2" step="0.05" value="1"></label>
 <label>Rem depan <input type="range" id="bias" min="0.45" max="0.8" step="0.01" value="0.62"></label>
@@ -32,10 +69,25 @@ Klik layar dulu. W/S gas dan rem, A/D belok, Spasi rem tangan, Q/E turun/naik gi
 <label><input type="checkbox" id="cameraShake" checked> Getaran kamera</label>
 <label><input type="checkbox" id="layer31" checked> Lapisan 3.1 Mesh (Clay)</label>
 <label><input type="checkbox" id="layer32Shd" checked> 3.2 Contact Shadow</label>
-<label><input type="checkbox" id="layer32Ao"> 3.2 Ambient Occlusion <button type="button" id="benchAo" style="margin-left:4px;font-size:11px">Ukur pecahan</button></label>
+<label><input type="checkbox" id="layer32Ao" checked> 3.2 Ambient Occlusion <button type="button" id="benchAo" style="margin-left:4px;font-size:11px">Ukur pecahan</button></label>
 <label><input type="checkbox" id="layer33" checked> 3.3 Materials (PBR)</label>
 <label><input type="checkbox" id="layer34" checked> 3.4 Langit &amp; Cahaya <button type="button" id="bench34" style="margin-left:4px;font-size:11px">Ukur pecahan</button></label>
+<div style="padding-left:14px;font-size:12px">
+  <label><input type="checkbox" id="trafficHeadlights" checked> Lampu depan NPC</label>
+  <label>Intensitas PJU (<span id="pjuIntVal">70</span>) <input type="range" id="pjuInt" min="20" max="120" step="5" value="70"></label>
+  <label>Bloom (<span id="bloomStrVal">0.02</span>) <input type="range" id="bloomStr" min="0" max="0.6" step="0.02" value="0.02"></label>
+  <label>Ambang Bloom (<span id="bloomThrVal">1.0</span>) <input type="range" id="bloomThr" min="1.0" max="4.0" step="0.1" value="1.0"></label>
+  <label>Pantulan IBL bodi (<span id="bodyEnvVal">1.55</span>) <input type="range" id="bodyEnv" min="0" max="4" step="0.05" value="1.55"></label>
+</div>
 <label><input type="checkbox" id="layer35" checked> 3.5 Refleksi <button type="button" id="bench35" style="margin-left:4px;font-size:11px">Ukur</button></label>
+<label><input type="checkbox" id="layer36"> 3.6 Motion Blur <button type="button" id="bench36" style="margin-left:4px;font-size:11px">Ukur</button></label>
+<div style="padding-left:14px;font-size:12px">
+  <b>3.7 Gambar akhir</b> <button type="button" id="bench37" style="font-size:11px">Ukur off/on</button>
+  <label><input type="checkbox" id="layer37TAA" checked> TAA (High)</label>
+  <label><input type="checkbox" id="layer37Bloom" checked> Bloom</label>
+  <label><input type="checkbox" id="layer37Rain" checked> Hujan &amp; cipratan ban</label>
+  <label><input type="checkbox" id="layer37Grade" checked> Tone mapping &amp; color grading</label>
+</div>
 <label><input type="checkbox" id="roadSpline" checked> 4.2 Jalan Spline</label>
 <div style="padding-left:14px;font-size:12px">
   <label>Seed jalan <input type="number" id="roadSeed" value="2026" style="width:90px;background:#182635;color:var(--ink);border:1px solid #2b3e52;border-radius:4px;padding:2px 4px"></label>
@@ -44,6 +96,14 @@ Klik layar dulu. W/S gas dan rem, A/D belok, Spasi rem tangan, Q/E turun/naik gi
 </div>
 <label>Traffic searah (<span id="trafficSameVal">14</span>) <input type="range" id="trafficSame" min="0" max="40" step="2" value="14"></label>
 <label>Traffic lawan arah (<span id="trafficOppVal">4</span>) <input type="range" id="trafficOpp" min="0" max="16" step="1" value="4"></label>
+<label><input type="checkbox" id="expCamStreak" checked> Percobaan: Kamera &amp; Garis Lampu</label>
+<div style="padding-left:14px;font-size:12px">
+  <label>Jarak kamera <input type="range" id="expCamDist" min="3.0" max="7.5" step="0.1" value="4.3"></label>
+  <label>Tinggi kamera <input type="range" id="expCamHeight" min="0.9" max="2.5" step="0.05" value="1.45"></label>
+  <label>FOV kamera <input type="range" id="expCamFov" min="55" max="95" step="1" value="75"></label>
+  <label>Panjang garis <input type="range" id="expStreakLen" min="2" max="20" step="0.5" value="4.5"></label>
+  <label>Intensitas garis <input type="range" id="expStreakInt" min="0.2" max="3.0" step="0.05" value="0.55"></label>
+</div>
 <label>Preset grafik
   <select id="preset" style="width:100%;margin-top:2px;background:#182635;color:var(--ink);border:1px solid #2b3e52;border-radius:4px;padding:3px">
     <option value="low">Low</option>
@@ -57,6 +117,32 @@ Klik layar dulu. W/S gas dan rem, A/D belok, Spasi rem tangan, Q/E turun/naik gi
 <div style="margin-top:8px;font-size:11px;opacity:.8"><a href="/preview.html" style="color:var(--amber)">Pratinjau 10 mobil</a> · Kredit: <a href="https://sketchfab.com/3d-models/generic-passenger-car-pack-20f9af9b8a404d5cb022ac6fe87f21f5" target="_blank" rel="noopener" style="color:var(--amber)">Generic passenger car pack</a> oleh Comrade1280 (CC BY 4.0, model diubah)</div>
 </details>
 <div class="box" id="hud"><div id="spd">0</div>km/jam, gigi <b id="gear">1</b><div id="rpmbar"><div id="rpm"></div></div></div>
+<div id="runHud">
+  <div><span class="rhLabel">Skor</span><div id="score">0</div></div>
+  <div class="rhRight">
+    <div class="rhMult"><span class="rhLabel">Multiplier</span><b id="mult">×1.0</b></div>
+    <div id="comboBar" aria-hidden="true"><div id="comboFill"></div></div>
+    <div class="rhMeta"><span id="dist">0,00 km</span><span id="peak">0 km/jam puncak</span></div>
+  </div>
+</div>
+<div id="nearToast" role="status" aria-live="polite">
+  <div>NEAR MISS <b id="toastGap">0 cm</b></div>
+  <div class="sub" id="toastSub">+0 · ×1.0</div>
+</div>
+<div id="runEnd" hidden role="alertdialog" aria-labelledby="runEndTag">
+  <div class="card">
+    <div class="tag" id="runEndTag">AKHIR RUN</div>
+    <div class="why" id="runEndWhy">Tabrakan keras</div>
+    <dl class="summary">
+      <div class="main"><dt>Skor Total</dt><dd id="endScore">0</dd></div>
+      <div><dt>Jarak</dt><dd id="endDist">0,00 km</dd></div>
+      <div><dt>Kecepatan Puncak</dt><dd id="endPeak">0 km/jam</dd></div>
+      <div><dt>Total Near Miss</dt><dd id="endNmCount">0</dd></div>
+      <div><dt>Near Miss Terdekat</dt><dd id="endNmClosest">—</dd></div>
+    </dl>
+    <button type="button" id="runAgain">Main Lagi <span>R</span></button>
+  </div>
+</div>
 <div class="box" id="debug"></div>
 <script type="module" src="/src/main.ts"></script>
 </body>

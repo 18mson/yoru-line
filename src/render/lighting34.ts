@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { clamp, float, mix, normalize, positionLocal, pow, vec3 } from 'three/tsl';
-import type { RoadSpline } from '../road/spline';
+import { TUNNEL_LIGHT_LATERAL, tunnelCeilingHeight, type RoadSpline } from '../road/spline';
 
 /** Langit malam gelap di zenith dengan glow kota redup di horizon (TSL, memakai arah lokal skybox). */
 export function createNightBackgroundNode(): THREE.Node<'vec3'> {
@@ -18,40 +18,40 @@ export function createNightBackgroundNode(): THREE.Node<'vec3'> {
   return mix(zenith, horizonCool, skyBand).add(horizonWarm.mul(cityGlow));
 }
 
-/** IBL malam (dibuat sekali saat startup) untuk pantulan cat clearcoat & metal. */
+/** IBL malam HDR (dibuat sekali saat startup) untuk pantulan tajam cat clearcoat & rim light. */
 export function createNightIBL(renderer: THREE.WebGPURenderer): THREE.Texture {
   const env = new THREE.Scene();
-  env.background = new THREE.Color(0x060a14);
+  env.background = new THREE.Color(0x040710);
 
-  const geo = new THREE.PlaneGeometry(3.4, 0.9);
+  const geo = new THREE.PlaneGeometry(3.2, 0.75);
   for (let i = 0; i < 16; i++) {
     const isSodium = i % 3 !== 0;
+    const col = new THREE.Color(isSodium ? 0xffa852 : 0xb8d4ff).multiplyScalar(isSodium ? 1.55 : 1.25);
     const mat = new THREE.MeshBasicMaterial({
-      color: isSodium ? 0xffb86c : 0x7cb2ff,
+      color: col,
       side: THREE.DoubleSide,
     });
     const p = new THREE.Mesh(geo, mat);
     const a = (i / 16) * Math.PI * 2;
-    p.position.set(Math.cos(a) * 11, 2.5 + (i % 4) * 0.9, Math.sin(a) * 11);
+    p.position.set(Math.cos(a) * 11, 2.6 + (i % 4) * 0.9, Math.sin(a) * 11);
     p.lookAt(0, 0, 0);
     env.add(p);
   }
-  // Strip lampu sodium di atas (y = 8..10 m) agar atap dan kap mobil memantulkan sorot lampu jalan
-  const overGeo = new THREE.PlaneGeometry(1.8, 6.0);
-  for (const zOff of [-6, 0, 6]) {
-    const p = new THREE.Mesh(overGeo, new THREE.MeshBasicMaterial({ color: 0xffc680, side: THREE.DoubleSide }));
-    p.position.set(0, 9.5, zOff);
-    p.rotation.x = Math.PI / 2;
-    env.add(p);
-  }
-  // Lantai pantul lembut agar bagian bawah bodi tidak terlalu gelap
+  // Lantai pantul gelap-terang agar sisi bawah bodi & diffuser punya kontras aspal malam
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(24, 24),
-    new THREE.MeshBasicMaterial({ color: 0x10141c }),
+    new THREE.MeshBasicMaterial({ color: 0x0b0f17 }),
   );
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = -2;
   env.add(floor);
+  const floorCenter = new THREE.Mesh(
+    new THREE.PlaneGeometry(5.5, 24),
+    new THREE.MeshBasicMaterial({ color: 0x1e1711 }),
+  );
+  floorCenter.rotation.x = -Math.PI / 2;
+  floorCenter.position.y = -1.98;
+  env.add(floorCenter);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   const tex = pmrem.fromScene(env, 0.04).texture;
@@ -60,48 +60,96 @@ export function createNightIBL(renderer: THREE.WebGPURenderer): THREE.Texture {
   return tex;
 }
 
+const POLE_SPACING = 25;
+const FADE_NEAR = 18;
+const FADE_FAR = 36;
+const CAR_TOP_Y = 1.3;
+
+function pjuPoleFade(dist: number): number {
+  const t = Math.max(0, Math.min(1, (dist - FADE_NEAR) / (FADE_FAR - FADE_NEAR)));
+  return 1 - t * t * (3 - 2 * t);
+}
+
+/** Attenuasi PointLight yang sama dengan shader Three (decay + cutoff window). */
+function pjuAttenuation(dist: number, cutoff: number, decay: number): number {
+  const distanceFalloff = 1 / Math.max(Math.pow(dist, decay), 0.01);
+  if (cutoff <= 0) return distanceFalloff;
+  const w = Math.max(0, 1 - Math.pow(dist / cutoff, 4));
+  return distanceFalloff * w * w;
+}
+
+/** Level terang-redup cahaya PJU di bodi mobil pada posisi s tertentu (0..1). */
+function pjuCarLevelAt(s: number, lateral: number, cutoff: number, decay: number): number {
+  const base = 6.8 - CAR_TOP_Y;
+  const maxRaw = pjuAttenuation(Math.hypot(lateral, base), cutoff, decay);
+  const minRaw = 2 * pjuAttenuation(Math.hypot(lateral, base, POLE_SPACING * 0.5), cutoff, decay);
+  if (maxRaw <= minRaw + 1e-9) return 0;
+  const centerPole = Math.round((s - 12.5) / POLE_SPACING);
+  let raw = 0;
+  for (const offset of [-1, 0, 1]) {
+    const poleS = (centerPole + offset) * POLE_SPACING + 12.5;
+    const fade = pjuPoleFade(Math.abs(poleS - s));
+    if (fade <= 0) continue;
+    raw += fade * pjuAttenuation(Math.hypot(lateral, base, poleS - s), cutoff, decay);
+  }
+  return Math.max(0, Math.min(1, (raw - minRaw) / (maxRaw - minRaw)));
+}
+
 /**
  * 3 PointLight bergulir (jumlah tetap, selalu ada di scene agar tidak pernah compile shader ulang).
  * Intensitas memudar halus dengan jarak sehingga transisi antar tiang 25 m bebas kedipan.
  */
 export class RollingStreetLights {
   readonly lights: THREE.PointLight[] = [];
-  // Ditempatkan di X = 5.8 m (tepat di atas jalur pemain) pada Y = 6.8 m agar highlight hangat
-  // jelas menyapu atap dan kap mobil, sementara aspal gelap tetap tidak terlalu terang.
-  private readonly maxIntensity = 38;
+  // Ditempatkan di X = 5.8 m pada Y = 6.8 m; intensitas dinaikkan agar sapuan highlight
+  // jelas mengalir dari kap depan -> atap -> spatbor belakang tiap melewati tiang 25 m.
+  maxIntensity = 70;
+  /** 0 saat cahaya PJU paling redup di mobil, 1 saat paling terang; mengatur terang-redup IBL. */
+  level = 0;
+  private readonly streetColor = new THREE.Color(0xffb466);
+  private readonly tunnelColor = new THREE.Color(0xcfe0ff);
+  private readonly tunnelLightY = tunnelCeilingHeight(TUNNEL_LIGHT_LATERAL) - 0.65;
 
   constructor(scene: THREE.Scene) {
     for (let i = 0; i < 3; i++) {
-      const l = new THREE.PointLight(0xffb466, 0, 22, 1.7);
+      const l = new THREE.PointLight(0xffb466, 0, 26, 1.4);
       l.position.set(5.8, 6.8, 12.5 + i * 25);
       scene.add(l);
       this.lights.push(l);
     }
   }
 
-  update(playerZ: number, enabled: boolean, spline?: RoadSpline, playerS?: number): void {
+  update(playerZ: number, enabled: boolean, spline?: RoadSpline, playerS?: number, playerD = 0, tunnelBlend = 0): void {
     if (!enabled) {
       for (const l of this.lights) l.intensity = 0;
+      this.level = 0;
       return;
     }
     const sPos = spline && playerS !== undefined ? playerS : playerZ;
-    const centerPole = Math.round((sPos - 12.5) / 25);
+    const centerPole = Math.round((sPos - 12.5) / POLE_SPACING);
+    const lateral = Math.abs(playerD - TUNNEL_LIGHT_LATERAL);
+    const lightY = 6.8 + (this.tunnelLightY - 6.8) * tunnelBlend;
     for (const offset of [-1, 0, 1]) {
       const poleIdx = centerPole + offset;
       const slot = ((poleIdx % 3) + 3) % 3;
-      const poleS = poleIdx * 25 + 12.5;
+      const poleS = poleIdx * POLE_SPACING + 12.5;
       const dist = Math.abs(poleS - sPos);
-      // Smoothstep dari 18 m ke 36 m: tepat 0 sebelum slot berpindah di 37.5 m -> nol kedipan
-      const t = Math.max(0, Math.min(1, (dist - 18) / 18));
-      const fade = 1 - t * t * (3 - 2 * t);
+      const fade = pjuPoleFade(dist);
       const l = this.lights[slot];
       if (spline && poleS >= 0) {
         const sp = spline.sampleAt(poleS);
-        l.position.set(sp.x + 5.8 * sp.nx, 6.8, sp.z + 5.8 * sp.nz);
+        l.position.set(
+          sp.x + TUNNEL_LIGHT_LATERAL * sp.nx,
+          sp.y + lightY,
+          sp.z + TUNNEL_LIGHT_LATERAL * sp.nz,
+        );
       } else {
-        l.position.set(5.8, 6.8, poleS);
+        l.position.set(TUNNEL_LIGHT_LATERAL, lightY, poleS);
       }
-      l.intensity = this.maxIntensity * fade;
+      l.intensity = this.maxIntensity * fade * (1 + 0.7 * tunnelBlend);
+      l.color.copy(this.streetColor).lerp(this.tunnelColor, tunnelBlend);
     }
+    const ref = this.lights[0];
+    this.level = pjuCarLevelAt(sPos, lateral, ref.distance, ref.decay);
   }
 }

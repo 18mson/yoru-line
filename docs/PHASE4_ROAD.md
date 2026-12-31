@@ -1,6 +1,41 @@
 # Rencana Fase 4 — Jalan Otomatis (Spline, Elevasi, Terowongan, & Floating Origin)
 
-Status: **Menunggu persetujuan user** (belum ada kode yang ditulis; lapisan 3.6 dan 3.7 ditunda sesuai arahan).
+Status: **Langkah 4.1–4.6 terimplementasi dan terverifikasi otomatis/ukur browser; inspeksi visual manual oleh user belum dilakukan** (elevasi `Y(s)` **aktif default** di `RoadSpline`, worker, dan render; lapisan 3.6 dan 3.7 sudah selesai dan aktif sesuai preset). Langkah 4.6 (terowongan) sudah diimplementasikan; hasil ukur headless masih **di atas anggaran 8 ms** pada sesi pengukuran ini (rincian di bawah).
+
+Implementasi Langkah 4.6 (terowongan):
+- `src/road/spline.ts`: aturan deterministik `TUNNEL_FIRST_CHUNK = 4`, `TUNNEL_CHUNK_PERIOD = 6` (chunk 4, 10, 16, …; 250 m tiap 1,5 km), nonaktif pada `straightOnly`; chunk terowongan dipaksa datar (`peakGrade = 0`) agar mulut portal tidak berada di transisi elevasi curam. Profil lengkung `TUNNEL_HALF_WIDTH = OUTER_BARRIER_X + 0.69` (14,015 m), `TUNNEL_WALL_HEIGHT = 4,2 m`, `TUNNEL_ARCH_RISE = 3,4 m`, `tunnelCeilingHeight(d)`; `RoadSpline.tunnelBlendAt(s)` smoothstep 0→1 dengan fade 20 m di sekitar portal (0,5 tepat di bidang portal).
+- `src/render/splineRoad.ts`: cangkang beton melengkung per chunk terowongan (satu mesh, ring portal tebal 0,9 m di kedua ujung) + dua strip LED atap memanjang di `d = ±5,8 m` (satu mesh emissive); dinding peredam suara, tiang/arm/head lampu jalan, dan gantry dilewati di chunk terowongan (guardrail, median, pilar, marka, sambungan, gedung tetap ada); okluder cermin ditambah dinding terowongan.
+- `src/render/materials33.ts`, `src/render/slice31.ts`, `src/render/lighting34.ts`: material beton terowongan & strip emissive (dua sisi), uniform `tunnelBlend` menggeser kolam cahaya aspal dari hangat ke putih dingin, fog malam/dasar diinterpolasi ke `0x12151c` (near/far `45–330 m`), ambient/hemi/key/fill/IBL diredam di dalam, 3 `PointLight` bergulir menjadi lampu strip putih dingin di ketinggian langit-langit (`tunnelCeilingHeight(5,8) − 0,65`) dan intensitasnya dikompensasi; saat masuk–keluar nilai dihitung dari `tunnelBlendAt(playerS)` tiap frame.
+- `src/render/weather37.ts`, `src/main.ts`: hujan dan cipratan diredam mengikuti `tunnelBlend` (tersembunyi di dalam terowongan), debug overlay menambah baris `4.6 tunnel`.
+- `src/road/spline.test.ts`: 4 test tambahan (periodisitas/nonaktif `straightOnly`, segmen terowongan 250 m & datar, `tunnelBlendAt` termasuk 0,5 di portal dan fade 0, `tunnelCeilingHeight`).
+
+Hasil ukur & verifikasi Langkah 4.6 (Edge headless 159.0.4402.72, WebGPU, Apple M4 8-core, macOS 26.7.3, kanvas 1280×720, dpr 1,00, preset High/AO on/cermin on, 3 run per titik × 20 frame digerakkan CDP, sesi 2026-12-31):
+- `startS=0` (luar): GPU median **8,54 ms** (8,16/8,54/9,51), `60 fps`, draw call `177–186`, segitiga `250.564–279.528`.
+- `startS=960` (bidang portal masuk, blend 0,50): GPU median **10,12 ms** (8,04/10,12/10,51), `60 fps`, draw call `193`, segitiga `308.360–316.048`.
+- `startS=1000` (dalam, blend 1,00): GPU median **9,02 ms** (8,98/9,02/9,27), `60 fps`, draw call `178`, segitiga `299.377`. Run terpisah sempat mencatat `6,50–6,91 ms` di dalam; GPUTimer antar-run bervariasi.
+- `startS=1210` (bidang portal keluar, blend 0,50): GPU median **8,13 ms** (7,79/8,13/8,40), `60 fps`, draw call `192–199`, segitiga `294.958–309.889`.
+- `startS=1240` (luar setelah keluar): GPU median **9,14 ms** (8,59/9,14/10,63), `60 fps`, draw call `181–183`, segitiga `280.542–287.618`.
+- Catatan jujur: pada sesi headless ini GPU **di atas anggaran 8 ms** (sesi 4.5 sebelumnya `10,67–13,23 ms` pada dpr 1,25 juga di atas anggaran; belum diukur ulang di Edge headed/dpr 1,25). Jumlah draw call di dalam terowongan lebih rendah dari luar karena lampu/gantry/peredam dilewati, sedangkan di titik portal dua chunk (luar + terowongan) terlihat bersamaan.
+- Uji jalan (tekannya `W`): masuk dari `?startS=900`, blend `0,00 → 0,15 → 0,58 → 0,97 → 1,00` pada 86–109 km/jam; keluar dari `?startS=1080`, `dalam → transisi 0,28 (124 km/jam) → luar 0,00 (130 km/jam)`; overlay `60 fps`, tanpa exception aplikasi.
+- Perbandingan screenshot `startS=1000` dengan dan tanpa cangkang: 97,7% piksel separuh atas berubah. Ini menunjukkan cangkang memengaruhi gambar, tetapi tidak membuktikan tidak ada kebocoran langit; pemeriksaan visual tetap diperlukan.
+- `npm run typecheck`, `npm test` (12 file, **105 test**), dan `npm run build` lolos.
+- Belum diverifikasi: inspeksi visual manual user (bentuk/terang terowongan, kenyamanan transisi), pengukuran Edge headed dpr 1,25, dan runtime WebGL 2 untuk terowongan.
+
+Implementasi Langkah 4.5:
+- `src/road/spline.ts`: profil elevasi `raised-cosine` per chunk (`MAX_GRADE = 4%`, `MIN_GRADE = 2%`, gradien 0 di batas chunk/C1), integrasi RK4 `Y(s)` tiap `2 m`, evaluasi Hermite kubik di `sampleAt`; `elevation: false` tetap tersedia untuk jalan datar (`straightOnly` otomatis datar).
+- Render: mobil mengikuti `Y(s)` + pitch `atan(slopeAlong)`, kamera/lookAt memakai elevasi lokal, contact shadow dan traffic (posisi/pitch/glow/beam/lampu/taillight/cermin) memakai frame 3D jalan (`src/render/roadFrame.ts`), rolling street lights di `sp.y + 6.8`, chunk spline (dek/marka/sambungan/pilar/pembatas/lampu/gantry/gedung/okluder cermin) mengikuti elevasi.
+- Cermin: emitor & okluder memakai bidang singgung lokal `(x0, y0, z0, tx, tz, slope)` (slope dikompensasi `MIRROR_STRETCH_Y = 0,55`); mask oklusi jalur RenderPipeline/AO memakai pass depth khusus dek jalan (`ROAD_MASK_LAYER = 5`) agar akurat di tanjakan/turunan & tikungan; jalur AO-off tetap memakai stencil.
+
+Hasil ukur Langkah 4.4 (sebelum integrasi 4.5; WebGPU, dev server, overlay `F3`):
+- Trafik default (`14 + 4`), 8 sampel: draw call **`168–179`** (sebelum optimasi merge: `277`), GPU avg **`3,01–5,16 ms`**, segitiga `~247k–277k`.
+- Trafik `0/0`: draw call **`97`** (sebelumnya `131`), GPU avg **`3,56 ms`**.
+
+Hasil ukur ulang setelah integrasi Langkah 4.5 (WebGPU, dev server, trafik default `14 + 4`, `dpr 1,25`, 8 sampel per titik, sesi 2026-12-31):
+- `startS=0` (datar): draw call **`172–183`**, GPU **`10,67–13,23 ms`**, `fps 60`, segitiga `250.562–293.560`.
+- `startS=600` (tanjakan, gradien `+3,78%`): draw call **`167–178`**, GPU **`12,05–13,03 ms`**, `fps 60`, segitiga `267.222–310.669`; `car.position.y = 7,795` = `sample.y`, `car.rotation.x = -0,0378` = `atan(slopeAlong)`.
+- `startS=800` (turunan, gradien `-3,24%`): draw call **`169–178`**, GPU **`11,61–13,12 ms`**, `fps 60`, segitiga `262.250–303.501`; `car.position.y = 8,489` = `sample.y`, `car.rotation.x = +0,0324` = `atan(slopeAlong)`.
+- Catatan jujur: pada sesi pengukuran ini GPU **di atas anggaran 8 ms** (angka 4.4 di atas berasal dari pengukuran sebelum integrasi 4.5; penyebab selisih belum diisolasi). Tidak ada error console. Verifikasi otomatis cermin: pada `startS=600`, titik mesh streak cermin berada `-0,02 m` di bawah bidang jalan lokal di sepanjang 4,5 m; cermin tampil di jalur AO-full, AO-off, dan spline-off. Inspeksi visual manual (roda/bayangan menempel, pantulan tepat di bawah bemper) belum dilakukan.
+- `npm run typecheck`, `npm test` (10 file, **92 test**), dan `npm run build` lolos.
 
 ---
 

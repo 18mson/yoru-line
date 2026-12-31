@@ -1,11 +1,14 @@
 import * as THREE from 'three/webgpu';
 import { MANIFEST } from '../assets/manifest';
-import { HIGHWAY, OUTER_BARRIER_X, SLICE_START, leftLaneCenterX, rightLaneCenterX } from '../road/slice500';
-import { TrafficManager } from '../traffic/traffic';
+import { HIGHWAY, OUTER_BARRIER_X, leftLaneCenterX, rightLaneCenterX } from '../road/slice500';
+import type { TrafficCar } from '../traffic/traffic';
 import { createNightBackgroundNode, createNightIBL, RollingStreetLights } from './lighting34';
-import { createCurvedTaillightBarGeometry, createPbrMaterials, MIRROR_STRETCH_Y, type PbrMaterialSet } from './materials33';
+import { bodyPjuLateral, bodyPjuPhase, createPbrMaterials, createQuadTaillightMirrorGeometry, MIRROR_STRETCH_Y, setPlayerBodyEnvMap, trafficHeadlightIntensity, type PbrMaterialSet } from './materials33';
+import type { SplineProjection } from '../road/spline';
 import { SplineRoadManager } from './splineRoad';
 import { TrafficRenderer } from './trafficRender';
+import { setRoadSurfaceQuaternion } from './roadFrame';
+import { ROAD_MASK_LAYER } from './pipeline';
 
 const SLICE_LEN = HIGHWAY.sliceLen;
 
@@ -24,6 +27,8 @@ export const CLAY_MATERIALS = {
   road: new THREE.MeshStandardMaterial({ color: 0x6c727a, roughness: 0.9, metalness: 0.05 }),
   marking: new THREE.MeshStandardMaterial({ color: 0xb8bec6, roughness: 0.85, metalness: 0.02 }),
   concrete: new THREE.MeshStandardMaterial({ color: 0x868c94, roughness: 0.88, metalness: 0.05 }),
+  tunnel: new THREE.MeshStandardMaterial({ color: 0x8a9098, roughness: 0.88, metalness: 0.05, side: THREE.DoubleSide }),
+  tunnelStrip: new THREE.MeshStandardMaterial({ color: 0xd0d8e2, roughness: 0.4, metalness: 0.1, side: THREE.DoubleSide }),
   metal: new THREE.MeshStandardMaterial({ color: 0x9aa1aa, roughness: 0.65, metalness: 0.2 }),
   buildingNear: new THREE.MeshStandardMaterial({ color: 0x5c636c, roughness: 0.92, metalness: 0.05 }),
   buildingMid: new THREE.MeshStandardMaterial({ color: 0x4b525a, roughness: 0.94, metalness: 0.04 }),
@@ -179,6 +184,7 @@ function buildSliceChunk(
   );
   deck.position.set(0, -HIGHWAY.deckThickness / 2, SLICE_LEN / 2);
   deck.userData.isRoadDeck = true;
+  deck.layers.enable(ROAD_MASK_LAYER);
   g.add(deck);
 
   // Sambungan ekspansi jembatan tiap 25 m (tipis, layer 2)
@@ -357,19 +363,28 @@ export interface Slice31World {
   splineGroup: THREE.Group;
   trafficGroup: THREE.Group;
   taillightMat: THREE.MeshStandardMaterial;
-  updateLoop: (z: number, x?: number, dt?: number, playerV?: number, timeSec?: number) => void;
-  updatePlayerMirror: (x: number, z: number, psi: number, pitch: number, roll: number) => void;
+  taillightIntensity: THREE.UniformNode<'float', number>;
+  updateLoop: (z: number, x?: number, dt?: number, playerV?: number, timeSec?: number, camX?: number, camZ?: number) => void;
+  updatePlayerMirror: (x: number, z: number, psi: number, pitch: number, roll: number, camX?: number, camZ?: number) => void;
   setMaterialsEnabled: (usePbr: boolean, playerModel?: THREE.Object3D | null) => void;
   setLightingEnabled: (enabled: boolean) => void;
   setLightingStage: (stage: 'off' | 'sky' | 'pool' | 'full') => void;
   setBenchOverrides: (opts: { ibl: boolean; pt: boolean; fog: boolean } | null) => void;
   setReflectionMode: (mode: ReflectionMode) => void;
   setSplineRoad: (enabled: boolean, seed: number, straightOnly: boolean, startS?: number) => void;
-  setTrafficDensity: (sameDir: number, oppDir: number) => void;
+  /** State traffic terbaru dari worker (dipakai render instancing). */
+  setTrafficCars: (cars: readonly TrafficCar[]) => void;
+  setExpStreak: (enabled: boolean, lengthM: number, intensity: number) => void;
   setWorldOrigin: (originX: number, originZ: number) => void;
-  projectSpline: (x: number, z: number) => { s: number; d: number; sample: { x: number; z: number; nx: number; nz: number } } | null;
+  projectSpline: (x: number, z: number) => SplineProjection | null;
   setContactShadowVisible: (visible: boolean) => void;
   setBraking: (braking: boolean) => void;
+  setStreetLightIntensity: (val: number) => void;
+  setTrafficHeadlightsEnabled: (enabled: boolean) => void;
+  setMirrorDepthMask: (maskNode: THREE.Node<'float'>) => void;
+  setMirrorDepthOcclusion: (enabled: boolean) => void;
+  /** 0 = luar, 1 = dalam terowongan (dipakai untuk meredam hujan di dalam). */
+  getTunnelBlend: () => number;
 }
 
 export function buildSlice31World(
@@ -384,6 +399,12 @@ export function buildSlice31World(
   const nightBgNode = createNightBackgroundNode();
   const nightIBL = createNightIBL(renderer);
   const nightFog = new THREE.Fog(0x080c16, 120, 460);
+  const nightFogColor = nightFog.color.clone();
+  const neutralFogColor = neutralFog.color.clone();
+  const tunnelFogColor = new THREE.Color(0x12151c);
+  const NIGHT_FOG = { near: 120, far: 460 };
+  const NEUTRAL_FOG = { near: 140, far: 480 };
+  const TUNNEL_FOG = { near: 45, far: 330 };
 
   // Semua lampu dibuat sekali di startup; toggle 3.4 hanya mengubah intensitas (nol compile shader ulang)
   const hemi = new THREE.HemisphereLight(0xdce6f2, 0x2a2e34, 1.8);
@@ -418,6 +439,7 @@ export function buildSlice31World(
   let splineSeed = 2026;
   let splineStraight = false;
   let splineStartS = 0;
+  let currentTraffic: readonly TrafficCar[] = [];
   let curOriginX = 0;
   let curOriginZ = 0;
   const splineRoad = new SplineRoadManager(
@@ -433,14 +455,12 @@ export function buildSlice31World(
   scene.add(splineRoad.group);
   mirrorScene.add(splineRoad.mirrorGroup);
 
-  let trafficSame = 14;
-  let trafficOpp = 4;
-  let trafficMgr = new TrafficManager({ seed: splineSeed, sameDirCount: trafficSame, oppDirCount: trafficOpp }, SLICE_START.z);
   const trafficRenderer = new TrafficRenderer(pbr, CLAY_MATERIALS.car);
   scene.add(trafficRenderer.group);
   mirrorScene.add(trafficRenderer.mirrorGroup);
 
   const mirrorPlayerCar = new THREE.Group();
+  mirrorPlayerCar.rotation.order = 'YXZ';
   const mirrorPlayerBody = new THREE.Group();
   mirrorPlayerCar.add(mirrorPlayerBody);
   const [mpw, mph, mpl] = MANIFEST['car.player'].size;
@@ -448,9 +468,23 @@ export function buildSlice31World(
   mirrorPlayerOcc.position.set(0, -(mph / 2), 0.2);
   mirrorPlayerOcc.scale.set(1, -1, 1);
   mirrorPlayerOcc.renderOrder = 0;
-  const mirrorPlayerTl = new THREE.Mesh(createCurvedTaillightBarGeometry(), pbr.mirrorTaillight);
+  const mirrorPlayerTl = new THREE.Mesh(createQuadTaillightMirrorGeometry(), pbr.mirrorTaillight);
   mirrorPlayerTl.scale.set(1, -2.2, 1);
   mirrorPlayerTl.renderOrder = 1;
+
+  const playerStreakGeo = new THREE.PlaneGeometry(0.46, 1.0);
+  playerStreakGeo.rotateX(-Math.PI / 2);
+  playerStreakGeo.translate(0, 0, 0.5);
+  const mirrorPlayerStreaks = ([-0.44, 0.44] as const).map((lx) => {
+    const m = new THREE.Mesh(playerStreakGeo, pbr.mirrorPlayerStreak);
+    m.position.set(lx, -0.02 / MIRROR_STRETCH_Y, -1.88);
+    m.scale.set(1, 1, 8);
+    m.renderOrder = 1;
+    m.visible = false;
+    mirrorScene.add(m);
+    return { lx, mesh: m };
+  });
+
   mirrorPlayerBody.add(mirrorPlayerOcc, mirrorPlayerTl);
   mirrorScene.add(mirrorPlayerCar);
 
@@ -475,21 +509,24 @@ export function buildSlice31World(
 
   let playerRootRef: THREE.Object3D | null = null;
   let contactShadowVisible = true;
+  let iblPjuLevel = 1;
+  const PJU_IBL_MIN = 0.15;
 
   function applyLightingState(): void {
     const isSky = lightingStage !== 'off';
     const isPool = lightingStage === 'pool' || lightingStage === 'full';
+    const iblOn = isSky && !(benchOv && !benchOv.ibl);
     if (isSky) {
       scene.background = null;
       scene.backgroundNode = nightBgNode;
-      scene.environment = benchOv && !benchOv.ibl ? null : nightIBL;
+      scene.environment = iblOn ? nightIBL : null;
       scene.fog = benchOv && !benchOv.fog ? null : nightFog;
-      hemi.color.setHex(0x4a6494);
-      hemi.groundColor.setHex(0x12141a);
-      hemi.intensity = 0.95;
+      hemi.color.setHex(0x3a527a);
+      hemi.groundColor.setHex(0x0c0e14);
+      hemi.intensity = 0.35;
       key.color.setHex(0x88a8dc);
-      key.intensity = 0.45;
-      fill.intensity = 0.2;
+      key.intensity = 0.12;
+      fill.intensity = 0.08;
     } else {
       scene.backgroundNode = null;
       scene.background = neutralBg;
@@ -506,17 +543,22 @@ export function buildSlice31World(
     const poolBase = reflMode === 'off' ? 0.28 : 0.12;
     pbr.roadPoolIntensity.value = pbrActive && isPool ? poolBase : 0;
     pbr.roadAnalyticIntensity.value = pbrActive && isSky && reflMode === 'analytic' ? 1.0 : 0.0;
+    pbr.roadPlayerIntensity.value = pbrActive && isPool ? 1.0 : 0.0;
 
     const mirrorStencil = reflMode === 'mirror' && pbrActive && isSky;
     setStencil(pbr.road, mirrorStencil, 1);
     for (const occMat of [
-      pbr.concrete, pbr.metal, pbr.buildingNear, pbr.buildingMid, pbr.buildingFar,
+      pbr.concrete, pbr.tunnel, pbr.tunnelStrip, pbr.metal, pbr.buildingNear, pbr.buildingMid, pbr.buildingFar,
       pbr.sign, pbr.lampHead, pbr.trafficTaillight, pbr.taillight,
     ]) {
       setStencil(occMat, mirrorStencil, 0);
     }
     trafficRenderer.setState(pbrActive, mirrorStencil, contactShadowVisible);
-    if (playerRootRef) applyOccluderStencil(playerRootRef, mirrorStencil);
+    if (playerRootRef) {
+      applyOccluderStencil(playerRootRef, mirrorStencil);
+      setPlayerBodyEnvMap(playerRootRef, iblOn ? nightIBL : null);
+    }
+    scene.environmentIntensity = iblPjuLevel;
 
     sliceGroup.traverse((o) => {
       if (o.userData.isRoadDeck) {
@@ -533,7 +575,9 @@ export function buildSlice31World(
   }
   applyLightingState();
 
-  let lastPlayerS: number = SLICE_START.z;
+  let expPlayerStreakLen = 8;
+  let tunnelBlend = 0;
+  const streakQuat = new THREE.Quaternion();
 
   return {
     scene,
@@ -542,7 +586,10 @@ export function buildSlice31World(
     splineGroup: splineRoad.group,
     trafficGroup: trafficRenderer.group,
     taillightMat: pbr.taillight,
-    updateLoop(z: number, x = 0, dt = 0, playerV = 0, timeSec = 0) {
+    taillightIntensity: pbr.mirrorTaillightIntensity,
+    updateLoop(z: number, x = 0, _dt = 0, _playerV = 0, timeSec = 0, camX = x, camZ = z - 6.2) {
+      void _dt;
+      void _playerV;
       const base = Math.floor(z / SLICE_LEN) * SLICE_LEN;
       chunk0.position.z = base;
       // Jendela cakupan selalu 2 potongan (1000 m). Perpindahan hanya saat potongan depan
@@ -556,10 +603,32 @@ export function buildSlice31World(
         const proj = splineRoad.project(x, z);
         playerS = proj.s;
         playerD = proj.d;
+        const smp = proj.sample;
+        const sx = smp.slope * smp.tx;
+        const sz = smp.slope * smp.tz;
+        pbr.roadPlane.value.set(sx, sz, smp.y - sx * smp.x - sz * smp.z, smp.y);
+      } else {
+        pbr.roadPlane.value.set(0, 0, 0, 0);
       }
-      lastPlayerS = playerS;
-      if (dt > 0) trafficMgr.update(dt, playerS, playerD, playerV);
-      trafficRenderer.update(trafficMgr.cars, playerS, timeSec, splineEnabled ? splineRoad.currentSpline : undefined);
+      tunnelBlend = splineEnabled ? splineRoad.currentSpline.tunnelBlendAt(playerS) : 0;
+      pbr.tunnelBlend.value = tunnelBlend;
+      const isSkyNow = lightingStage !== 'off';
+      const fog = isSkyNow ? nightFog : neutralFog;
+      const baseFogC = isSkyNow ? nightFogColor : neutralFogColor;
+      const baseFog = isSkyNow ? NIGHT_FOG : NEUTRAL_FOG;
+      fog.color.copy(baseFogC).lerp(tunnelFogColor, tunnelBlend);
+      fog.near = baseFog.near + (TUNNEL_FOG.near - baseFog.near) * tunnelBlend;
+      fog.far = baseFog.far + (TUNNEL_FOG.far - baseFog.far) * tunnelBlend;
+      // Suasana dalam terowongan: redam ambient langit, kompensasi kolam lampu strip yang lebih terang.
+      hemi.intensity = (isSkyNow ? 0.35 : 1.8) * (1 - 0.35 * tunnelBlend);
+      key.intensity = (isSkyNow ? 0.12 : 2.0) * (1 - 0.65 * tunnelBlend);
+      fill.intensity = (isSkyNow ? 0.08 : 0.9) * (1 - 0.6 * tunnelBlend);
+      const isPoolNow = lightingStage === 'pool' || lightingStage === 'full';
+      const poolBase = reflMode === 'off' ? 0.28 : 0.12;
+      pbr.roadPoolIntensity.value = pbrActive && isPoolNow
+        ? poolBase * (1 + 1.9 * tunnelBlend)
+        : 0;
+      trafficRenderer.update(currentTraffic, playerS, timeSec, camX, camZ, splineEnabled ? splineRoad.currentSpline : undefined);
       mirrorChunk0.position.z = chunk0.position.z;
       mirrorChunk1.position.z = chunk1.position.z;
       rollingLights.update(
@@ -567,12 +636,60 @@ export function buildSlice31World(
         lightingStage === 'full' && (!benchOv || benchOv.pt),
         splineEnabled ? splineRoad.currentSpline : undefined,
         splineEnabled ? splineRoad.currentS : undefined,
+        playerD,
+        tunnelBlend,
       );
+      bodyPjuPhase.value = playerS;
+      bodyPjuLateral.value = Math.abs(playerD - 5.8);
+      // IBL malam untuk material lain mengikuti terang-redup cahaya PJU di mobil
+      const pjuDriven = lightingStage === 'full' && !benchOv;
+      const baseIblLevel = pjuDriven ? PJU_IBL_MIN + (1 - PJU_IBL_MIN) * rollingLights.level : 1;
+      const nextIblLevel = baseIblLevel * (1 - 0.4 * tunnelBlend);
+      if (Math.abs(nextIblLevel - iblPjuLevel) > 0.0005) {
+        iblPjuLevel = nextIblLevel;
+        scene.environmentIntensity = iblPjuLevel;
+      }
     },
-    updatePlayerMirror(x: number, z: number, psi: number, pitch: number, roll: number) {
-      mirrorPlayerCar.position.set(x, 0, z);
-      mirrorPlayerCar.rotation.y = psi;
+    updatePlayerMirror(x: number, z: number, psi: number, pitch: number, roll: number, camX = x, camZ = z - 6.2) {
+      pbr.roadPlayerPos.value.set(x, 0, z);
+      pbr.roadPlayerFwd.value.set(Math.sin(psi), Math.cos(psi));
+      const proj = splineEnabled ? splineRoad.project(x, z) : null;
+      const sample = proj ? proj.sample : null;
+      const roadY = sample ? sample.y : 0;
+      const slopeAlong = sample ? sample.slope * Math.cos(psi - sample.yaw) : 0;
+      // Posisi pre-scale mirrorScene: permukaan jalan berada di roadY / MIRROR_STRETCH_Y.
+      // Geometri cermin sudah dibalik di sumbu Y lokal, jadi frame mengikuti arah jalan;
+      // slope dibagi MIRROR_STRETCH_Y agar kemiringan setelah scale.y = 0.55 tetap sama.
+      mirrorPlayerCar.position.set(x, roadY / MIRROR_STRETCH_Y, z);
+      mirrorPlayerCar.rotation.set(-Math.atan(slopeAlong / MIRROR_STRETCH_Y), psi, 0);
       mirrorPlayerBody.rotation.set(-pitch, 0, -roll);
+      const sn = Math.sin(psi);
+      const cs = Math.cos(psi);
+      const lz = -1.88;
+      for (const s of mirrorPlayerStreaks) {
+        const sx = x + s.lx * cs + lz * sn;
+        const sz = z - s.lx * sn + lz * cs;
+        const sProj = splineEnabled ? splineRoad.project(sx, sz) : null;
+        const ss = sProj ? sProj.sample : null;
+        const sY = ss ? ss.y : 0;
+        const dxCam = camX - sx;
+        const dzCam = camZ - sz;
+        const distCam = Math.hypot(dxCam, dzCam);
+        const effLen = Math.min(expPlayerStreakLen, Math.max(0.5, distCam - 0.35));
+        setRoadSurfaceQuaternion(
+          streakQuat,
+          ss ? ss.tx : 0,
+          ss ? ss.tz : 1,
+          ss ? ss.nx : 1,
+          ss ? ss.nz : 0,
+          ss ? ss.slope / MIRROR_STRETCH_Y : 0,
+          dxCam,
+          dzCam,
+        );
+        s.mesh.position.set(sx, (sY - 0.02) / MIRROR_STRETCH_Y, sz);
+        s.mesh.quaternion.copy(streakQuat);
+        s.mesh.scale.set(1, 1, effLen);
+      }
     },
     setMaterialsEnabled(usePbr: boolean, playerModel?: THREE.Object3D | null) {
       pbrActive = usePbr;
@@ -617,8 +734,7 @@ export function buildSlice31World(
         pbr.worldOriginWin.value = 0;
         pbr.worldOriginNoise.value.set(0, 0);
         splineRoad.rebuild(seed, straightOnly, startS);
-        lastPlayerS = startS + SLICE_START.z;
-        trafficMgr = new TrafficManager({ seed, sameDirCount: trafficSame, oppDirCount: trafficOpp }, lastPlayerS);
+        trafficRenderer.update([], 0, 0, 0, 0, splineEnabled ? splineRoad.currentSpline : undefined);
       }
       sliceGroup.visible = !enabled;
       splineRoad.group.visible = enabled;
@@ -626,10 +742,18 @@ export function buildSlice31World(
       mirrorChunk1.visible = !enabled;
       splineRoad.mirrorGroup.visible = enabled;
     },
-    setTrafficDensity(sameDir: number, oppDir: number) {
-      trafficSame = sameDir;
-      trafficOpp = oppDir;
-      trafficMgr.setDensity(sameDir, oppDir, lastPlayerS);
+    setTrafficCars(cars: readonly TrafficCar[]) {
+      currentTraffic = cars;
+    },
+    setExpStreak(enabled: boolean, lengthM: number, intensity: number) {
+      expPlayerStreakLen = lengthM;
+      mirrorPlayerTl.visible = !enabled;
+      for (const s of mirrorPlayerStreaks) {
+        s.mesh.visible = enabled;
+        s.mesh.scale.z = lengthM;
+      }
+      pbr.expStreakIntensity.value = intensity;
+      trafficRenderer.setExpStreak(enabled, lengthM);
     },
     setWorldOrigin(originX: number, originZ: number) {
       if (originX === curOriginX && originZ === curOriginZ) return;
@@ -650,9 +774,25 @@ export function buildSlice31World(
       trafficRenderer.setState(pbrActive, reflMode === 'mirror' && pbrActive && lightingStage !== 'off', visible);
     },
     setBraking(braking: boolean) {
-      const val = braking ? 4.5 : 1.4;
+      const val = braking ? 4.5 : 2.4;
       pbr.taillight.emissiveIntensity = val;
       pbr.mirrorTaillightIntensity.value = val;
+    },
+    setStreetLightIntensity(val: number) {
+      rollingLights.maxIntensity = val;
+    },
+    setTrafficHeadlightsEnabled(enabled: boolean) {
+      trafficHeadlightIntensity.value = enabled ? 1 : 0;
+      trafficRenderer.setHeadlightsEnabled(enabled);
+    },
+    setMirrorDepthMask(maskNode: THREE.Node<'float'>) {
+      pbr.setMirrorDepthMask(maskNode);
+    },
+    setMirrorDepthOcclusion(enabled: boolean) {
+      pbr.mirrorDepthOcclusion.value = enabled ? 1.0 : 0.0;
+    },
+    getTunnelBlend() {
+      return tunnelBlend;
     },
   };
 }

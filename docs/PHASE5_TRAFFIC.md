@@ -1,6 +1,6 @@
 # Rencana Fase 5 — Traffic AI, Tabrakan, Skor, & HUD
 
-Status: **Menunggu persetujuan user** (belum ada kode Fase 5 yang ditulis; langkah 4.5 & 4.6 ditunda dan jalan spline sudah menjadi default).
+Status: **Langkah 5.1–5.5 selesai (5.1/5.2 di-commit; 5.3–5.5 diimplementasikan & terverifikasi otomatis + smoke test headless, menunggu persetujuan user; cek visual manual + ukur Edge headed belum)**.
 
 ---
 
@@ -15,19 +15,20 @@ Modul AI traffic ditulis murni dalam TypeScript tanpa impor `three` (berjalan di
 2. **Menggunakan 10 Model yang Ada (`MANIFEST`):**
    - Pool memakai seluruh 10 varian mobil KTX2 dari `src/assets/manifest.data.ts`: `car.compact`, `car.coupe`, `car.hatchback`, `car.minivan`, `car.offroad`, `car.pickup`, `car.sedan`, `car.sport`, `car.suv`, `car.wagon`.
    - Ke-10 GLB di-preload sekali saat startup dan di-clone ke pool (`16–20` slot) agar **nol stutter** saat mobil muncul di depan.
-3. **Jaga Jarak (*Car-Following*):**
-   - Tiap NPC memeriksa mobil terdekat di depannya pada lajur yang sama (atau lajur tujuan saat pindah lajur).
-   - Jika jarak bersih $< d_0 + v \cdot T_{\text{headway}}$ (mis. $d_0 = 8\text{ m}$, $T_{\text{headway}} = 1{,}4\text{ dtk}$), NPC mengerem halus menyesuaikan kecepatan mobil depan dan menyalakan **lampu rem** (`braking = true`).
+3. **Jaga Jarak & Menghindari Pemain:**
+   - Tiap NPC memeriksa mobil NPC terdekat di depannya (mengikuti lajur atau lajur tujuan) dan **pemain** pada koridor samping berdasarkan setengah lebar kedua mobil (termasuk prediksi gerak lateral pemain 0,9 dtk dan lajur tujuan saat sedang bergeser).
+   - Kecepatan dibatasi kurva pengereman kinematis (jarak berhenti + waktu reaksi 0,45 dtk, deselerasi nyaman 4,8 m/s²) ditambah formula jaga jarak lama; bila terlalu dekat atau waktu tabrakan < 1,05 dtk, NPC mengerem **darurat** hingga 12,5 m/s² dan menyalakan lampu rem.
+   - Jika pemain berhenti mendadak dan NPC sudah berhenti terlalu mepet (< 5 m) sementara lajur tidak bisa pindah, NPC **mundur dulu** (±2,2 m/s) setelah memastikan belakang bebas, sampai jarak ≥ 8,5 m atau maksimal 2,4 dtk.
 4. **Pindah Lajur dengan Sein:**
-   - Jika NPC terhambat di belakang mobil lebih lambat (kecepatan $< 0{,}85 \, v_{\text{target}}$), AI mengecek lajur sebelah pada sisi jalan yang sama (`laneIdx ± 1`).
-   - Jika celah depan dan belakang di lajur sebelah aman (memperhitungkan posisi pemain juga), NPC menyalakan **sein kiri/kanan** (`blinker = -1 | 1`, berkedip `~1,5 Hz`) selama **`1,0–1,4 dtk` sebelum bergerak**.
-   - Setelah fase sein pendahuluan, NPC bergeser lateral halus (*smoothstep* selama `~1,6 dtk`) menuju pusat lajur baru, lalu mematikan sein.
+   - Jika NPC terhambat mobil lebih lambat atau pemain di depannya (`desiredSpeed < 0,92–0,88 × targetSpeed`, atau perlu rem darurat), AI mengecek lajur sebelah pada sisi jalan yang sama (`laneIdx ± 1`).
+   - Lajur tujuan harus aman terhadap seluruh NPC lain dan **lintasan pemain** (posisi sekarang + prediksi 3 dtk); NPC tidak akan menyalakan sein jika jarak ke pemain lebih kecil dari `kecepatan × 1,1 dtk + 1 m`, dan pindah lajur dibatalkan bila lajur tujuan terhalang saat fase sein.
+   - Jika aman, NPC menyalakan **sein kiri/kanan** (`blinker = -1 | 1`, berkedip `~1,5 Hz`) selama **1,1 dtk sebelum bergerak**, lalu bergeser lateral halus (*smoothstep* selama `1,6 dtk`) menuju pusat lajur baru, lalu mematikan sein.
 5. **Muncul & Daur Ulang di Luar Jarak Pandang (Sesuai Kecepatan Relatif):**
    - Zona aktif traffic adalah `[s_player - 120 m, s_player + 520 m]` (di luar `fog far = 460 m` di depan dan di luar kamera belakang `-30 m`).
    - Saat mobil didaur ulang:
      - Jika mobil **lebih cepat** dari pemain (`v_rel > 0`, mis. pemain diam `0 km/jam` atau melaju `80 km/jam` di jalur searah), mobil baru **spawn dari belakang** di luar pandangan (`s_player - 110..-70 m`) agar menyalip pemain secara alami.
      - Jika mobil **lebih lambat** dari pemain (`v_rel <= 0`, mis. pemain melaju `250 km/jam` atau untuk seluruh mobil lawan arah), mobil baru **spawn dari depan** di luar pandangan (`s_player + 470..520 m`).
-   - Setiap spawn melakukan cek jarak aman terhadap seluruh NPC lain pada lajur yang sama agar **tidak pernah saling tumpang tindih**.
+   - Setiap spawn melakukan cek jarak aman terhadap seluruh NPC lain pada lajur yang sama agar **tidak pernah saling tumpang tindih**, dan kecepatan awal NPC baru dibatasi bila ada mobil lain yang muncul dekat di depannya.
    - Saat *floating origin* menggeser koordinat, `(s, d)` spline tidak terpengaruh sama sekali; posisi dunia untuk render cukup dievaluasi dari `spline.sampleAt(s)`.
 
 ---
@@ -41,6 +42,8 @@ Modul AI traffic ditulis murni dalam TypeScript tanpa impor `three` (berjalan di
 - **Respons Fisika & Kondisi Akhir Run:**
   - **Senggolan ringan / samping** (kecepatan relatif normal benturan $< 35\text{ km/jam}$): dorong keluar penetrasi, terapkan impuls momentum + torsi *yaw* sesuai massa relatif, kurangi kecepatan, dan **reset multiplier ke `1×`** (pemain masih bisa lanjut menyetir).
   - **Tabrakan keras / adu banteng** (kecepatan relatif benturan $\ge 35\text{ km/jam}$ atau tabrakan dari belakang/depan keras): terapkan impuls benturan + picu status **Akhir Run** (*crash*).
+  - **Setelah Akhir Run:** input dikunci dan mobil direm otomatis (tanpa setir) sampai berhenti; tabrakan fisik tetap dihitung setiap langkah agar mobil yang masih meluncur tidak menembus NPC. Popup `AKHIR RUN` baru muncul setelah mobil tenang (≤ 2 km/jam, yaw rate ≤ 0,15 rad/s selama 0,35 dtk; maks 15 dtk) dan menampilkan ringkasan lengkap + tombol **Main Lagi** (`R`/klik) yang mereset mobil, traffic, skor, dan multiplier. Overlay debug `F3` default mati; panel Tuning default tertutup.
+  - **Near miss (5.4):** jarak Eucliden minimum OBB (`obbGap`), `0 < gap ≤ 120 cm`, kecepatan relatif `≥ 15 km/jam`, tanpa kontak, 1× per lintasan per mobil (lepas pada `> 140 cm`, siap ulang `> 250 cm`). Bonus `≤30 cm +500`, `≤70 cm +250`, `≤120 cm +100` dikali multiplier saat itu; multiplier `+0,5×` (maks `10×`), timer kombo `5 dtk` di-reset penuh (habis → `1×`); senggolan mereset multiplier ke `1×`. Implementasi murni: `src/traffic/runScore.ts` (`RunTracker`) + unit test `runScore.test.ts`.
 
 ---
 

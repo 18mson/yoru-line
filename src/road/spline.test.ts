@@ -3,12 +3,156 @@ import { DEFAULT_SPEC, DEFAULT_TUNING, createState, stepCar } from '../physics/c
 import { Simulation } from '../physics/sim';
 import {
   CHUNK_LEN,
+  MAX_GRADE,
   MIN_CURVE_RADIUS,
   RoadSpline,
+  TUNNEL_ARCH_RISE,
+  TUNNEL_BLEND_FADE,
+  TUNNEL_CHUNK_PERIOD,
+  TUNNEL_FIRST_CHUNK,
+  TUNNEL_HALF_WIDTH,
+  TUNNEL_LIGHT_LATERAL,
+  TUNNEL_WALL_HEIGHT,
   collideSpline,
+  isTunnelChunk,
   segmentCurvatureAt,
+  segmentGradeAt,
+  tunnelCeilingHeight,
 } from './spline';
 import { HIGHWAY, OUTER_BARRIER_X, SLICE_START, carCornerXs, collideSlice500 } from './slice500';
+
+describe('RoadSpline terowongan (Langkah 4.6)', () => {
+  it('aturan chunk terowongan berkala deterministik dan mati pada straightOnly', () => {
+    expect(isTunnelChunk(0, false)).toBe(false);
+    expect(isTunnelChunk(3, false)).toBe(false);
+    expect(isTunnelChunk(TUNNEL_FIRST_CHUNK, false)).toBe(true);
+    expect(isTunnelChunk(TUNNEL_FIRST_CHUNK + 1, false)).toBe(false);
+    expect(isTunnelChunk(TUNNEL_FIRST_CHUNK + TUNNEL_CHUNK_PERIOD, false)).toBe(true);
+    for (let i = 0; i < 30; i++) {
+      expect(isTunnelChunk(i, true)).toBe(false);
+    }
+    const straight = new RoadSpline({ straightOnly: true, initialChunks: 12 });
+    expect(straight.segments.some((seg) => seg.tunnel)).toBe(false);
+  });
+
+  it('segmen terowongan berkala 250 m dan selalu datar', () => {
+    const spline = new RoadSpline({ seed: 2026, initialChunks: 18 });
+    const tunnelSegs = spline.segments.filter((seg) => seg.tunnel);
+    expect(tunnelSegs.map((seg) => seg.index)).toEqual([4, 10, 16]);
+    for (const seg of tunnelSegs) {
+      expect(seg.s1 - seg.s0).toBe(CHUNK_LEN);
+      expect(seg.peakGrade).toBe(0);
+      for (let s = seg.s0; s <= seg.s1; s += 10) {
+        const sp = spline.sampleAt(s);
+        expect(Math.abs(sp.slope)).toBeLessThan(1e-9);
+      }
+      expect(spline.sampleAt(seg.s0).y).toBeCloseTo(spline.sampleAt(seg.s1).y, 6);
+    }
+  });
+
+  it('tunnelBlendAt halus dari 0 di luar ke 1 di dalam dengan 0,5 di bidang portal', () => {
+    const spline = new RoadSpline({ seed: 2026, initialChunks: 8 });
+    const seg = spline.segments[4];
+    expect(seg.tunnel).toBe(true);
+    const mid = (seg.s0 + seg.s1) / 2;
+    expect(spline.tunnelBlendAt(mid)).toBe(1);
+    expect(spline.tunnelBlendAt(seg.s0)).toBeCloseTo(0.5, 10);
+    expect(spline.tunnelBlendAt(seg.s1)).toBeCloseTo(0.5, 10);
+    expect(spline.tunnelBlendAt(seg.s0 - TUNNEL_BLEND_FADE)).toBe(0);
+    expect(spline.tunnelBlendAt(seg.s1 + TUNNEL_BLEND_FADE)).toBe(0);
+    expect(spline.tunnelBlendAt(seg.s0 - TUNNEL_BLEND_FADE * 3)).toBe(0);
+    expect(spline.tunnelBlendAt(seg.s1 + TUNNEL_BLEND_FADE * 3)).toBe(0);
+    let prev = -1;
+    for (let s = seg.s0 - TUNNEL_BLEND_FADE - 10; s <= seg.s0 + TUNNEL_BLEND_FADE + 10; s += 0.5) {
+      const b = spline.tunnelBlendAt(s);
+      expect(b).toBeGreaterThanOrEqual(0);
+      expect(b).toBeLessThanOrEqual(1);
+      expect(b).toBeGreaterThanOrEqual(prev - 1e-9);
+      prev = b;
+    }
+    for (let s = seg.s1 - TUNNEL_BLEND_FADE - 10; s <= seg.s1 + TUNNEL_BLEND_FADE + 10; s += 0.5) {
+      const b = spline.tunnelBlendAt(s);
+      expect(b).toBeGreaterThanOrEqual(0);
+      expect(b).toBeLessThanOrEqual(1);
+      expect(b).toBeLessThanOrEqual(prev + 1e-9);
+      prev = b;
+    }
+    // fade 0 = step function tepat di batas
+    expect(spline.tunnelBlendAt(seg.s0 - 0.01, 0)).toBe(0);
+    expect(spline.tunnelBlendAt(seg.s0 + 0.01, 0)).toBe(1);
+  });
+
+  it('profil langit-langit terowongan menutup jalan dan cukup tinggi untuk lampu strip', () => {
+    expect(TUNNEL_HALF_WIDTH).toBeGreaterThan(OUTER_BARRIER_X);
+    expect(tunnelCeilingHeight(0)).toBeCloseTo(TUNNEL_WALL_HEIGHT + TUNNEL_ARCH_RISE, 10);
+    expect(tunnelCeilingHeight(TUNNEL_HALF_WIDTH)).toBeCloseTo(TUNNEL_WALL_HEIGHT, 10);
+    expect(tunnelCeilingHeight(TUNNEL_LIGHT_LATERAL)).toBeGreaterThan(HIGHWAY.gantryClearance + 1);
+    for (let d = 0; d < TUNNEL_HALF_WIDTH; d += 0.5) {
+      expect(tunnelCeilingHeight(d + 0.5)).toBeLessThanOrEqual(tunnelCeilingHeight(d) + 1e-9);
+    }
+  });
+});
+
+describe('RoadSpline elevasi (Langkah 4.5)', () => {
+  it('jalan straightOnly tetap datar Y = 0', () => {
+    const spline = new RoadSpline({ straightOnly: true, initialChunks: 4 });
+    for (const s of [0, 37, 250, 500, 875]) {
+      const sp = spline.sampleAt(s);
+      expect(sp.y).toBeCloseTo(0, 12);
+      expect(sp.slope).toBeCloseTo(0, 12);
+      expect(sp.pitch).toBeCloseTo(0, 12);
+    }
+  });
+
+  it('elevation:false memaksa jalan datar', () => {
+    const spline = new RoadSpline({ seed: 2026, initialChunks: 4, elevation: false });
+    expect(spline.segments.every((seg) => seg.peakGrade === 0)).toBe(true);
+    expect(spline.sampleAt(875).y).toBe(0);
+  });
+
+  it('profil elevasi ber-seed memiliki gradien <= MAX_GRADE dan kontinu C1 antar chunk', () => {
+    const spline = new RoadSpline({ seed: 2026, initialChunks: 8 });
+    expect(spline.elevation).toBe(true);
+    expect(spline.segments.some((seg) => seg.peakGrade !== 0)).toBe(true);
+    for (const seg of spline.segments) {
+      expect(Math.abs(seg.peakGrade)).toBeLessThanOrEqual(MAX_GRADE + 1e-12);
+      expect(segmentGradeAt(seg, seg.s0)).toBeCloseTo(0, 10);
+      expect(segmentGradeAt(seg, seg.s1)).toBeCloseTo(0, 10);
+    }
+    for (let s = 0; s <= spline.totalLength; s += 1.5) {
+      const sp = spline.sampleAt(s);
+      expect(Math.abs(sp.slope)).toBeLessThanOrEqual(MAX_GRADE + 1e-6);
+      expect(sp.pitch).toBeCloseTo(Math.atan(sp.slope), 10);
+      const eps = 1e-3;
+      const a = spline.sampleAt(Math.max(0, s - eps));
+      const b = spline.sampleAt(Math.min(spline.totalLength, s + eps));
+      if (s > eps && s < spline.totalLength - eps) {
+        const fd = (b.y - a.y) / (2 * eps);
+        expect(fd).toBeCloseTo(sp.slope, 3);
+        expect(Math.abs(b.y - a.y)).toBeLessThan(1e-3);
+      }
+    }
+    // Sambungan chunk: posisi, elevasi, dan slope tidak melompat
+    for (const seg of spline.segments.slice(1)) {
+      const s = seg.s0;
+      const l = spline.sampleAt(s - 1e-4);
+      const r = spline.sampleAt(s + 1e-4);
+      expect(r.y - l.y).toBeLessThan(1e-4);
+      expect(r.slope - l.slope).toBeLessThan(1e-3);
+      expect(r.x).toBeCloseTo(l.x, 3);
+      expect(r.z).toBeCloseTo(l.z, 3);
+    }
+  });
+
+  it('project mengembalikan elevasi sampel yang sama dengan sampleAt', () => {
+    const spline = new RoadSpline({ seed: 99, initialChunks: 6, elevation: true });
+    const sp = spline.sampleAt(612.5);
+    const proj = spline.project(sp.x + 4 * sp.nx, sp.z + 4 * sp.nz, 600);
+    expect(proj.s).toBeCloseTo(612.5, 2);
+    expect(proj.sample.y).toBeCloseTo(sp.y, 2);
+    expect(proj.sample.slope).toBeCloseTo(sp.slope, 3);
+  });
+});
 
 describe('RoadSpline (Langkah 4.1)', () => {
   it('kelengkungan nol menghasilkan koordinat (s = z, d = x) identik dengan jalan lurus', () => {

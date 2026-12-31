@@ -4,12 +4,15 @@ import { MANIFEST } from './assets/manifest';
 import { DEFAULT_TUNING, bodySlip, clamp } from './physics/car';
 import { createContactShadowMesh } from './render/contactShadow';
 import { createScenePipeline, type AoStage, type GraphicsPreset } from './render/pipeline';
+import { motionBlurSpeedFactor } from './render/effectsMath';
+import { Weather37 } from './render/weather37';
 import { computePixelRatio, createRenderer } from './render/renderer';
 import { OUTER_BARRIER_X } from './road/slice500';
 import { applyClayOverride, buildSlice31World, type ReflectionMode } from './render/slice31';
-import { createCurvedTaillightBarGeometry, upgradeCarMaterials } from './render/materials33';
+import { DEFAULT_BODY_ENV_INTENSITY, setPlayerBodyEnvIntensity, upgradeCarMaterials } from './render/materials33';
 import { PhysicsClient } from './game/physicsClient';
 import { InputController } from './game/input';
+import { SIDE_CAM_HEIGHT, sideCamOffset, smoothSideBlend } from './game/sideCamera';
 import { DebugOverlay } from './ui/debug';
 import { uiStore } from './ui/store';
 
@@ -30,6 +33,7 @@ async function main(): Promise<void> {
     location.href = url.toString();
   };
 
+  const PLAYER_HEADLIGHT_INTENSITY = 65;
   const cam = new THREE.PerspectiveCamera(65, 1, 0.1, 1500);
   const activeReflMode = (): ReflectionMode => {
     const st = uiStore.getState();
@@ -55,27 +59,30 @@ async function main(): Promise<void> {
 
   // mobil: car (posisi, yaw) > body (pitch, roll) > model dari manifest
   const car = new THREE.Group();
+  car.rotation.order = 'YXZ';
   const body = new THREE.Group();
   car.add(body);
   const [pw, , pl] = MANIFEST['car.player'].size;
   const playerShadow = createContactShadowMesh(pw, pl);
   car.add(playerShadow);
   scene.add(car);
-  const head = new THREE.SpotLight(0xfff2dc, uiStore.getState().layer34Lighting ? 65 : 0, 95, 0.52, 0.65, 1.3);
+  const weather = new Weather37(scene, car);
+  const head = new THREE.SpotLight(0xfff2dc, uiStore.getState().layer34Lighting ? PLAYER_HEADLIGHT_INTENSITY : 0, 95, 0.34, 0.5, 1.3);
   head.position.set(0, 0.72, 1.9);
-  head.target.position.set(0, 0, 24);
-  car.add(head, head.target);
+  head.target.position.set(0, -1.2, 14);
+  const rearBounceL = new THREE.PointLight(0xff1a0a, uiStore.getState().layer34Lighting ? 1.1 : 0, 3.5, 2.0);
+  rearBounceL.position.set(-0.51, 0.49, -2.10);
+  const rearBounceR = new THREE.PointLight(0xff1a0a, uiStore.getState().layer34Lighting ? 1.1 : 0, 3.5, 2.0);
+  rearBounceR.position.set(0.51, 0.49, -2.10);
+  car.add(head, head.target, rearBounceL, rearBounceR);
 
   let model: LoadedCar | null = null;
+  let bodyEnvIntensity = DEFAULT_BODY_ENV_INTENSITY;
   const wheelBase: THREE.Quaternion[] = [];
   function setModel(m: LoadedCar): void {
     if (model) body.remove(model.root);
     model = m;
-    upgradeCarMaterials(m.root, true);
-    // Garis lampu belakang tipis mengikuti lengkung & lebar bodi car_sport.glb
-    const bar = new THREE.Mesh(createCurvedTaillightBarGeometry(), world.taillightMat);
-    bar.userData.isTaillightBar = true;
-    m.root.add(bar);
+    upgradeCarMaterials(m.root, true, world.taillightIntensity, bodyEnvIntensity);
     applyClayOverride(m.root, !uiStore.getState().layer33Materials);
     body.add(m.root);
     world.setMaterialsEnabled(uiStore.getState().layer33Materials, m.root);
@@ -141,9 +148,60 @@ async function main(): Promise<void> {
   layer34El.checked = uiStore.getState().layer34Lighting;
   layer34El.addEventListener('change', () => { layer34El.blur(); uiStore.getState().toggleLayer34(); });
 
+  const trafficHeadlightsEl = $<HTMLInputElement>('trafficHeadlights');
+  trafficHeadlightsEl.checked = uiStore.getState().trafficHeadlights;
+  trafficHeadlightsEl.addEventListener('change', () => {
+    trafficHeadlightsEl.blur();
+    uiStore.getState().toggleTrafficHeadlights();
+  });
+
+  const pjuIntEl = $<HTMLInputElement>('pjuInt');
+  const bloomStrEl = $<HTMLInputElement>('bloomStr');
+  const bloomThrEl = $<HTMLInputElement>('bloomThr');
+  const syncLightSliders = () => {
+    const pju = parseFloat(pjuIntEl.value);
+    const bStr = parseFloat(bloomStrEl.value);
+    const bThr = parseFloat(bloomThrEl.value);
+    $('pjuIntVal').textContent = String(pju);
+    $('bloomStrVal').textContent = bStr.toFixed(2);
+    $('bloomThrVal').textContent = bThr.toFixed(1);
+    world.setStreetLightIntensity(pju);
+    pipeline.setBloom(bStr, bThr);
+  };
+  pjuIntEl.addEventListener('input', syncLightSliders);
+  bloomStrEl.addEventListener('input', syncLightSliders);
+  bloomThrEl.addEventListener('input', syncLightSliders);
+
+  const bodyEnvEl = $<HTMLInputElement>('bodyEnv');
+  const bodyEnvValEl = $<HTMLElement>('bodyEnvVal');
+  bodyEnvEl.value = String(bodyEnvIntensity);
+  bodyEnvValEl.textContent = bodyEnvIntensity.toFixed(2);
+  bodyEnvEl.addEventListener('input', () => {
+    bodyEnvIntensity = +bodyEnvEl.value;
+    bodyEnvValEl.textContent = bodyEnvIntensity.toFixed(2);
+    if (model) setPlayerBodyEnvIntensity(model.root, bodyEnvIntensity);
+  });
+
   const layer35El = $<HTMLInputElement>('layer35');
   layer35El.checked = uiStore.getState().layer35Reflection;
   layer35El.addEventListener('change', () => { layer35El.blur(); uiStore.getState().toggleLayer35(); });
+
+  const layer36El = $<HTMLInputElement>('layer36');
+  layer36El.checked = uiStore.getState().layer36MotionBlur;
+  layer36El.addEventListener('change', () => { layer36El.blur(); uiStore.getState().toggleLayer36(); });
+
+  const layer37TaaEl = $<HTMLInputElement>('layer37TAA');
+  layer37TaaEl.checked = uiStore.getState().layer37TAA;
+  layer37TaaEl.addEventListener('change', () => { layer37TaaEl.blur(); uiStore.getState().toggleLayer37TAA(); });
+  const layer37BloomEl = $<HTMLInputElement>('layer37Bloom');
+  layer37BloomEl.checked = uiStore.getState().layer37Bloom;
+  layer37BloomEl.addEventListener('change', () => { layer37BloomEl.blur(); uiStore.getState().toggleLayer37Bloom(); });
+  const layer37RainEl = $<HTMLInputElement>('layer37Rain');
+  layer37RainEl.checked = uiStore.getState().layer37Rain;
+  layer37RainEl.addEventListener('change', () => { layer37RainEl.blur(); uiStore.getState().toggleLayer37Rain(); });
+  const layer37GradeEl = $<HTMLInputElement>('layer37Grade');
+  layer37GradeEl.checked = uiStore.getState().layer37Grade;
+  layer37GradeEl.addEventListener('change', () => { layer37GradeEl.blur(); uiStore.getState().toggleLayer37Grade(); });
 
   const roadSplineEl = $<HTMLInputElement>('roadSpline');
   roadSplineEl.checked = uiStore.getState().roadSpline;
@@ -207,6 +265,24 @@ async function main(): Promise<void> {
     uiStore.getState().setTrafficDensity({ trafficOpp: +trafficOppEl.value });
   });
 
+  const expCamStreakEl = $<HTMLInputElement>('expCamStreak');
+  expCamStreakEl.checked = uiStore.getState().expCamStreak;
+  expCamStreakEl.addEventListener('change', () => {
+    expCamStreakEl.blur();
+    uiStore.getState().setExpOpts({ expCamStreak: expCamStreakEl.checked });
+  });
+  for (const [id, key] of [
+    ['expCamDist', 'expCamDist'],
+    ['expCamHeight', 'expCamHeight'],
+    ['expCamFov', 'expCamFov'],
+    ['expStreakLen', 'expStreakLen'],
+    ['expStreakInt', 'expStreakInt'],
+  ] as const) {
+    const el = $<HTMLInputElement>(id);
+    el.value = String(uiStore.getState()[key]);
+    el.addEventListener('input', () => uiStore.getState().setExpOpts({ [key]: +el.value }));
+  }
+
   const presetEl = $<HTMLSelectElement>('preset');
   presetEl.value = uiStore.getState().preset;
   presetEl.addEventListener('change', () => {
@@ -214,7 +290,7 @@ async function main(): Promise<void> {
     uiStore.getState().setPreset(presetEl.value as GraphicsPreset);
   });
 
-  const pipeline = createScenePipeline(renderer, scene, cam);
+  const pipeline = createScenePipeline(renderer, scene, cam, world.mirrorScene, world.setMirrorDepthMask);
   pipeline.setPreset(uiStore.getState().preset);
   $('info').textContent = '';
 
@@ -243,9 +319,21 @@ async function main(): Promise<void> {
   const origPR = computePixelRatio(uiStore.getState().preset, backend, devicePixelRatio);
   let bench35: { idx: number; frameInStep: number; samples: [number[], number[]]; drawCalls: [number, number] } | null = null;
   $<HTMLButtonElement>('bench35').onclick = () => {
-    if (bench || bench34 || bench35) return;
+    if (bench || bench34 || bench35 || bench36 || bench37) return;
     bench35 = { idx: 0, frameInStep: 0, samples: [[], []], drawCalls: [0, 0] };
     debug.set35Breakdown('mengukur off / on...');
+  };
+  let bench36: { idx: number; frameInStep: number; samples: [number[], number[]]; drawCalls: [number, number] } | null = null;
+  $<HTMLButtonElement>('bench36').onclick = () => {
+    if (bench || bench34 || bench35 || bench36 || bench37) return;
+    bench36 = { idx: 0, frameInStep: 0, samples: [[], []], drawCalls: [0, 0] };
+    debug.set36Breakdown('mengukur off / on...');
+  };
+  let bench37: { idx: number; frameInStep: number; samples: [number[], number[]]; drawCalls: [number, number] } | null = null;
+  $<HTMLButtonElement>('bench37').onclick = () => {
+    if (bench || bench34 || bench35 || bench36 || bench37) return;
+    bench37 = { idx: 0, frameInStep: 0, samples: [[], []], drawCalls: [0, 0] };
+    debug.set37Breakdown('mengukur off / on...');
   };
   const bench34Steps: BenchStep[] = [
     { name: 'full', stage: 'full', ibl: true, spot: true, pt: true, fog: true, pr: origPR },
@@ -266,7 +354,7 @@ async function main(): Promise<void> {
     frozenPose: { x: number; z: number; psi: number } | null;
   } | null = null;
   $<HTMLButtonElement>('bench34').onclick = () => {
-    if (bench || bench34) return;
+    if (bench || bench34 || bench35 || bench36 || bench37) return;
     bench34 = { idx: 0, frameInStep: 0, samples: bench34Steps.map(() => []), frozenPose: null };
     debug.set34Breakdown(`mengukur (dpr=${renderer.getPixelRatio().toFixed(2)})...`);
   };
@@ -281,7 +369,9 @@ async function main(): Promise<void> {
     world.sliceGroup.visible = false;
     world.splineGroup.visible = initSt.layer31Mesh;
   }
+  physics.setTrafficDensity(initSt.trafficSame, initSt.trafficOpp);
   const S = physics.state;
+  world.setExpStreak(initSt.expCamStreak, initSt.expStreakLen, initSt.expStreakInt);
 
   uiStore.subscribe((s, prevState) => {
     $('info').textContent = s.assetInfo;
@@ -291,6 +381,10 @@ async function main(): Promise<void> {
       world.sliceGroup.visible = s.layer31Mesh && !s.roadSpline;
       world.splineGroup.visible = s.layer31Mesh && s.roadSpline;
       world.trafficGroup.visible = s.layer31Mesh;
+    }
+    if (s.trafficHeadlights !== prevState.trafficHeadlights) {
+      trafficHeadlightsEl.checked = s.trafficHeadlights;
+      world.setTrafficHeadlightsEnabled(s.trafficHeadlights);
     }
     if (
       s.roadSpline !== prevState.roadSpline ||
@@ -309,7 +403,7 @@ async function main(): Promise<void> {
     }
     if (s.layer34Lighting !== prevState.layer34Lighting) {
       world.setLightingEnabled(s.layer34Lighting);
-      head.intensity = s.layer34Lighting ? 65 : 0;
+      head.intensity = s.layer34Lighting ? PLAYER_HEADLIGHT_INTENSITY : 0;
     }
     if (s.layer32ContactShadow !== prevState.layer32ContactShadow) {
       playerShadow.visible = s.layer32ContactShadow;
@@ -318,11 +412,23 @@ async function main(): Promise<void> {
     if (s.layer32AO !== prevState.layer32AO) {
       layer32AoEl.checked = s.layer32AO;
     }
+    if (s.layer36MotionBlur !== prevState.layer36MotionBlur) layer36El.checked = s.layer36MotionBlur;
+    if (s.layer37TAA !== prevState.layer37TAA) layer37TaaEl.checked = s.layer37TAA;
+    if (s.layer37Bloom !== prevState.layer37Bloom) layer37BloomEl.checked = s.layer37Bloom;
+    if (s.layer37Rain !== prevState.layer37Rain) layer37RainEl.checked = s.layer37Rain;
+    if (s.layer37Grade !== prevState.layer37Grade) layer37GradeEl.checked = s.layer37Grade;
     if (s.layer35Reflection !== prevState.layer35Reflection || s.preset !== prevState.preset) {
       world.setReflectionMode(activeReflMode());
     }
     if (s.trafficSame !== prevState.trafficSame || s.trafficOpp !== prevState.trafficOpp) {
-      world.setTrafficDensity(s.trafficSame, s.trafficOpp);
+      physics.setTrafficDensity(s.trafficSame, s.trafficOpp);
+    }
+    if (
+      s.expCamStreak !== prevState.expCamStreak ||
+      s.expStreakLen !== prevState.expStreakLen ||
+      s.expStreakInt !== prevState.expStreakInt
+    ) {
+      world.setExpStreak(s.expCamStreak, s.expStreakLen, s.expStreakInt);
     }
     if (s.preset !== prevState.preset) {
       presetEl.value = s.preset;
@@ -334,15 +440,62 @@ async function main(): Promise<void> {
   const input = new InputController();
   input.onShift = (d) => physics.shift(d);
   input.onCamera = () => uiStore.getState().toggleCamera();
-  input.onReset = () => physics.reset();
+  input.onReset = () => { physics.reset(); resetEndOverlay(); };
   input.onDebug = () => uiStore.getState().toggleDebug();
+
+  const fmtInt = (n: number) => Math.floor(n).toLocaleString('id-ID');
+  const fmtKm = new Intl.NumberFormat('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  const runEndEl = $('runEnd');
+  const runEndWhyEl = $('runEndWhy');
+  const runAgainBtn = $<HTMLButtonElement>('runAgain');
+  const endScoreEl = $('endScore');
+  const endDistEl = $('endDist');
+  const endPeakEl = $('endPeak');
+  const endNmCountEl = $('endNmCount');
+  const endNmClosestEl = $('endNmClosest');
+  const scoreEl = $('score');
+  const multEl = $('mult');
+  const comboFillEl = $('comboFill');
+  const distEl = $('dist');
+  const peakEl = $('peak');
+  const nearToastEl = $('nearToast');
+  const toastGapEl = $('toastGap');
+  const toastSubEl = $('toastSub');
+  let toastTimer = 0;
+  let runEndShown = false;
+  let crashPending = false;
+  let crashElapsed = 0;
+  let crashSettleTime = 0;
+  let lastImpactShown = -1;
+  let lastNearSeq = physics.run.nearMissSeq;
+  let hudScore = '', hudMult = '', hudCombo = -1, hudDist = '', hudPeak = '';
+
+  // Popup Akhir Run menunggu mobil tenang: kecepatan total & yaw rate rendah selama sesaat.
+  const END_SETTLE_KMH = 2;
+  const END_SETTLE_YAW = 0.15;
+  const END_SETTLE_SECONDS = 0.35;
+  const END_MAX_WAIT_SECONDS = 15;
+
+  function resetEndOverlay(): void {
+    runEndEl.hidden = true;
+    runEndShown = false;
+    crashPending = false;
+    crashElapsed = 0;
+    crashSettleTime = 0;
+    lastImpactShown = -1;
+    nearToastEl.classList.remove('show');
+    if (toastTimer) { window.clearTimeout(toastTimer); toastTimer = 0; }
+    lastNearSeq = 0;
+  }
+  runAgainBtn.onclick = () => { physics.reset(); resetEndOverlay(); runAgainBtn.blur(); };
 
   renderer.info.autoReset = false;
   const gpuTimer = new THREE.GPUTimer(renderer);
   const qs = new THREE.Quaternion(), qy = new THREE.Quaternion();
   const AX = new THREE.Vector3(1, 0, 0), AY = new THREE.Vector3(0, 1, 0);
   const spin = [0, 0, 0, 0];
-  let last = performance.now(), look = 0;
+  let last = performance.now(), look = 0, sideBlend = 0;
 
   function frame(now: number): void {
     requestAnimationFrame(frame);
@@ -352,8 +505,13 @@ async function main(): Promise<void> {
     last = now;
     const inp = input.read();
     physics.setInput(inp);
-    world.setBraking(inp.brk > 0.05 || inp.hand > 0.5);
-    const rawPose = physics.poseAt(performance.timeOrigin + now);
+    const braking = inp.brk > 0.05 || inp.hand > 0.5 || physics.run.crashed;
+    world.setBraking(braking);
+    const rearInt = uiStore.getState().layer34Lighting ? (braking ? 2.0 : 1.1) : 0;
+    rearBounceL.intensity = rearInt;
+    rearBounceR.intensity = rearInt;
+    const renderMs = performance.timeOrigin + now;
+    const rawPose = physics.poseAt(renderMs);
     if (bench34 && !bench34.frozenPose) bench34.frozenPose = { ...rawPose };
     const { x, z, psi, originX, originZ } = bench34?.frozenPose
       ? { ...bench34.frozenPose, originX: rawPose.originX, originZ: rawPose.originZ }
@@ -361,11 +519,13 @@ async function main(): Promise<void> {
     const meshStart = performance.now();
     const t = now * 0.001;
     world.setWorldOrigin(originX, originZ);
-    world.updateLoop(z, x, bench34 ? 0 : el, S.u, t);
-    car.position.set(x, 0, z);
-    car.rotation.y = psi;
+    const carProj = world.projectSpline(x, z);
+    const carSample = carProj ? carProj.sample : null;
+    const roadY = carSample ? carSample.y : 0;
+    const slopeAlong = carSample ? carSample.slope * Math.cos(psi - carSample.yaw) : 0;
+    car.position.set(x, roadY, z);
+    car.rotation.set(-Math.atan(slopeAlong), psi, 0);
     body.rotation.set(-S.pitch * 0.004, 0, S.roll * 0.005);
-    world.updatePlayerMirror(x, z, psi, -S.pitch * 0.004, S.roll * 0.005);
 
     if (model) {
       model.wheels.forEach((w, i) => {
@@ -385,10 +545,17 @@ async function main(): Promise<void> {
     const shakeY = (Math.sin(t * 9.1 + 2.2) + Math.sin(t * 17.3 + 0.7) + Math.sin(t * 27.9 + 5.0)) / 3;
     const deltaPsi = Math.atan2(Math.sin(psi - look), Math.cos(psi - look));
     look += deltaPsi * Math.min(1, el * 7);
-    const h = camMode ? psi : look, fx = Math.sin(h), fz = Math.cos(h), back = camMode ? -0.3 : -6.2;
-    let camX = x + fx * back + shakeX * 0.5 * sh;
-    const camY = (camMode ? 1.45 : 2.2) + shakeY * 0.5 * sh;
-    let camZ = z + fz * back;
+    sideBlend = smoothSideBlend(sideBlend, input.sideView(), el);
+    const expOn = camState.expCamStreak && !camMode;
+    const h = camMode ? psi : look, fx = Math.sin(h), fz = Math.cos(h);
+    const back = camMode ? -0.3 : expOn ? -camState.expCamDist : -6.2;
+    const baseCamX = x + fx * back;
+    const baseCamZ = z + fz * back;
+    const baseCamHeight = camMode ? 1.45 : expOn ? camState.expCamHeight : 2.2;
+    const side = sideCamOffset(sideBlend, h);
+    let camX = baseCamX + (x + side.x - baseCamX) * side.weight + shakeX * 0.5 * sh;
+    const camHeight = baseCamHeight + (SIDE_CAM_HEIGHT - baseCamHeight) * side.weight;
+    let camZ = baseCamZ + (z + side.z - baseCamZ) * side.weight;
     if (!camMode) {
       const camProj = world.projectSpline(camX, camZ);
       const maxCamD = OUTER_BARRIER_X - 0.6;
@@ -398,14 +565,96 @@ async function main(): Promise<void> {
         camZ = camProj.sample.z + clampedD * camProj.sample.nz;
       }
     }
-    cam.position.set(camX, camY, camZ);
-    cam.lookAt(x + fx * 12, camMode ? 1.2 : 0.9, z + fz * 12);
-    cam.fov = 65 + Math.min(22, speed * 0.3);
+    const camProjFinal = world.projectSpline(camX, camZ);
+    const camGroundY = camProjFinal ? camProjFinal.sample.y : roadY;
+    cam.position.set(camX, camGroundY + camHeight + shakeY * 0.5 * sh, camZ);
+    const baseLookX = x + fx * 12;
+    const baseLookZ = z + fz * 12;
+    const lookX = baseLookX + (x + fx * 0.4 - baseLookX) * side.weight;
+    const lookZ = baseLookZ + (z + fz * 0.4 - baseLookZ) * side.weight;
+    const lookProj = world.projectSpline(baseLookX, baseLookZ);
+    const lookGroundY = lookProj ? lookProj.sample.y : roadY;
+    const baseLookY = lookGroundY + (camMode ? 1.2 : expOn ? 0.75 : 0.9);
+    const lookY = baseLookY + (roadY + 0.85 - baseLookY) * side.weight;
+    cam.lookAt(lookX, lookY, lookZ);
+    cam.fov = (expOn ? camState.expCamFov : 65) + Math.min(22, speed * 0.3);
     cam.updateProjectionMatrix();
+
+    world.setTrafficCars(physics.trafficAt(renderMs));
+    world.updateLoop(z, x, bench34 ? 0 : el, S.u, t, camX, camZ);
+    world.updatePlayerMirror(x, z, psi, -S.pitch * 0.004, S.roll * 0.005, camX, camZ);
 
     $('spd').textContent = String(Math.round(speed * 3.6));
     $('gear').textContent = S.gear < 0 ? 'R' : String(S.gear);
     $('rpm').style.width = clamp(S.rpm / 78, 0, 100) + '%';
+    const run = physics.run;
+    const scoreText = fmtInt(run.score);
+    if (scoreText !== hudScore) { scoreEl.textContent = scoreText; hudScore = scoreText; }
+    const multText = `×${run.multiplier.toFixed(1)}`;
+    if (multText !== hudMult) { multEl.textContent = multText; hudMult = multText; }
+    const comboPct = run.comboDuration > 0
+      ? Math.round(clamp(run.comboRemaining / run.comboDuration, 0, 1) * 100)
+      : 0;
+    if (comboPct !== hudCombo) { comboFillEl.style.width = comboPct + '%'; hudCombo = comboPct; }
+    const distText = `${fmtKm.format(run.distanceM / 1000)} km`;
+    if (distText !== hudDist) { distEl.textContent = distText; hudDist = distText; }
+    const peakText = `${Math.round(run.peakSpeedKmh)} km/jam puncak`;
+    if (peakText !== hudPeak) { peakEl.textContent = peakText; hudPeak = peakText; }
+
+    if (run.nearMissSeq !== lastNearSeq) {
+      lastNearSeq = run.nearMissSeq;
+      const ev = run.lastNearMiss;
+      if (ev) {
+        toastGapEl.textContent = `${ev.gapCm} cm`;
+        toastSubEl.textContent = `+${fmtInt(ev.bonus)} · ×${ev.multiplier.toFixed(1)}`;
+        nearToastEl.classList.add('show');
+        if (toastTimer) window.clearTimeout(toastTimer);
+        toastTimer = window.setTimeout(() => {
+          nearToastEl.classList.remove('show');
+          toastTimer = 0;
+        }, 2000);
+      }
+    }
+
+    if (!run.crashed) {
+      if (runEndShown || crashPending) {
+        runEndShown = false;
+        crashPending = false;
+        crashElapsed = 0;
+        crashSettleTime = 0;
+        runEndEl.hidden = true;
+      }
+    } else if (!runEndShown) {
+      if (!crashPending) {
+        crashPending = true;
+        crashElapsed = 0;
+        crashSettleTime = 0;
+      }
+      crashElapsed += el;
+      const speedKmh = Math.hypot(S.u, S.v) * 3.6;
+      const yawRate = Math.abs(S.r);
+      if (speedKmh <= END_SETTLE_KMH && yawRate <= END_SETTLE_YAW) crashSettleTime += el;
+      else crashSettleTime = 0;
+      if (crashSettleTime >= END_SETTLE_SECONDS || crashElapsed >= END_MAX_WAIT_SECONDS) {
+        crashPending = false;
+        runEndShown = true;
+        runEndEl.hidden = false;
+      }
+    }
+    if (runEndShown) {
+      const impact = Math.round(run.lastImpactKmh ?? 0);
+      if (impact !== lastImpactShown) {
+        lastImpactShown = impact;
+        runEndWhyEl.textContent = `Tabrakan keras ${impact} km/jam`;
+      }
+      endScoreEl.textContent = scoreText;
+      endDistEl.textContent = distText;
+      endPeakEl.textContent = `${Math.round(run.peakSpeedKmh)} km/jam`;
+      endNmCountEl.textContent = String(run.nearMisses);
+      endNmClosestEl.textContent = run.closestNearMissCm === null ? '—' : `${run.closestNearMissCm} cm`;
+    } else {
+      lastImpactShown = -1;
+    }
 
     const st = uiStore.getState();
     const aoEnabled = st.layer32AO;
@@ -421,7 +670,7 @@ async function main(): Promise<void> {
         }
         world.setLightingStage(bStep.stage);
         world.setBenchOverrides({ ibl: bStep.ibl, pt: bStep.pt, fog: bStep.fog });
-        head.intensity = bStep.spot ? 65 : 0;
+        head.intensity = bStep.spot ? PLAYER_HEADLIGHT_INTENSITY : 0;
       }
       world.updateLoop(z);
     }
@@ -433,17 +682,40 @@ async function main(): Promise<void> {
     if (bench35 && b35Frame === 0) {
       world.setReflectionMode(currentReflMode);
     }
+    const mirrorActive = currentReflMode === 'mirror' && st.layer34Lighting && st.layer33Materials && st.layer31Mesh;
+    // Mask depth hanya untuk pass RenderPipeline (AO penuh/no-blur); jalur off memakai stencil langsung.
+    world.setMirrorDepthOcclusion(mirrorActive && (stage === 'full' || stage === 'noblur'));
+    const b36Idx = bench36 ? bench36.idx : -1;
+    const b36Frame = bench36 ? bench36.frameInStep : -1;
+    const b37Idx = bench37 ? bench37.idx : -1;
+    const b37Frame = bench37 ? bench37.frameInStep : -1;
+    const motionBlurOn = bench36 ? bench36.idx === 1 : st.layer36MotionBlur;
+    const taaOn = bench37 ? bench37.idx === 1 : st.layer37TAA;
+    const bloomOn = bench37 ? bench37.idx === 1 : st.layer37Bloom;
+    const rainOn = bench37 ? bench37.idx === 1 : st.layer37Rain;
+    const gradeOn = bench37 ? bench37.idx === 1 : st.layer37Grade;
+    weather.setRainEnabled(rainOn);
+    weather.update({ dt: bench ? 0 : el, timeSec: t, speed: S.u, yaw: psi, camera: cam, car, tunnelBlend: world.getTunnelBlend() });
+    const motionBlurStrength = motionBlurSpeedFactor(Math.abs(S.u) * 3.6) * 0.35;
     renderer.info.reset();
     gpuTimer.begin();
-    pipeline.render(stage);
-    if (currentReflMode === 'mirror' && st.layer34Lighting && st.layer33Materials && st.layer31Mesh && stage === 'off') {
-      renderer.autoClear = false;
-      renderer.clearDepth();
-      renderer.render(world.mirrorScene, cam);
-      renderer.autoClear = true;
-    }
+    pipeline.render({
+      stage,
+      mirrorActive,
+      motionBlur: motionBlurOn,
+      taa: taaOn,
+      bloom: bloomOn,
+      grade: gradeOn,
+      motionBlurStrength,
+    });
     if (bench35 && b35Frame >= WARMUP) {
       bench35.drawCalls[b35Idx] = renderer.info.render.drawCalls ?? renderer.info.render.calls;
+    }
+    if (bench36 && b36Frame >= WARMUP) {
+      bench36.drawCalls[b36Idx] = renderer.info.render.drawCalls ?? renderer.info.render.calls;
+    }
+    if (bench37 && b37Frame >= WARMUP) {
+      bench37.drawCalls[b37Idx] = renderer.info.render.drawCalls ?? renderer.info.render.calls;
     }
     void gpuTimer.end().then((r) => {
       const ms = r ? r.delta : null;
@@ -500,7 +772,7 @@ async function main(): Promise<void> {
             applyPixelRatioAndSize();
             world.setBenchOverrides(null);
             world.setLightingEnabled(uiStore.getState().layer34Lighting);
-            head.intensity = uiStore.getState().layer34Lighting ? 65 : 0;
+            head.intensity = uiStore.getState().layer34Lighting ? PLAYER_HEADLIGHT_INTENSITY : 0;
           }
         }
       } else if (bench35) {
@@ -531,8 +803,63 @@ async function main(): Promise<void> {
             world.setReflectionMode(activeReflMode());
           }
         }
+      } else if (bench36) {
+        if (b36Frame >= WARMUP && ms !== null && Number.isFinite(ms)) {
+          bench36.samples[b36Idx].push(ms);
+        }
+        bench36.frameInStep++;
+        if (bench36.frameInStep >= WARMUP + SAMPLES) {
+          bench36.idx++;
+          bench36.frameInStep = 0;
+          if (bench36.idx >= 2) {
+            const med = (arr: number[]) => {
+              if (!arr.length) return null;
+              const s = [...arr].sort((a, b) => a - b);
+              return s[Math.floor(s.length / 2)];
+            };
+            const offMs = med(bench36.samples[0]);
+            const onMs = med(bench36.samples[1]);
+            const dc = bench36.drawCalls;
+            if (offMs !== null && onMs !== null) {
+              const text = `  off=${offMs.toFixed(2)}ms (${dc[0]} dc) | on=${onMs.toFixed(2)}ms (+${(onMs - offMs).toFixed(2)}, ${dc[1]} dc)`;
+              debug.set36Breakdown(text);
+              console.log('[3.6 bench median]\n' + text);
+            } else {
+              debug.set36Breakdown(`dc: off=${dc[0]} on=${dc[1]} (GPU timer n/a)`);
+            }
+            bench36 = null;
+          }
+        }
+      } else if (bench37) {
+        if (b37Frame >= WARMUP && ms !== null && Number.isFinite(ms)) {
+          bench37.samples[b37Idx].push(ms);
+        }
+        bench37.frameInStep++;
+        if (bench37.frameInStep >= WARMUP + SAMPLES) {
+          bench37.idx++;
+          bench37.frameInStep = 0;
+          if (bench37.idx >= 2) {
+            const med = (arr: number[]) => {
+              if (!arr.length) return null;
+              const s = [...arr].sort((a, b) => a - b);
+              return s[Math.floor(s.length / 2)];
+            };
+            const offMs = med(bench37.samples[0]);
+            const onMs = med(bench37.samples[1]);
+            const dc = bench37.drawCalls;
+            if (offMs !== null && onMs !== null) {
+              const text = `  off=${offMs.toFixed(2)}ms (${dc[0]} dc) | on=${onMs.toFixed(2)}ms (+${(onMs - offMs).toFixed(2)}, ${dc[1]} dc)`;
+              debug.set37Breakdown(text);
+              console.log('[3.7 bench median]\n' + text);
+            } else {
+              debug.set37Breakdown(`dc: off=${dc[0]} on=${dc[1]} (GPU timer n/a)`);
+            }
+            bench37 = null;
+          }
+        }
       } else {
-        debug.recordGpu(ms, aoEnabled, st.layer34Lighting, st.layer35Reflection);
+        debug.recordGpu(ms, aoEnabled, st.layer34Lighting, st.layer35Reflection, st.layer36MotionBlur,
+          st.layer37TAA || st.layer37Bloom || st.layer37Rain || st.layer37Grade);
       }
     });
 
@@ -541,7 +868,10 @@ async function main(): Promise<void> {
     const layer31Ms = st.layer31Mesh ? nowEnd - meshStart : null;
     debug.tick(rawDt, cpuMs, {
       yawRate: S.r, beta: bodySlip(S), slipFront: S.slipFront, slipRear: S.slipRear, slipRatio: S.slipRatio,
-      layer31Ms, contactShadow: st.layer32ContactShadow, aoEnabled, materialsEnabled: st.layer33Materials, lightingEnabled: st.layer34Lighting, reflectionMode: activeReflMode(), preset: st.preset, pixelRatio: renderer.getPixelRatio(), originX, originZ,
+      layer31Ms, contactShadow: st.layer32ContactShadow, aoEnabled, materialsEnabled: st.layer33Materials, lightingEnabled: st.layer34Lighting, reflectionMode: activeReflMode(), motionBlur: motionBlurOn, taa: taaOn, bloom: bloomOn, rain: rainOn, grade: gradeOn, preset: st.preset, pixelRatio: renderer.getPixelRatio(), originX, originZ, tunnelBlend: world.getTunnelBlend(),
+      runCrashed: physics.run.crashed, runCollisions: physics.run.collisions, runLastType: physics.run.lastType, runLastImpactKmh: physics.run.lastImpactKmh,
+      runScore: physics.run.score, runMultiplier: physics.run.multiplier, runNearMisses: physics.run.nearMisses,
+      runClosestNearMissCm: physics.run.closestNearMissCm, runDistanceM: physics.run.distanceM, runPeakSpeedKmh: physics.run.peakSpeedKmh,
     });
   }
   requestAnimationFrame(frame);

@@ -15,16 +15,32 @@ export interface Metrics {
   materialsEnabled: boolean;
   lightingEnabled: boolean;
   reflectionMode: ReflectionMode;
+  motionBlur: boolean;
+  taa: boolean;
+  bloom: boolean;
+  rain: boolean;
+  grade: boolean;
   preset: GraphicsPreset;
   pixelRatio: number;
   originX?: number;
   originZ?: number;
+  tunnelBlend?: number;
+  runCrashed?: boolean;
+  runCollisions?: number;
+  runLastType?: 'none' | 'scrape' | 'crash';
+  runLastImpactKmh?: number;
+  runScore?: number;
+  runMultiplier?: number;
+  runNearMisses?: number;
+  runClosestNearMissCm?: number | null;
+  runDistanceM?: number;
+  runPeakSpeedKmh?: number;
 }
 
 const DEG = 180 / Math.PI;
 const zero = (): Metrics => ({
   yawRate: 0, beta: 0, slipFront: 0, slipRear: 0, slipRatio: 0,
-  layer31Ms: null, contactShadow: true, aoEnabled: false, materialsEnabled: true, lightingEnabled: true, reflectionMode: 'mirror', preset: 'high', pixelRatio: 1,
+  layer31Ms: null, contactShadow: true, aoEnabled: false, materialsEnabled: true, lightingEnabled: true, reflectionMode: 'mirror', motionBlur: false, taa: false, bloom: false, rain: false, grade: false, preset: 'high', pixelRatio: 1,
 });
 
 /** Overlay debug: backend, fps, frame/cpu/gpu time (AO on/off), draw call, segitiga, slip dan yaw rate. Toggle F3. */
@@ -49,9 +65,19 @@ export class DebugOverlay {
   private gpu35OnCount = 0;
   private gpu35OffSum = 0;
   private gpu35OffCount = 0;
+  private gpu36OnSum = 0;
+  private gpu36OnCount = 0;
+  private gpu36OffSum = 0;
+  private gpu36OffCount = 0;
+  private gpu37OnSum = 0;
+  private gpu37OnCount = 0;
+  private gpu37OffSum = 0;
+  private gpu37OffCount = 0;
   private aoBreakdown = '';
   private l34Breakdown = '';
   private l35Breakdown = '';
+  private l36Breakdown = '';
+  private l37Breakdown = '';
   private gpuSupported: boolean | null = null;
   private lastText = '';
   private cur = zero();
@@ -77,7 +103,15 @@ export class DebugOverlay {
     this.l35Breakdown = text;
   }
 
-  recordGpu(ms: number | null, aoEnabled: boolean, lightingEnabled = true, reflOn = true): void {
+  set36Breakdown(text: string): void {
+    this.l36Breakdown = text;
+  }
+
+  set37Breakdown(text: string): void {
+    this.l37Breakdown = text;
+  }
+
+  recordGpu(ms: number | null, aoEnabled: boolean, lightingEnabled = true, reflOn = true, motionBlurOn = true, finalOn = true): void {
     if (ms === null) {
       if (this.gpuSupported === null) this.gpuSupported = false;
       return;
@@ -108,6 +142,20 @@ export class DebugOverlay {
       this.gpu35OffSum = this.gpu35OffSum * 0.92 + ms;
       this.gpu35OffCount = this.gpu35OffCount * 0.92 + 1;
     }
+    if (motionBlurOn) {
+      this.gpu36OnSum = this.gpu36OnSum * 0.92 + ms;
+      this.gpu36OnCount = this.gpu36OnCount * 0.92 + 1;
+    } else {
+      this.gpu36OffSum = this.gpu36OffSum * 0.92 + ms;
+      this.gpu36OffCount = this.gpu36OffCount * 0.92 + 1;
+    }
+    if (finalOn) {
+      this.gpu37OnSum = this.gpu37OnSum * 0.92 + ms;
+      this.gpu37OnCount = this.gpu37OnCount * 0.92 + 1;
+    } else {
+      this.gpu37OffSum = this.gpu37OffSum * 0.92 + ms;
+      this.gpu37OffCount = this.gpu37OffCount * 0.92 + 1;
+    }
   }
 
   /** dtMs = waktu antar frame sebenarnya, cpuMs = waktu eksekusi CPU di main thread. */
@@ -136,6 +184,10 @@ export class DebugOverlay {
     const l34OnStr = this.gpu34OnCount > 0.1 ? (this.gpu34OnSum / this.gpu34OnCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
     const l35OffStr = this.gpu35OffCount > 0.1 ? (this.gpu35OffSum / this.gpu35OffCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
     const l35OnStr = this.gpu35OnCount > 0.1 ? (this.gpu35OnSum / this.gpu35OnCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
+    const l36OffStr = this.gpu36OffCount > 0.1 ? (this.gpu36OffSum / this.gpu36OffCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
+    const l36OnStr = this.gpu36OnCount > 0.1 ? (this.gpu36OnSum / this.gpu36OnCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
+    const l37OffStr = this.gpu37OffCount > 0.1 ? (this.gpu37OffSum / this.gpu37OffCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
+    const l37OnStr = this.gpu37OnCount > 0.1 ? (this.gpu37OnSum / this.gpu37OnCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
     const drawCalls = i.render.drawCalls ?? i.render.calls;
     const f = (v: number, d = 1) => v.toFixed(d).padStart(7);
     const text = [
@@ -147,9 +199,13 @@ export class DebugOverlay {
       `gpu AO ms    off ${aoOffStr} | on ${aoOnStr}`,
       `gpu 3.4 ms   off ${l34OffStr} | on ${l34OnStr}`,
       `gpu 3.5 ms   off ${l35OffStr} | on ${l35OnStr}`,
+      `gpu 3.6 ms   off ${l36OffStr} | on ${l36OnStr}`,
+      `gpu 3.7 ms   off ${l37OffStr} | on ${l37OnStr}`,
       ...(this.aoBreakdown ? [`AO pecahan   ${this.aoBreakdown}`] : []),
       ...(this.l34Breakdown ? [`3.4 ukur\n${this.l34Breakdown}`] : []),
       ...(this.l35Breakdown ? [`3.5 ukur\n${this.l35Breakdown}`] : []),
+      ...(this.l36Breakdown ? [`3.6 ukur\n${this.l36Breakdown}`] : []),
+      ...(this.l37Breakdown ? [`3.7 ukur\n${this.l37Breakdown}`] : []),
       `draw calls   ${drawCalls}`,
       `segitiga     ${i.render.triangles}`,
       `3.1 mesh ms  ${c.layer31Ms === null ? 'off' : c.layer31Ms.toFixed(2)}`,
@@ -157,6 +213,13 @@ export class DebugOverlay {
       `3.3 mat      ${c.materialsEnabled ? 'on (PBR)' : 'off (Clay)'}`,
       `3.4 light    ${c.lightingEnabled ? 'on (Malam)' : 'off (Netral)'}`,
       `3.5 refl     ${c.reflectionMode === 'off' ? 'off' : c.reflectionMode === 'mirror' ? 'on (Cermin)' : 'on (Analitik)'}`,
+      `3.6 blur     ${c.motionBlur ? 'on' : 'off'}`,
+      `3.7 taa      ${c.taa ? 'on' : 'off'}  bloom ${c.bloom ? 'on' : 'off'}`,
+      `3.7 hujan    ${c.rain ? 'on' : 'off'}  grade ${c.grade ? 'on' : 'off'}`,
+      `4.6 tunnel   ${(c.tunnelBlend ?? 0) > 0.5 ? 'dalam' : (c.tunnelBlend ?? 0) > 0.01 ? 'transisi' : 'luar'} (${(c.tunnelBlend ?? 0).toFixed(2)})`,
+      `5.3 tabrak   ${c.runCrashed ? 'AKHIR RUN (crash)' : c.runLastType === 'scrape' ? 'senggol' : 'aman'} (${(c.runLastImpactKmh ?? 0).toFixed(1)} km/j, ${c.runCollisions ?? 0}x)`,
+      `5.4 skor     ${Math.floor(c.runScore ?? 0).toLocaleString('id-ID')} (×${(c.runMultiplier ?? 1).toFixed(1)}, ${c.runNearMisses ?? 0} nm, min ${c.runClosestNearMissCm ?? '-'} cm)`,
+      `5.4 jarak    ${((c.runDistanceM ?? 0) / 1000).toFixed(2)} km, puncak ${(c.runPeakSpeedKmh ?? 0).toFixed(0)} km/j`,
       `origin m     ${Math.round(c.originX ?? 0)}, ${Math.round(c.originZ ?? 0)}`,
       `                 kini  puncak`,
       `yaw rate °/s ${f(c.yawRate * DEG)} ${f(p.yawRate * DEG)}`,

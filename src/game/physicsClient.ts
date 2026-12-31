@@ -1,25 +1,41 @@
 import { createState, unpackState, type CarState, type Input, type Tuning } from '../physics/car';
-import { SNAPSHOT_LENGTH, poseAt, type Pose } from '../physics/sim';
-import type { FromWorker, ToWorker } from '../physics/protocol';
+import { MAX_EXTRAPOLATE, SNAPSHOT_LENGTH, poseAt, type Pose } from '../physics/sim';
+import type { FromWorker, RunStatus, ToWorker } from '../physics/protocol';
+import { emptyRunStatus } from '../traffic/runScore';
+import { extrapolateTrafficCars, unpackTrafficCars, type TrafficCar } from '../traffic/traffic';
 
 /** Sisi thread utama dari physics worker. `state` adalah snapshot terbaru. */
 export class PhysicsClient {
   readonly state: CarState = createState();
+  run: RunStatus = emptyRunStatus();
   private snap: Float64Array = new Float64Array(SNAPSHOT_LENGTH);
+  private readonly latestTraffic: TrafficCar[] = [];
+  private readonly renderTraffic: TrafficCar[] = [];
+  private trafficTimeMs = 0;
   steps = 0;
   private worker = new Worker(new URL('../physics/worker.ts', import.meta.url), { type: 'module' });
 
   constructor() {
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => {
-      const { data, steps } = e.data;
+      const { data, steps, traffic, trafficTimeMs, run } = e.data;
       unpackState(data, this.state);
       this.snap = data;
       this.steps = steps;
+      unpackTrafficCars(traffic, this.latestTraffic);
+      this.trafficTimeMs = trafficTimeMs;
+      this.run = run;
     };
   }
 
   /** Pose di waktu render (rAF `now` + timeOrigin), diekstrapolasi dari snapshot terbaru. */
   poseAt(renderMs: number): Pose { return poseAt(this.snap, renderMs); }
+
+  /** State traffic pada waktu render, diekstrapolasi linear dari state fisika terakhir. */
+  trafficAt(renderMs: number): readonly TrafficCar[] {
+    const dt = Math.min(MAX_EXTRAPOLATE, Math.max(0, (renderMs - this.trafficTimeMs) / 1000));
+    extrapolateTrafficCars(this.latestTraffic, this.renderTraffic, dt);
+    return this.renderTraffic;
+  }
 
   private post(m: ToWorker): void { this.worker.postMessage(m); }
   setInput(input: Input): void { this.post({ type: 'input', input }); }
@@ -28,5 +44,8 @@ export class PhysicsClient {
   reset(): void { this.post({ type: 'reset' }); }
   setRoad(enabled: boolean, seed: number, straightOnly: boolean, startS = 0): void {
     this.post({ type: 'road', enabled, seed, straightOnly, startS });
+  }
+  setTrafficDensity(sameDir: number, oppDir: number): void {
+    this.post({ type: 'trafficDensity', sameDir, oppDir });
   }
 }
