@@ -11,8 +11,7 @@ import {
   tunnelCeilingHeight,
   type SplineSample,
 } from '../road/spline';
-import type { PbrMaterialSet } from './materials33';
-import { MIRROR_STRETCH_Y } from './materials33';
+import { MIRROR_STRETCH_Y, type PbrMaterialSet } from './pbrMaterials';
 import { CLAY_MATERIALS } from './slice31';
 import { ROAD_MASK_LAYER } from './pipeline';
 import { PJU_ARM_LENGTH, PJU_ARM_Y, PJU_HEAD_LATERAL, PJU_HEAD_Y, PJU_POLE_HEIGHT, pjuFirstIndexAtOrAfter, pjuPosS } from './pjuConfig';

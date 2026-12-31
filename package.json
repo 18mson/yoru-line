@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "verify": "tsc --noEmit && vitest run",
     "assets:cars": "node scripts/split-car-pack.mjs",
     "assets:player": "node scripts/prepare-player-car.mjs"
   },

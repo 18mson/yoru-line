@@ -47,7 +47,26 @@ const zero = (): Metrics => ({
   layer31Ms: null, contactShadow: true, aoEnabled: false, materialsEnabled: true, lightingEnabled: true, reflectionMode: 'mirror', motionBlur: false, taa: false, bloom: false, rain: false, grade: false, preset: 'high', pixelRatio: 1,
 });
 
-/** Overlay debug: backend, fps, frame/cpu/gpu time (AO on/off), draw call, segitiga, slip dan yaw rate. Toggle F3. */
+/** Rata-rata bergerak eksponensial (faktor 0.92 per sampel) untuk GPU ms on/off. */
+class Ema {
+  private sum = 0;
+  private count = 0;
+
+  push(ms: number): void {
+    this.sum = this.sum * 0.92 + ms;
+    this.count = this.count * 0.92 + 1;
+  }
+
+  text(gpuSupported: boolean | null): string {
+    if (this.count > 0.1) return (this.sum / this.count).toFixed(2);
+    return gpuSupported === false ? 'n/a' : '-';
+  }
+}
+
+interface EmaPair { on: Ema; off: Ema }
+const pair = (): EmaPair => ({ on: new Ema(), off: new Ema() });
+
+/** Overlay debug F3: backend, fps, waktu frame/CPU/GPU, draw call, segitiga, slip, skor, suara. */
 export class DebugOverlay {
   private frames = 0;
   private acc = 0;
@@ -57,31 +76,12 @@ export class DebugOverlay {
   private gpuSum = 0;
   private gpuCount = 0;
   private gpuWorst = 0;
-  private gpuAoOnSum = 0;
-  private gpuAoOnCount = 0;
-  private gpuAoOffSum = 0;
-  private gpuAoOffCount = 0;
-  private gpu34OnSum = 0;
-  private gpu34OnCount = 0;
-  private gpu34OffSum = 0;
-  private gpu34OffCount = 0;
-  private gpu35OnSum = 0;
-  private gpu35OnCount = 0;
-  private gpu35OffSum = 0;
-  private gpu35OffCount = 0;
-  private gpu36OnSum = 0;
-  private gpu36OnCount = 0;
-  private gpu36OffSum = 0;
-  private gpu36OffCount = 0;
-  private gpu37OnSum = 0;
-  private gpu37OnCount = 0;
-  private gpu37OffSum = 0;
-  private gpu37OffCount = 0;
-  private aoBreakdown = '';
-  private l34Breakdown = '';
-  private l35Breakdown = '';
-  private l36Breakdown = '';
-  private l37Breakdown = '';
+  private readonly ao = pair();
+  private readonly l34 = pair();
+  private readonly l35 = pair();
+  private readonly l36 = pair();
+  private readonly l37 = pair();
+  private readonly breakdowns = { ao: '', l34: '', l35: '', l36: '', l37: '' };
   private gpuSupported: boolean | null = null;
   private lastText = '';
   private cur = zero();
@@ -94,26 +94,11 @@ export class DebugOverlay {
   ) {}
 
   setVisible(v: boolean): void { this.el.style.display = v ? '' : 'none'; }
-
-  setAoBreakdown(text: string): void {
-    this.aoBreakdown = text;
-  }
-
-  set34Breakdown(text: string): void {
-    this.l34Breakdown = text;
-  }
-
-  set35Breakdown(text: string): void {
-    this.l35Breakdown = text;
-  }
-
-  set36Breakdown(text: string): void {
-    this.l36Breakdown = text;
-  }
-
-  set37Breakdown(text: string): void {
-    this.l37Breakdown = text;
-  }
+  setAoBreakdown(text: string): void { this.breakdowns.ao = text; }
+  set34Breakdown(text: string): void { this.breakdowns.l34 = text; }
+  set35Breakdown(text: string): void { this.breakdowns.l35 = text; }
+  set36Breakdown(text: string): void { this.breakdowns.l36 = text; }
+  set37Breakdown(text: string): void { this.breakdowns.l37 = text; }
 
   recordGpu(ms: number | null, aoEnabled: boolean, lightingEnabled = true, reflOn = true, motionBlurOn = true, finalOn = true): void {
     if (ms === null) {
@@ -125,41 +110,11 @@ export class DebugOverlay {
     this.gpuSum += ms;
     this.gpuCount++;
     this.gpuWorst = Math.max(this.gpuWorst, ms);
-    if (aoEnabled) {
-      this.gpuAoOnSum = this.gpuAoOnSum * 0.92 + ms;
-      this.gpuAoOnCount = this.gpuAoOnCount * 0.92 + 1;
-    } else {
-      this.gpuAoOffSum = this.gpuAoOffSum * 0.92 + ms;
-      this.gpuAoOffCount = this.gpuAoOffCount * 0.92 + 1;
-    }
-    if (lightingEnabled) {
-      this.gpu34OnSum = this.gpu34OnSum * 0.92 + ms;
-      this.gpu34OnCount = this.gpu34OnCount * 0.92 + 1;
-    } else {
-      this.gpu34OffSum = this.gpu34OffSum * 0.92 + ms;
-      this.gpu34OffCount = this.gpu34OffCount * 0.92 + 1;
-    }
-    if (reflOn) {
-      this.gpu35OnSum = this.gpu35OnSum * 0.92 + ms;
-      this.gpu35OnCount = this.gpu35OnCount * 0.92 + 1;
-    } else {
-      this.gpu35OffSum = this.gpu35OffSum * 0.92 + ms;
-      this.gpu35OffCount = this.gpu35OffCount * 0.92 + 1;
-    }
-    if (motionBlurOn) {
-      this.gpu36OnSum = this.gpu36OnSum * 0.92 + ms;
-      this.gpu36OnCount = this.gpu36OnCount * 0.92 + 1;
-    } else {
-      this.gpu36OffSum = this.gpu36OffSum * 0.92 + ms;
-      this.gpu36OffCount = this.gpu36OffCount * 0.92 + 1;
-    }
-    if (finalOn) {
-      this.gpu37OnSum = this.gpu37OnSum * 0.92 + ms;
-      this.gpu37OnCount = this.gpu37OnCount * 0.92 + 1;
-    } else {
-      this.gpu37OffSum = this.gpu37OffSum * 0.92 + ms;
-      this.gpu37OffCount = this.gpu37OffCount * 0.92 + 1;
-    }
+    const entries: [EmaPair, boolean][] = [
+      [this.ao, aoEnabled], [this.l34, lightingEnabled], [this.l35, reflOn],
+      [this.l36, motionBlurOn], [this.l37, finalOn],
+    ];
+    for (const [p, on] of entries) (on ? p.on : p.off).push(ms);
   }
 
   /** dtMs = waktu antar frame sebenarnya, cpuMs = waktu eksekusi CPU di main thread. */
@@ -182,34 +137,26 @@ export class DebugOverlay {
     const gpuStr = this.gpuCount > 0
       ? `${(this.gpuSum / this.gpuCount).toFixed(2)} (maks ${this.gpuWorst.toFixed(2)})`
       : this.gpuSupported === false ? 'tidak tersedia' : 'mengukur...';
-    const aoOffStr = this.gpuAoOffCount > 0.1 ? (this.gpuAoOffSum / this.gpuAoOffCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
-    const aoOnStr = this.gpuAoOnCount > 0.1 ? (this.gpuAoOnSum / this.gpuAoOnCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
-    const l34OffStr = this.gpu34OffCount > 0.1 ? (this.gpu34OffSum / this.gpu34OffCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
-    const l34OnStr = this.gpu34OnCount > 0.1 ? (this.gpu34OnSum / this.gpu34OnCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
-    const l35OffStr = this.gpu35OffCount > 0.1 ? (this.gpu35OffSum / this.gpu35OffCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
-    const l35OnStr = this.gpu35OnCount > 0.1 ? (this.gpu35OnSum / this.gpu35OnCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
-    const l36OffStr = this.gpu36OffCount > 0.1 ? (this.gpu36OffSum / this.gpu36OffCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
-    const l36OnStr = this.gpu36OnCount > 0.1 ? (this.gpu36OnSum / this.gpu36OnCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
-    const l37OffStr = this.gpu37OffCount > 0.1 ? (this.gpu37OffSum / this.gpu37OffCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
-    const l37OnStr = this.gpu37OnCount > 0.1 ? (this.gpu37OnSum / this.gpu37OnCount).toFixed(2) : (this.gpuSupported === false ? 'n/a' : '-');
+    const pairText = (e: EmaPair) => `off ${e.off.text(this.gpuSupported)} | on ${e.on.text(this.gpuSupported)}`;
     const drawCalls = i.render.drawCalls ?? i.render.calls;
     const f = (v: number, d = 1) => v.toFixed(d).padStart(7);
+    const b = this.breakdowns;
     const text = [
       `backend      ${this.backend} (dpr ${c.pixelRatio.toFixed(2)})`,
       `fps          ${fps.toFixed(0)}`,
       `frame ms     ${ms.toFixed(1)} (maks ${this.worst.toFixed(1)})`,
       `cpu ms       ${cpu.toFixed(2)} (maks ${this.cpuWorst.toFixed(2)})`,
       `gpu ms       ${gpuStr}`,
-      `gpu AO ms    off ${aoOffStr} | on ${aoOnStr}`,
-      `gpu 3.4 ms   off ${l34OffStr} | on ${l34OnStr}`,
-      `gpu 3.5 ms   off ${l35OffStr} | on ${l35OnStr}`,
-      `gpu 3.6 ms   off ${l36OffStr} | on ${l36OnStr}`,
-      `gpu 3.7 ms   off ${l37OffStr} | on ${l37OnStr}`,
-      ...(this.aoBreakdown ? [`AO pecahan   ${this.aoBreakdown}`] : []),
-      ...(this.l34Breakdown ? [`3.4 ukur\n${this.l34Breakdown}`] : []),
-      ...(this.l35Breakdown ? [`3.5 ukur\n${this.l35Breakdown}`] : []),
-      ...(this.l36Breakdown ? [`3.6 ukur\n${this.l36Breakdown}`] : []),
-      ...(this.l37Breakdown ? [`3.7 ukur\n${this.l37Breakdown}`] : []),
+      `gpu AO ms    ${pairText(this.ao)}`,
+      `gpu 3.4 ms   ${pairText(this.l34)}`,
+      `gpu 3.5 ms   ${pairText(this.l35)}`,
+      `gpu 3.6 ms   ${pairText(this.l36)}`,
+      `gpu 3.7 ms   ${pairText(this.l37)}`,
+      ...(b.ao ? [`AO pecahan   ${b.ao}`] : []),
+      ...(b.l34 ? [`3.4 ukur\n${b.l34}`] : []),
+      ...(b.l35 ? [`3.5 ukur\n${b.l35}`] : []),
+      ...(b.l36 ? [`3.6 ukur\n${b.l36}`] : []),
+      ...(b.l37 ? [`3.7 ukur\n${b.l37}`] : []),
       `draw calls   ${drawCalls}`,
       `segitiga     ${i.render.triangles}`,
       `3.1 mesh ms  ${c.layer31Ms === null ? 'off' : c.layer31Ms.toFixed(2)}`,

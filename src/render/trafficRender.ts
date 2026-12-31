@@ -6,7 +6,8 @@ import type { RoadSpline } from '../road/spline';
 import { TRAFFIC_MODEL_IDS, type TrafficCar } from '../traffic/traffic';
 import { createContactShadowMesh } from './contactShadow';
 import { CONTACT_SHADOW_RENDER_ORDER } from './contactShadowMath';
-import { createTrafficTaillightMirrorGeometry, MIRROR_STRETCH_Y, NPC_BEAM_FAR, NPC_BEAM_NEAR, NPC_LAMPS, upgradeCarMaterials, type PbrMaterialSet } from './materials33';
+import { NPC_LAMPS, upgradeCarMaterials } from './carMaterials';
+import { createTrafficTaillightMirrorGeometry, MIRROR_STRETCH_Y, NPC_BEAM_FAR, NPC_BEAM_NEAR, type PbrMaterialSet } from './pbrMaterials';
 import { setRoadFrameQuaternion, setRoadSurfaceQuaternion } from './roadFrame';
 import {
   BEAM_INDICES_PER_CAR,
