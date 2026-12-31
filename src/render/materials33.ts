@@ -673,6 +673,7 @@ export function createPbrMaterials(): PbrMaterialSet {
     transparent: true,
     depthWrite: false,
     depthTest: true,
+    side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,

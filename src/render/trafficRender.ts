@@ -8,6 +8,13 @@ import { createContactShadowMesh } from './contactShadow';
 import { CONTACT_SHADOW_RENDER_ORDER } from './contactShadowMath';
 import { createTrafficTaillightMirrorGeometry, MIRROR_STRETCH_Y, NPC_BEAM_FAR, NPC_BEAM_NEAR, NPC_LAMPS, upgradeCarMaterials, type PbrMaterialSet } from './materials33';
 import { setRoadFrameQuaternion, setRoadSurfaceQuaternion } from './roadFrame';
+import {
+  BEAM_INDICES_PER_CAR,
+  BEAM_VERTS_PER_CAR,
+  fillBeamIndices,
+  fillBeamStrip,
+  fillBeamUvs,
+} from './trafficBeamMath';
 
 const MAX_TRAFFIC = 64;
 
@@ -41,10 +48,9 @@ export const HEADLIGHT_OFFSETS: Record<AssetId, { x: number; y: number; z: numbe
   'car.wagon': { x: 0.62, y: 0.62, z: 2.06 },
 };
 
-/** Jarak kolam cahaya NPC dari moncong mobil mengikuti NPC_BEAM_NEAR/FAR (m), tinggi di atas aspal. */
+/** Jarak kolam cahaya NPC dari moncong mobil mengikuti NPC_BEAM_NEAR/FAR (m); tinggi strip di trafficBeamMath. */
 const BEAM_NEAR = NPC_BEAM_NEAR;
 const BEAM_FAR = NPC_BEAM_FAR;
-const BEAM_LIFT = 0.14;
 
 interface PrimitiveInstancer {
   mesh: THREE.InstancedMesh;
@@ -71,7 +77,8 @@ export class TrafficRenderer {
   private readonly brakeMesh: THREE.InstancedMesh;
   private readonly blinkerMesh: THREE.InstancedMesh;
   private readonly hlGlowMesh: THREE.InstancedMesh;
-  private readonly hlBeamMesh: THREE.InstancedMesh;
+  private readonly hlBeamMesh: THREE.Mesh;
+  private readonly beamPositions: Float32Array;
   private readonly mirrorOccMesh: THREE.InstancedMesh;
   private readonly mirrorTlMesh: THREE.InstancedMesh;
   private readonly mirrorStreakMesh: THREE.InstancedMesh;
@@ -98,11 +105,6 @@ export class TrafficRenderer {
   private contactShadowVisible = true;
   private headlightsEnabled = true;
   private readonly lampRelS = [-Infinity, -Infinity, -Infinity];
-  private readonly beamStart = new THREE.Vector3();
-  private readonly beamEnd = new THREE.Vector3();
-  private readonly beamX = new THREE.Vector3();
-  private readonly beamY = new THREE.Vector3();
-  private readonly beamZ = new THREE.Vector3();
   private expStreakEnabled = false;
   private expStreakLen = 8;
 
@@ -158,13 +160,22 @@ export class TrafficRenderer {
     this.hlGlowMesh.frustumCulled = false;
     this.hlGlowMesh.count = 0;
 
-    const hlBeamGeo = new THREE.PlaneGeometry(1, 1);
-    hlBeamGeo.rotateX(-Math.PI / 2);
-    hlBeamGeo.translate(0, 0, 0.5);
-    this.hlBeamMesh = new THREE.InstancedMesh(hlBeamGeo, pbr.trafficHeadlightBeam, MAX_TRAFFIC);
+    // Kolam cahaya mengikuti elevasi/tikungan jalan per segmen agar tidak memotong bodi mobil.
+    const hlBeamGeo = new THREE.BufferGeometry();
+    this.beamPositions = new Float32Array(MAX_TRAFFIC * BEAM_VERTS_PER_CAR * 3);
+    const beamUvs = new Float32Array(MAX_TRAFFIC * BEAM_VERTS_PER_CAR * 2);
+    fillBeamUvs(beamUvs, MAX_TRAFFIC);
+    const beamIdx = new Uint16Array(MAX_TRAFFIC * BEAM_INDICES_PER_CAR);
+    fillBeamIndices(beamIdx, MAX_TRAFFIC);
+    const beamPosAttr = new THREE.BufferAttribute(this.beamPositions, 3);
+    beamPosAttr.setUsage(THREE.DynamicDrawUsage);
+    hlBeamGeo.setAttribute('position', beamPosAttr);
+    hlBeamGeo.setAttribute('uv', new THREE.BufferAttribute(beamUvs, 2));
+    hlBeamGeo.setIndex(new THREE.BufferAttribute(beamIdx, 1));
+    hlBeamGeo.setDrawRange(0, 0);
+    this.hlBeamMesh = new THREE.Mesh(hlBeamGeo, pbr.trafficHeadlightBeam);
     this.hlBeamMesh.frustumCulled = false;
     this.hlBeamMesh.renderOrder = 2;
-    this.hlBeamMesh.count = 0;
 
     this.group.add(this.hlGlowMesh, this.hlBeamMesh);
 
@@ -274,35 +285,11 @@ export class TrafficRenderer {
    * Kolam cahaya lampu depan BEAM_NEAR..BEAM_FAR m di depan mobil. Kedua ujungnya diambil dari
    * spline, jadi dekal mengikuti tanjakan dan tikungan, tidak kaku mengikuti bodi mobil.
    */
-  private setBeamInstance(
-    index: number,
-    c: TrafficCar,
-    frontZ: number,
-    width: number,
-    spline?: RoadSpline,
-  ): boolean {
+  private writeBeam(index: number, c: TrafficCar, frontZ: number, width: number, spline?: RoadSpline): void {
     const s0 = c.s + c.dir * (frontZ + BEAM_NEAR);
     const s1 = c.s + c.dir * (frontZ + BEAM_FAR);
-    if (spline) {
-      const a = spline.sampleAt(Math.max(0, s0));
-      this.beamStart.set(a.x + c.d * a.nx, a.y + BEAM_LIFT, a.z + c.d * a.nz);
-      const b = spline.sampleAt(Math.max(0, s1));
-      this.beamEnd.set(b.x + c.d * b.nx, b.y + BEAM_LIFT, b.z + c.d * b.nz);
-    } else {
-      this.beamStart.set(c.d, BEAM_LIFT, s0);
-      this.beamEnd.set(c.d, BEAM_LIFT, s1);
-    }
-    this.beamEnd.sub(this.beamStart);
-    const length = this.beamEnd.length();
-    if (length < 1) return false;
-    this.beamZ.copy(this.beamEnd).divideScalar(length);
-    this.beamX.set(0, 1, 0).cross(this.beamZ).normalize();
-    this.beamY.crossVectors(this.beamZ, this.beamX);
-    this.localMat.makeBasis(this.beamX, this.beamY, this.beamZ);
-    this.localMat.scale(this.tmpScale.set(width, 1, length));
-    this.localMat.setPosition(this.beamStart);
-    this.hlBeamMesh.setMatrixAt(index, this.localMat);
-    return true;
+    const sample = spline ? (s: number) => spline.sampleAt(Math.max(0, s)) : null;
+    fillBeamStrip(this.beamPositions, index, s0, s1, c.d, width, sample);
   }
 
   setExpStreak(enabled: boolean, lengthM: number): void {
@@ -420,7 +407,7 @@ export class TrafficRenderer {
       for (const side of [-1, 1]) {
         this.setLocalInstance(this.hlGlowMesh, hlGlowCount++, this.carMat, side * hl.x, hl.y, hl.z);
       }
-      if (this.setBeamInstance(hlBeamCount, c, hl.z, w * 7, spline)) hlBeamCount++;
+      this.writeBeam(hlBeamCount++, c, hl.z, w * 7, spline);
 
       if (this.contactShadowVisible) {
         this.setLocalInstance(this.shadowMesh, shdCount++, this.carMat, 0, 0.022, 0, w, 1, l);
@@ -491,7 +478,6 @@ export class TrafficRenderer {
     this.brakeMesh.count = brkCount;
     this.blinkerMesh.count = blCount;
     this.hlGlowMesh.count = hlGlowCount;
-    this.hlBeamMesh.count = hlBeamCount;
     this.mirrorOccMesh.count = mOccCount;
     this.mirrorTlMesh.count = this.expStreakEnabled ? 0 : mTlCount;
     this.mirrorStreakMesh.count = this.expStreakEnabled ? mTlCount : 0;
@@ -501,7 +487,8 @@ export class TrafficRenderer {
     this.brakeMesh.instanceMatrix.needsUpdate = true;
     this.blinkerMesh.instanceMatrix.needsUpdate = true;
     this.hlGlowMesh.instanceMatrix.needsUpdate = true;
-    this.hlBeamMesh.instanceMatrix.needsUpdate = true;
+    this.hlBeamMesh.geometry.setDrawRange(0, hlBeamCount * BEAM_INDICES_PER_CAR);
+    (this.hlBeamMesh.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
     this.mirrorOccMesh.instanceMatrix.needsUpdate = true;
     this.mirrorTlMesh.instanceMatrix.needsUpdate = true;
     this.mirrorStreakMesh.instanceMatrix.needsUpdate = true;
