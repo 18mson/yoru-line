@@ -404,15 +404,14 @@ export class Weather37 {
     const spray = sprayBase * SPRAY_INTENSITY;
     this.spray.visible = this.rainOn && spray > 0.01;
     if (this.spray.visible) {
-      // Emit partikel cipratan dari roda belakang (kiri/kanan bergantian).
+      // Emit partikel cipratan dari roda belakang (kiri/kanan bergantian per partikel).
       this.emitAcc += dt * sprayEmissionRate(kmh, SPRAY_RATE);
-      this.frame++;
       let emitGuard = 0;
       while (this.emitAcc >= 1 && emitGuard++ < 16) {
         this.emitAcc -= 1;
         const slot = this.particles.find((p) => !p.alive);
         if (!slot) break;
-        const side = this.frame % 2 === 0 ? -1 : 1;
+        const side = (this.frame++ & 1) === 0 ? -1 : 1;
         slot.alive = true;
         slot.age = 0;
         slot.life = 0.22 + this.rnd() * 0.2;

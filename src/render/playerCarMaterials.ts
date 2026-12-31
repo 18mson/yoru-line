@@ -12,6 +12,10 @@ export type PlayerCarMaterialRole =
   | 'interior'
   | 'headlight'
   | 'taillight'
+  | 'taillight_lens'
+  | 'brakelight'
+  | 'reflector'
+  | 'reverselight'
   | 'tire'
   | 'rim'
   | 'brake';
@@ -26,7 +30,10 @@ const ROLES: Record<string, PlayerCarMaterialRole> = {
   interior: 'interior',
   headlight: 'headlight',
   taillight: 'taillight',
-  taillightred: 'taillight',
+  taillightred: 'taillight_lens',
+  brakelight: 'brakelight',
+  reflector: 'reflector',
+  reverselight: 'reverselight',
   tire: 'tire',
   rim: 'rim',
   brake: 'brake',

@@ -62,3 +62,23 @@ export function createContactShadowMesh(width: number, length: number): THREE.Me
   mesh.renderOrder = CONTACT_SHADOW_RENDER_ORDER;
   return mesh;
 }
+
+/** Dekal bayangan dinamis terpisah (material independen) untuk proyeksi arah cahaya PJU & NPC. */
+export function createDynamicCastShadowMesh(width: number, length: number): THREE.Mesh {
+  getShadowMaterial();
+  const geo = new THREE.PlaneGeometry(width * CONTACT_SHADOW_WIDTH_SCALE, length * CONTACT_SHADOW_LENGTH_SCALE);
+  geo.rotateX(-Math.PI / 2);
+  const mat = new THREE.MeshBasicMaterial({
+    map: sharedTex!,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.y = CONTACT_SHADOW_Y - 0.002;
+  mesh.renderOrder = CONTACT_SHADOW_RENDER_ORDER;
+  return mesh;
+}

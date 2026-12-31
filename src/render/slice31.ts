@@ -4,7 +4,8 @@ import { HIGHWAY, OUTER_BARRIER_X, leftLaneCenterX, rightLaneCenterX } from '../
 import type { TrafficCar } from '../traffic/traffic';
 import { createNightBackgroundNode, createNightIBL, RollingStreetLights } from './lighting34';
 import { bodyPjuLateral, bodyPjuPhase, createPbrMaterials, createQuadTaillightMirrorGeometry, MIRROR_STRETCH_Y, setPlayerBodyEnvMap, trafficHeadlightIntensity, type PbrMaterialSet } from './materials33';
-import { mirrorSideQuad, mirrorSideTarget, mirrorSideTransform, smoothMirrorSide } from './mirrorSideMath';
+import { mirrorSideQuad, mirrorSideTarget, mirrorSideTransform, smoothMirrorSide, type MirrorSideState } from './mirrorSideMath';
+import { computeDynamicShadowTarget, type DynamicShadowState, type ShadowNpcSource } from './dynamicShadowMath';
 import type { SplineProjection } from '../road/spline';
 import { SplineRoadManager } from './splineRoad';
 import { LampStreaks } from './lampStreaks';
@@ -409,8 +410,9 @@ export interface Slice31World {
   trafficGroup: THREE.Group;
   taillightMat: THREE.MeshStandardMaterial;
   taillightIntensity: THREE.UniformNode<'float', number>;
+  brakeLightIntensity: THREE.UniformNode<'float', number>;
   updateLoop: (z: number, x?: number, dt?: number, playerV?: number, timeSec?: number, camX?: number, camZ?: number) => void;
-  updatePlayerMirror: (x: number, z: number, psi: number, pitch: number, roll: number, camX?: number, camZ?: number, dt?: number) => void;
+  updatePlayerMirror: (x: number, z: number, psi: number, pitch: number, roll: number, camX?: number, camZ?: number, dt?: number) => MirrorSideState;
   setMaterialsEnabled: (usePbr: boolean, playerModel?: THREE.Object3D | null) => void;
   setLightingEnabled: (enabled: boolean) => void;
   setLightingStage: (stage: 'off' | 'sky' | 'pool' | 'full') => void;
@@ -435,6 +437,14 @@ export interface Slice31World {
   getTunnelBlend: () => number;
   /** Tiga lampu jalan bergulir (untuk penerangan tetesan hujan di shader cuaca). */
   getStreetLights: () => readonly THREE.PointLight[];
+  getDynamicShadowTarget: (
+    x: number,
+    y: number,
+    z: number,
+    psi: number,
+    trafficHeadlightsOn: boolean,
+    lightingEnabled: boolean,
+  ) => DynamicShadowState;
   /** Isi ulang daftar sumber cipratan ban NPC dalam koordinat dunia. */
   getTrafficSpraySources: (out: TrafficSpraySource[]) => void;
 }
@@ -660,6 +670,7 @@ export function buildSlice31World(
     trafficGroup: trafficRenderer.group,
     taillightMat: pbr.taillight,
     taillightIntensity: pbr.mirrorTaillightIntensity,
+    brakeLightIntensity: pbr.brakeLightIntensity,
     updateLoop(z: number, x = 0, _dt = 0, _playerV = 0, timeSec = 0, camX = x, camZ = z - 6.2) {
       void _dt;
       void _playerV;
@@ -758,7 +769,7 @@ export function buildSlice31World(
         const dxCam = camX - sx;
         const dzCam = camZ - sz;
         const distCam = Math.hypot(dxCam, dzCam);
-        const effLen = Math.min(expPlayerStreakLen, Math.max(0.5, distCam - 0.35));
+        const effLen = Math.min(expPlayerStreakLen, Math.max(0.5, distCam - 0.35)) * sideState.lengthScale;
         setRoadSurfaceQuaternion(
           streakQuat,
           ss ? ss.tx : 0,
@@ -781,6 +792,7 @@ export function buildSlice31World(
         q.mesh.scale.set(Math.max(0.0001, widthScale), -2.2, 1);
         q.mesh.visible = !expPlayerStreakOn && widthScale > 0.002;
       }
+      return sideState;
     },
     setMaterialsEnabled(usePbr: boolean, playerModel?: THREE.Object3D | null) {
       pbrActive = usePbr;
@@ -857,6 +869,37 @@ export function buildSlice31World(
     getStreetLights(): readonly THREE.PointLight[] {
       return rollingLights.lights;
     },
+    getDynamicShadowTarget(
+      x: number,
+      y: number,
+      z: number,
+      psi: number,
+      trafficHeadlightsOn: boolean,
+      lightingEnabled: boolean,
+    ): DynamicShadowState {
+      const spline = splineEnabled ? splineRoad.currentSpline : undefined;
+      const npcs: ShadowNpcSource[] = [];
+      if (trafficHeadlightsOn) {
+        for (const c of currentTraffic) {
+          const sp = spline ? spline.sampleAt(Math.max(0, c.s)) : null;
+          const yawFlat = c.dir === 1 ? 0 : Math.PI;
+          const wx = sp ? sp.x + c.d * sp.nx : c.d;
+          const wz = sp ? sp.z + c.d * sp.nz : c.s;
+          const yaw = sp ? sp.yaw + (c.dir === 1 ? 0 : Math.PI) : yawFlat;
+          npcs.push({ x: wx, z: wz, yaw });
+        }
+      }
+      return computeDynamicShadowTarget(
+        x,
+        y,
+        z,
+        psi,
+        rollingLights.lights.map((l) => ({ x: l.position.x, y: l.position.y, z: l.position.z, intensity: l.intensity })),
+        npcs,
+        trafficHeadlightsOn,
+        lightingEnabled,
+      );
+    },
     getTrafficSpraySources(out: TrafficSpraySource[]): void {
       out.length = 0;
       const spline = splineEnabled ? splineRoad.currentSpline : undefined;
@@ -919,9 +962,10 @@ export function buildSlice31World(
       trafficRenderer.setState(pbrActive, reflMode === 'mirror' && pbrActive && lightingStage !== 'off', visible);
     },
     setBraking(braking: boolean) {
-      const val = braking ? 4.5 : 2.4;
+      const val = braking ? 6.2 : 2.2;
       pbr.taillight.emissiveIntensity = val;
       pbr.mirrorTaillightIntensity.value = val;
+      pbr.brakeLightIntensity.value = braking ? 7.5 : 0.0;
     },
     setStreetLightIntensity(val: number) {
       rollingLights.maxIntensity = val;

@@ -100,8 +100,8 @@ const BODY_TARGET = {
   mirror: 'Chrome',
   redglass: 'TaillightRed',
   detail_glass_red: 'TaillightRed',
-  reflector: 'TaillightRed',
-  reverse_light_lod0: 'TaillightRed',
+  reflector: 'Reflector',
+  reverse_light_lod0: 'ReverseLight',
 };
 
 /** Material tujuan Body (urutan = urutan primitive). */
@@ -115,7 +115,10 @@ const BODY_SPECS = [
   { name: 'Interior', base: [1, 1, 1, 1], metal: 0, rough: 0.85, tex: 1, texMax: 512, doubleSided: true },
   { name: 'Headlight', base: [0.85, 0.85, 0.85, 1], metal: 0, rough: 0.3, tex: 2, texMax: 1024, doubleSided: true },
   { name: 'Taillight', base: [0.85, 0.8, 0.8, 1], metal: 0, rough: 0.25, tex: 2, texMax: 1024, doubleSided: true },
-  { name: 'TaillightRed', base: [0.36, 0.01, 0.01, 1], metal: 0, rough: 0.2, doubleSided: true },
+  { name: 'BrakeLight', base: [0.85, 0.8, 0.8, 1], metal: 0, rough: 0.25, tex: 2, texMax: 1024, doubleSided: true },
+  { name: 'TaillightRed', base: [0.36, 0.01, 0.01, 0.45], metal: 0, rough: 0.12, alphaMode: 'BLEND', doubleSided: true },
+  { name: 'Reflector', base: [0.36, 0.01, 0.01, 1], metal: 0, rough: 0.2, doubleSided: true },
+  { name: 'ReverseLight', base: [0.78, 0.82, 0.86, 1], metal: 0.1, rough: 0.18, doubleSided: true },
 ];
 
 /** Material tujuan tiap roda (urutan = urutan primitive). */
@@ -607,8 +610,10 @@ async function main() {
     } else if (matName === 'LIGHTS_lod0') {
       for (let t = 0; t < triCount; t++) {
         const a = item.idx[t * 3], b = item.idx[t * 3 + 1], c = item.idx[t * 3 + 2];
+        const cy = (item.pos[a * 3 + 1] + item.pos[b * 3 + 1] + item.pos[c * 3 + 1]) / 3;
         const cz = (item.pos[a * 3 + 2] + item.pos[b * 3 + 2] + item.pos[c * 3 + 2]) / 3;
-        addTri(cz > 0 ? 'body:Headlight' : 'body:Taillight', item, t);
+        const role = cz > 0 ? 'body:Headlight' : cy > 3.2 ? 'body:BrakeLight' : 'body:Taillight';
+        addTri(role, item, t);
       }
     } else {
       const target = BODY_TARGET[matName];
@@ -699,7 +704,7 @@ async function main() {
         .setRoughnessFactor(spec.rough)
         .setDoubleSided(Boolean(spec.doubleSided));
       if (spec.alphaMode) m.setAlphaMode(spec.alphaMode);
-      if (spec.name === 'Headlight' || spec.name === 'Taillight') m.setEmissiveFactor([1, 0.05, 0.02]);
+      if (spec.name === 'Headlight' || spec.name === 'Taillight' || spec.name === 'BrakeLight') m.setEmissiveFactor([1, 0.05, 0.02]);
       if (spec.tex !== undefined) {
         const tex = await encodeTexture(srcTexs[spec.tex], spec.texMax);
         m.setBaseColorTexture(tex);

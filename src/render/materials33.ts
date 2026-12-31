@@ -360,6 +360,7 @@ export interface PbrMaterialSet {
   mirrorPlayerStreak: THREE.MeshBasicNodeMaterial;
   mirrorTrafficStreak: THREE.MeshBasicNodeMaterial;
   mirrorTaillightIntensity: THREE.UniformNode<'float', number>;
+  brakeLightIntensity: THREE.UniformNode<'float', number>;
   expStreakIntensity: THREE.UniformNode<'float', number>;
   /** 1.0 saat mask depth pass utama dipakai (jalur RenderPipeline/AO), 0.0 saat stencil langsung. */
   mirrorDepthOcclusion: THREE.UniformNode<'float', number>;
@@ -677,6 +678,7 @@ export function createPbrMaterials(): PbrMaterialSet {
   trafficHeadlightBeam.colorNode = vec3(1.0, 0.9, 0.74).mul(0.9).mul(beamLat).mul(beamLong).mul(beamFalloff).mul(trafficHeadlightIntensity);
 
   const mirrorTaillightIntensity = uniform(1.4);
+  const brakeLightIntensity = uniform(0.0);
   const expStreakIntensity = uniform(1.1);
   const tlAaFade = smoothstep(0.85, 0.22, max(fwidth(uv().x), fwidth(uv().y)));
   const tlFalloff = createSoftGaussianFalloffNode(float(MIRROR_TL_SOFTNESS)).mul(tlAaFade);
@@ -839,6 +841,7 @@ export function createPbrMaterials(): PbrMaterialSet {
     mirrorPlayerStreak,
     mirrorTrafficStreak,
     mirrorTaillightIntensity,
+    brakeLightIntensity,
     expStreakIntensity,
     mirrorDepthOcclusion,
     setMirrorDepthMask,
@@ -1025,6 +1028,7 @@ export function upgradeCarMaterials(
   isPlayer: boolean,
   taillightIntensity?: THREE.UniformNode<'float', number>,
   bodyEnvIntensity = DEFAULT_BODY_ENV_INTENSITY,
+  brakeLightIntensity?: THREE.UniformNode<'float', number>,
 ): void {
   root.traverse((o) => {
     const mesh = o as THREE.Mesh;
@@ -1131,8 +1135,8 @@ export function upgradeCarMaterials(
       else hlMat.color.setHex(0xd8d8d8);
       hlMat.emissiveNode = vec3(1.0, 0.86, 0.62).mul(2.4).mul(playerHeadlightIntensity);
       mesh.material = hlMat;
-    } else if (role === 'taillight') {
-      // Lampu belakang (Tekstur Taillight + lensa merah TaillightRed): merah mengikuti rem.
+    } else if (role === 'taillight' || role === 'brakelight') {
+      // Lampu belakang (Taillight LED) & lampu rem ke-3 (BrakeLight): hanya piksel merah LED pada tekstur yang berpendar.
       const isTextured = !!mat.map;
       const tlMat = new THREE.MeshPhysicalNodeMaterial({
         metalness: isTextured ? 0.1 : 0.2,
@@ -1141,12 +1145,52 @@ export function upgradeCarMaterials(
         clearcoatRoughness: 0.05,
         envMapIntensity: 1.1,
       });
-      if (mat.map) tlMat.colorNode = texture(mat.map, uv()).rgb;
-      else tlMat.color.setHex(0x3a0404);
-      const tlInt = taillightIntensity ?? float(2.4);
-      tlMat.emissiveNode = vec3(1.0, 0.035, 0.02).mul(tlInt).mul(isTextured ? 0.55 : 0.5);
+      const tlInt = role === 'brakelight'
+        ? (brakeLightIntensity ?? float(0.0))
+        : (taillightIntensity ?? float(2.4));
+      if (mat.map) {
+        const texRgb = texture(mat.map, uv()).rgb;
+        tlMat.colorNode = texRgb;
+        // Untuk BrakeLight (strip 4-LED abu/perak di kaca belakang), gunakan kecerahan kanal R;
+        // untuk Taillight utama, isolasi elemen LED merah agar rumah hitam tidak ikut berpendar.
+        const ledMask = role === 'brakelight'
+          ? smoothstep(0.14, 0.42, texRgb.r)
+          : smoothstep(0.18, 0.55, texRgb.r.sub(texRgb.g.mul(0.55)));
+        tlMat.emissiveNode = vec3(1.0, 0.035, 0.02).mul(tlInt).mul(ledMask);
+      } else {
+        tlMat.color.setHex(0x3a0404);
+        tlMat.emissiveNode = vec3(1.0, 0.035, 0.02).mul(tlInt).mul(0.5);
+      }
       tlMat.clearcoatNormalNode = createDropletNormalNode(DROPLET_GLASS_SCALE * 0.8);
       mesh.material = tlMat;
+    } else if (role === 'taillight_lens') {
+      // Lensa merah luar (TaillightRed): transparan agar cincin LED di dalamnya terlihat jelas.
+      const tlInt = taillightIntensity ?? float(2.4);
+      const lensMat = new THREE.MeshPhysicalNodeMaterial({
+        color: 0x420202,
+        metalness: 0.05,
+        roughness: 0.08,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.04,
+        envMapIntensity: 1.2,
+        side: THREE.DoubleSide,
+      });
+      lensMat.emissiveNode = vec3(1.0, 0.03, 0.015).mul(tlInt).mul(0.08);
+      lensMat.clearcoatNormalNode = createDropletNormalNode(DROPLET_GLASS_SCALE * 0.8);
+      mesh.material = lensMat;
+    } else if (role === 'reflector' || role === 'reverselight') {
+      // Reflektor & lampu mundur di bemper bawah: tidak berpendar merah terus-menerus.
+      mesh.material = new THREE.MeshPhysicalMaterial({
+        color: role === 'reflector' ? 0x420404 : 0xc6ccd4,
+        metalness: 0.1,
+        roughness: 0.2,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.05,
+        envMapIntensity: 1.1,
+      });
     } else if (role === 'tire') {
       // Karet sedikit lebih terang dari sebelumnya agar dinding ban terbaca di malam hujan.
       mesh.material = new THREE.MeshStandardMaterial({

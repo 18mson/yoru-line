@@ -3,6 +3,7 @@ import {
   MIRROR_SIDE_QUAD_WIDTH,
   MIRROR_SIDE_RESPONSE,
   MIRROR_SIDE_SHIFT_X,
+  MIRROR_SIDE_STREAK_LENGTH,
   MIRROR_SIDE_STREAK_WIDTH,
   mirrorSideQuad,
   mirrorSideTarget,
@@ -43,11 +44,14 @@ describe('refleksi lampu belakang dinamis POV samping', () => {
   it('sisi samping menipiskan refleksi, menggeser ke lampu dekat, dan memudarkan sisi jauh', () => {
     const rear = mirrorSideTransform(0);
     expect(rear.widthScale).toBe(1);
+    expect(rear.lengthScale).toBe(1);
     expect(rear.farKeep).toBe(1);
     expect(rear.shiftX).toBe(0);
     const left = mirrorSideTransform(1);
     expect(left.widthScale).toBeCloseTo(MIRROR_SIDE_STREAK_WIDTH, 6);
     expect(left.widthScale).toBeLessThan(0.5);
+    expect(left.lengthScale).toBeCloseTo(MIRROR_SIDE_STREAK_LENGTH, 6);
+    expect(left.lengthScale).toBeLessThan(0.5);
     expect(left.farKeep).toBe(0);
     expect(left.shiftX).toBeCloseTo(MIRROR_SIDE_SHIFT_X, 6);
     const right = mirrorSideTransform(-1);
@@ -58,5 +62,6 @@ describe('refleksi lampu belakang dinamis POV samping', () => {
     const mid = mirrorSideTransform(0.5);
     expect(mid.farKeep).toBeGreaterThan(0);
     expect(mid.widthScale).toBeGreaterThan(MIRROR_SIDE_STREAK_WIDTH);
+    expect(mid.lengthScale).toBeGreaterThan(MIRROR_SIDE_STREAK_LENGTH);
   });
 });

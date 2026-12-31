@@ -2,7 +2,8 @@ import * as THREE from 'three/webgpu';
 import { initAssetLoader, loadCar, parseGlb, type LoadedCar } from './assets/loader';
 import { MANIFEST } from './assets/manifest';
 import { DEFAULT_TUNING, bodySlip, clamp } from './physics/car';
-import { createContactShadowMesh } from './render/contactShadow';
+import { CONTACT_SHADOW_Y, createContactShadowMesh, createDynamicCastShadowMesh } from './render/contactShadow';
+import { smoothDynamicShadow, type DynamicShadowState } from './render/dynamicShadowMath';
 import { composeWheelPose } from './render/wheelPose';
 import { createScenePipeline, type AoStage, type GraphicsPreset } from './render/pipeline';
 import { motionBlurSpeedFactor } from './render/effectsMath';
@@ -70,7 +71,12 @@ async function main(): Promise<void> {
   car.add(body);
   const [pw, , pl] = MANIFEST['car.player'].size;
   const playerShadow = createContactShadowMesh(pw, pl);
-  car.add(playerShadow);
+  // Perkecil bayangan kontak statis agar hanya menutup kolong & tapak ban (~seukuran bodi),
+  // sehingga tidak melebar keluar ke sisi terang dan bertumpuk dengan playerCastShadow.
+  playerShadow.scale.set(0.76, 1, 0.78);
+  const playerCastShadow = createDynamicCastShadowMesh(pw, pl);
+  let dynShadowState: DynamicShadowState = { localX: 0, localZ: 0, scaleX: 1, scaleZ: 1, opacity: 0 };
+  car.add(playerCastShadow, playerShadow);
   scene.add(car);
   const weather = new Weather37(scene, car);
   const splashGroundHeight = (gx: number, gz: number): number | null => {
@@ -138,7 +144,7 @@ async function main(): Promise<void> {
   function setModel(m: LoadedCar): void {
     if (model) body.remove(model.root);
     model = m;
-    upgradeCarMaterials(m.root, true, world.taillightIntensity, bodyEnvIntensity);
+    upgradeCarMaterials(m.root, true, world.taillightIntensity, bodyEnvIntensity, world.brakeLightIntensity);
     applyClayOverride(m.root, !uiStore.getState().layer33Materials);
     body.add(m.root);
     world.setMaterialsEnabled(uiStore.getState().layer33Materials, m.root);
@@ -511,6 +517,7 @@ async function main(): Promise<void> {
     }
     if (s.layer32ContactShadow !== prevState.layer32ContactShadow) {
       playerShadow.visible = s.layer32ContactShadow;
+      playerCastShadow.visible = s.layer32ContactShadow && dynShadowState.opacity > 0.005;
       world.setContactShadowVisible(s.layer32ContactShadow);
     }
     if (s.layer32AO !== prevState.layer32AO) {
@@ -639,7 +646,7 @@ async function main(): Promise<void> {
     physics.setInput(inp);
     const braking = inp.brk > 0.05 || inp.hand > 0.5 || physics.run.crashed;
     world.setBraking(braking);
-    const rearInt = uiStore.getState().layer34Lighting ? (braking ? 1.1 : 0.5) : 0;
+    const rearInt = uiStore.getState().layer34Lighting ? (braking ? 1.45 : 0.5) : 0;
     rearBounceL.intensity = rearInt;
     rearBounceR.intensity = rearInt;
     const renderMs = performance.timeOrigin + now;
@@ -762,9 +769,26 @@ async function main(): Promise<void> {
     if (lightsOff.includes('spot')) head.intensity = 0;
     world.setTrafficCars(physics.trafficAt(renderMs));
     world.updateLoop(z, x, bench34 ? 0 : el, S.u, t, camX, camZ);
+    const dynTarget = world.getDynamicShadowTarget(
+      x,
+      roadY,
+      z,
+      psi,
+      !lightsOff.includes('traffic'),
+      uiStore.getState().layer34Lighting,
+    );
+    dynShadowState = smoothDynamicShadow(dynShadowState, dynTarget, el);
+    playerCastShadow.position.set(dynShadowState.localX, CONTACT_SHADOW_Y - 0.002, dynShadowState.localZ);
+    playerCastShadow.scale.set(dynShadowState.scaleX, 1, dynShadowState.scaleZ);
+    (playerCastShadow.material as THREE.MeshBasicMaterial).opacity = dynShadowState.opacity;
+    playerCastShadow.visible = uiStore.getState().layer32ContactShadow && dynShadowState.opacity > 0.005;
     world.updateLampStreaks(cam.position);
     world.updateLampHalos(cam.position);
-    world.updatePlayerMirror(x, z, psi, -S.pitch * 0.004, S.roll * 0.005, camX, camZ, el);
+    const mirrorSide = world.updatePlayerMirror(x, z, psi, -S.pitch * 0.004, S.roll * 0.005, camX, camZ, el);
+    // PointLight pantulan belakang (z=-1.90, y=0.62) memantul spekular di aspal basah tepat di bawah roda belakang
+    // saat POV samping, terpisah dari streak cermin (z=-1.84). Redupkan keduanya saat POV samping agar hanya 1 refleksi.
+    rearBounceL.intensity = rearInt * mirrorSide.farKeep;
+    rearBounceR.intensity = rearInt * mirrorSide.farKeep;
 
     $('spd').textContent = String(Math.round(speed * 3.6));
     $('gear').textContent = S.gear < 0 ? 'R' : String(S.gear);

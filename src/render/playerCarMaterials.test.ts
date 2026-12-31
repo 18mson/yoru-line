@@ -12,7 +12,10 @@ describe('playerCarMaterialRole', () => {
     expect(playerCarMaterialRole('Interior')).toBe('interior');
     expect(playerCarMaterialRole('Headlight')).toBe('headlight');
     expect(playerCarMaterialRole('Taillight')).toBe('taillight');
-    expect(playerCarMaterialRole('TaillightRed')).toBe('taillight');
+    expect(playerCarMaterialRole('TaillightRed')).toBe('taillight_lens');
+    expect(playerCarMaterialRole('BrakeLight')).toBe('brakelight');
+    expect(playerCarMaterialRole('Reflector')).toBe('reflector');
+    expect(playerCarMaterialRole('ReverseLight')).toBe('reverselight');
     expect(playerCarMaterialRole('Tire')).toBe('tire');
     expect(playerCarMaterialRole('Rim')).toBe('rim');
     expect(playerCarMaterialRole('Brake')).toBe('brake');
@@ -25,7 +28,7 @@ describe('playerCarMaterialRole', () => {
   });
 
   it('abaikan spasi dan besar-kecil huruf', () => {
-    expect(playerCarMaterialRole('  tAiLlIgHtReD ')).toBe('taillight');
+    expect(playerCarMaterialRole('  tAiLlIgHtReD ')).toBe('taillight_lens');
     expect(playerCarMaterialRole(' cHrOmE ')).toBe('chrome');
   });
 });

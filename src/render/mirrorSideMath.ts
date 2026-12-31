@@ -5,6 +5,7 @@ export const MIRROR_SIDE_END = 0.78;
 export const MIRROR_SIDE_RESPONSE = 12;
 export const MIRROR_SIDE_QUAD_WIDTH = 0.30;
 export const MIRROR_SIDE_STREAK_WIDTH = 0.30;
+export const MIRROR_SIDE_STREAK_LENGTH = 0.38;
 export const MIRROR_SIDE_SHIFT_X = 0.05;
 
 export interface MirrorSideState {
@@ -15,6 +16,7 @@ export interface MirrorSideState {
   /** Sisi berlawanan yang harus memudar (1 saat rear penuh). */
   farKeep: number;
   widthScale: number;
+  lengthScale: number;
   shiftX: number;
 }
 
@@ -54,6 +56,7 @@ export function mirrorSideTransform(signed: number): MirrorSideState {
     nearSign,
     farKeep: 1 - amount,
     widthScale: 1 - amount * (1 - MIRROR_SIDE_STREAK_WIDTH),
+    lengthScale: 1 - amount * (1 - MIRROR_SIDE_STREAK_LENGTH),
     shiftX: nearSign * amount * MIRROR_SIDE_SHIFT_X,
   };
 }
