@@ -4,7 +4,7 @@ const WHEELS = ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr'] as const;
 const PACK_LICENSE =
   'Generic passenger car pack oleh Comrade1280 (https://sketchfab.com/3d-models/generic-passenger-car-pack-20f9af9b8a404d5cb022ac6fe87f21f5), CC BY 4.0 (model diubah)';
 const PLAYER_LICENSE =
-  'Concept Car (CarConcept) oleh Darmstadt Graphics Group GmbH / Eric Chadwick, berdasarkan model domain publik Unity Fan, via Khronos glTF-Sample-Assets (https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept), CC BY 4.0 (dipotong, disederhanakan, material dan roda diolah ulang)';
+  '1990s Sedan oleh Grab3D (https://grab3d.com/models/vehicles/1990s-sedan/), CC0 1.0 (material dikonsolidasikan, tekstur KTX2, lebar disesuaikan)';
 
 function packCar(slug: string, size: readonly [number, number, number]): AssetEntry {
   return {
@@ -25,7 +25,7 @@ function packCar(slug: string, size: readonly [number, number, number]): AssetEn
  * Roda terpisah dengan nama wheel_fl, wheel_fr, wheel_rl, wheel_rr.
  */
 export const MANIFEST = {
-  // Fase 5.1: coupe sport detail (CarConcept, 75,2 ribu segitiga, 10 material, 4 roda terpisah)
+  // Fase 5.1 (revisi): sedan 1990-an umum (Grab3D, 19,4 ribu segitiga, 6 material, 4 roda terpisah)
   'car.player': {
     kind: 'car',
     url: '/models/car_player.glb',

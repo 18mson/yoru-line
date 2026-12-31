@@ -1,30 +1,22 @@
 /**
- * Peran material mobil pemain coupe (CarConcept) berdasarkan nama material hasil
+ * Peran material mobil pemain sedan 1990-an (Grab3D) berdasarkan nama material hasil
  * `scripts/prepare-player-car.mjs`. Murni tanpa three agar mudah diuji.
  */
 export type PlayerCarMaterialRole =
   | 'body'
-  | 'bodyTrim'
   | 'glass'
-  | 'headlight'
-  | 'brakelight'
-  | 'signal'
-  | 'chrome'
-  | 'interior'
+  | 'trim'
   | 'tires'
-  | 'rim';
+  | 'rim'
+  | 'hubcap';
 
 const ROLES: Record<string, PlayerCarMaterialRole> = {
   body: 'body',
-  bodytrim: 'bodyTrim',
   glass: 'glass',
-  headlight: 'headlight',
-  brakelight: 'brakelight',
-  signallight: 'signal',
-  chrome: 'chrome',
-  interior: 'interior',
+  trim: 'trim',
   tires: 'tires',
   rim: 'rim',
+  hubcap: 'hubcap',
 };
 
 /** Nama material pack lama/NPC mengembalikan null sehingga jalur lama tetap dipakai. */

@@ -1,82 +1,59 @@
 #!/usr/bin/env node
 /**
- * Siapkan model mobil pemain dari glTF CarConcept (CC BY 4.0, Khronos glTF-Sample-Assets):
- * - weld + simplify meshopt ke ~90 ribu segitiga (target 50-100 ribu),
- * - konsolidasi 29 material menjadi 10 material bernama jelas (Body, Glass, Headlight, ...),
- * - pisahkan 4 roda dengan pivot poros bernama wheel_fl/fr/rl/rr,
- * - buang logo/plat Khronos, sisakan tekstur ban KTX2.
+ * Siapkan model mobil pemain dari sedan 1990-an Grab3D (CC0 1.0, "1990s Sedan"):
+ * - pertahankan 4 roda terpisah (pivot poros sudah benar) dan ganti nama node ke wheel_fl/fr/rl/rr,
+ * - konsolidasi 18 material (duplikat per roda) menjadi 6: Body, Glass, Trim, Tires, Rim, Hubcap,
+ * - konversi 5 tekstur (body base/normal/metal-rough, ban color/normal) ke KTX2 maks 1024 px,
+ * - lebarkan X agar lebar visual akhir mengikuti OBB fisika 1,77 m (panjang 3,91 m diskalakan loader).
  *
- * Sumber mentah (tidak di-commit): src/assets/raw/player_coupe.glb
+ * Sumber mentah (tidak di-commit): src/assets/raw/player_sedan.glb
  * Jalankan: npm run assets:player
  */
 import { Document, NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS, KHRTextureBasisu } from '@gltf-transform/extensions';
-import { dedup, prune, simplify, weld } from '@gltf-transform/functions';
-import { MeshoptSimplifier } from 'meshoptimizer';
+import { prune } from '@gltf-transform/functions';
 import { encodeToKTX2 } from 'ktx2-encoder';
 import sharp from 'sharp';
 import path from 'node:path';
 import fs from 'node:fs';
 
-const RAW_PATH = 'src/assets/raw/player_coupe.glb';
+const RAW_PATH = 'src/assets/raw/player_sedan.glb';
 const OUT_PATH = 'public/models/car_player.glb';
-const SIMPLIFY_RATIO = 0.35;
-const SIMPLIFY_ERROR = 0.02;
-/** Lebar bodi mentah 2,54 m; dipadatkan agar lebar visual akhir mengikuti OBB fisika 1,77 m. */
-const X_SCALE = 0.78;
+/** Lebar mentah 1,90 m, panjang 4,67 m; target lebar visual 1,77 m setelah panjang diskalakan ke 3,91 m. */
+const X_SCALE = (1.77 / 3.91) / (1.9 / 4.67);
 
 const WHEEL_SOURCES = {
-  WheelFrontL: 'wheel_fl',
-  WheelFrontR: 'wheel_fr',
-  WheelRearL: 'wheel_rl',
-  WheelRearR: 'wheel_rr',
+  '1990s-sedan_wheel_fl': 'wheel_fl',
+  '1990s-sedan_wheel_fr': 'wheel_fr',
+  '1990s-sedan_wheel_rl': 'wheel_rl',
+  '1990s-sedan_wheel_rr': 'wheel_rr',
 };
 
-/** Material sumber -> material tujuan yang dikonsolidasikan. */
-const SOURCE_TO_TARGET = {
-  'Paint 1 Carmine': 'Body',
-  'Paint 1 Pearl': 'Body',
-  'Paint 1 Graphite': 'BodyTrim',
-  'Paint 2 Carmine': 'BodyTrim',
-  'Paint 2 Pearl': 'BodyTrim',
-  'Paint 2 Graphite': 'BodyTrim',
-  Glass: 'Glass',
-  Headlight: 'Headlight',
-  Brakelight: 'Brakelight',
-  Signallight: 'Signallight',
-  License: 'BodyTrim',
-  Mirror: 'Chrome',
-  Hardware: 'Chrome',
-  Mechanical: 'Interior',
-  Floormat: 'Interior',
-  Dashboard: 'Interior',
-  'Panel Sides': 'Interior',
-  'Interior 1': 'Interior',
-  'Interior 2': 'Interior',
-  'Interior 3 Carmine': 'Interior',
-  'Interior 3 Pearl': 'Interior',
-  'Interior 3 Graphite': 'Interior',
-  '': 'Interior',
-  Tireside: 'Tires',
-  Tiretread: 'Tires',
-  Rim1: 'Rim',
-  Rim2: 'Rim',
-  Brake: 'Rim',
-  Disc: 'Rim',
-};
+function sourceRole(name) {
+  const n = name.toLowerCase().replace(/\.\d+$/, '');
+  if (n.endsWith('_body_pbr')) return 'Body';
+  if (n.endsWith('_window_glass_x')) return 'Glass';
+  if (n.endsWith('_tire_x')) return 'Tires';
+  if (n.endsWith('_rim_x')) return 'Rim';
+  if (n.endsWith('_hubcap_x')) return 'Hubcap';
+  if (n.endsWith('_trim_charcoal_x')) return 'Trim';
+  throw new Error(`Material sumber tidak dikenal: "${name}"`);
+}
 
-/** Faktor PBR material tujuan (warna biru Yoru Express di-override lagi di materials33). */
+function findSourceMaterial(root, suffix) {
+  const mat = root.listMaterials().find((m) => m.getName().toLowerCase().replace(/\.\d+$/, '').endsWith(suffix));
+  if (!mat) throw new Error(`Material sumber tidak ditemukan: ${suffix}`);
+  return mat;
+}
+
+/** Faktor PBR material tujuan; tekstur diisi terpisah di bawah. */
 const TARGET_MATERIALS = {
-  Body: { base: [0.02, 0.065, 0.3, 1], metal: 0.72, rough: 0.28, doubleSided: true },
-  BodyTrim: { base: [0.02, 0.022, 0.028, 1], metal: 0.65, rough: 0.35, doubleSided: true },
-  Glass: { base: [0.03, 0.05, 0.08, 1], metal: 0.05, rough: 0.08, doubleSided: true },
-  Headlight: { base: [0.72, 0.8, 0.9, 1], metal: 0.35, rough: 0.12 },
-  Brakelight: { base: [0.45, 0.01, 0.005, 1], metal: 0.2, rough: 0.18, emissive: [0.9, 0.006, 0.003] },
-  Signallight: { base: [0.65, 0.28, 0.02, 1], metal: 0.15, rough: 0.22, emissive: [0.4, 0.14, 0] },
-  Chrome: { base: [0.78, 0.8, 0.84, 1], metal: 0.95, rough: 0.18 },
-  Interior: { base: [0.035, 0.035, 0.04, 1], metal: 0.05, rough: 0.65 },
-  Tires: { base: [1, 1, 1, 1], metal: 0.05, rough: 0.78, doubleSided: true, textures: true },
-  Rim: { base: [0.32, 0.33, 0.36, 1], metal: 0.9, rough: 0.28 },
+  Body: { base: [1, 1, 1, 1], metal: 1, rough: 1, doubleSided: false },
+  Glass: { base: [0.52, 0.77, 0.85, 0.42], metal: 0, rough: 0.06, doubleSided: true, alphaMode: 'BLEND' },
+  Tires: { base: [1, 1, 1, 1], metal: 0, rough: 0.86, doubleSided: true },
+  Rim: { base: [0.807, 0.839, 0.863, 1], metal: 0.55, rough: 0.25 },
+  Hubcap: { base: [0.807, 0.839, 0.863, 1], metal: 0, rough: 0.3 },
+  Trim: { base: [0.045, 0.05, 0.068, 1], metal: 0, rough: 0.6 },
 };
 
 function xformPos(m, v) {
@@ -108,21 +85,12 @@ function countTriangles(doc) {
 }
 
 async function main() {
-  await MeshoptSimplifier.ready;
   const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
   const srcDoc = await io.read(RAW_PATH);
   const srcRoot = srcDoc.getRoot();
-
   console.log(`sumber: ${countTriangles(srcDoc)} segitiga, ${srcRoot.listMaterials().length} material`);
-  await srcDoc.transform(
-    weld({ tolerance: 1e-4 }),
-    simplify({ simplifier: MeshoptSimplifier, ratio: SIMPLIFY_RATIO, error: SIMPLIFY_ERROR }),
-    dedup(),
-    prune(),
-  );
-  console.log(`setelah simplify: ${countTriangles(srcDoc)} segitiga`);
 
-  // Kumpulkan semua primitif beserta matriks dunia; klasifikasikan roda dari nama leluhur.
+  // Kumpulkan semua primitif beserta matriks dunia; klasifikasikan roda dari nama node.
   const items = [];
   const visit = (node, wheel) => {
     const name = node.getName();
@@ -131,7 +99,7 @@ async function main() {
     if (mesh) {
       const wm = node.getWorldMatrix();
       for (const prim of mesh.listPrimitives()) {
-        items.push({ prim, wm, nodeName: name, wheel: nextWheel });
+        items.push({ prim, wm, wheel: nextWheel });
       }
     }
     for (const child of node.listChildren()) visit(child, nextWheel);
@@ -140,7 +108,6 @@ async function main() {
 
   // Batas keseluruhan untuk origin tengah-bawah kendaraan.
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
-  let trisTotal = 0;
   for (const item of items) {
     const posAcc = item.prim.getAttribute('POSITION');
     for (let i = 0; i < posAcc.getCount(); i++) {
@@ -150,8 +117,6 @@ async function main() {
       if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
       if (p[2] < minZ) minZ = p[2]; if (p[2] > maxZ) maxZ = p[2];
     }
-    const idx = item.prim.getIndices();
-    trisTotal += idx ? idx.getCount() / 3 : posAcc.getCount() / 3;
   }
   const offX = -(minX + maxX) / 2;
   const offY = -minY;
@@ -215,17 +180,26 @@ async function main() {
     return tex;
   }
 
-  // Material tujuan + tekstur ban.
-  const srcTires = srcRoot.listMaterials().find((m) => m.getName() === 'Tireside');
+  const srcBody = findSourceMaterial(srcRoot, '_body_pbr');
+  const srcTires = findSourceMaterial(srcRoot, '_tire_x');
+
+  // Material tujuan + tekstur.
   const dstMats = new Map();
   for (const [name, spec] of Object.entries(TARGET_MATERIALS)) {
     const m = dstDoc.createMaterial(name)
       .setBaseColorFactor(spec.base)
       .setMetallicFactor(spec.metal)
       .setRoughnessFactor(spec.rough)
-      .setEmissiveFactor(spec.emissive ?? [0, 0, 0])
       .setDoubleSided(Boolean(spec.doubleSided));
-    if (spec.textures && srcTires) {
+    if (spec.alphaMode) m.setAlphaMode(spec.alphaMode);
+    if (name === 'Body') {
+      const base = await encodeTexture(srcBody.getBaseColorTexture(), false);
+      const normal = await encodeTexture(srcBody.getNormalTexture(), true);
+      const orm = await encodeTexture(srcBody.getMetallicRoughnessTexture(), true);
+      if (base) m.setBaseColorTexture(base);
+      if (normal) m.setNormalTexture(normal);
+      if (orm) m.setMetallicRoughnessTexture(orm);
+    } else if (name === 'Tires') {
       const base = await encodeTexture(srcTires.getBaseColorTexture(), false);
       const normal = await encodeTexture(srcTires.getNormalTexture(), true);
       if (base) m.setBaseColorTexture(base);
@@ -235,10 +209,7 @@ async function main() {
   }
 
   function targetMaterial(srcMat) {
-    const srcName = srcMat?.getName() ?? '';
-    const target = SOURCE_TO_TARGET[srcName];
-    if (!target) throw new Error(`Material sumber tidak dikenal: "${srcName}"`);
-    return dstMats.get(target);
+    return dstMats.get(sourceRole(srcMat?.getName() ?? ''));
   }
 
   /** Gabungkan primitif se-target material menjadi satu primitive (satu draw call per material). */
