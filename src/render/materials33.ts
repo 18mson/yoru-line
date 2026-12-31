@@ -4,10 +4,8 @@ import {
 } from 'three/tsl';
 import { OUTER_BARRIER_X } from '../road/slice500';
 import { PJU_LIGHT_LATERAL, PJU_LIGHT_Y, PJU_PHASE, PJU_SPACING } from './pjuConfig';
-import {
-  PUDDLE_ASPHALT_GAIN, PUDDLE_EDGE, PUDDLE_FAR_MEAN, PUDDLE_FW_END, PUDDLE_FW_START, PUDDLE_GAIN,
-  PUDDLE_ROUGHNESS, PUDDLE_SCALE, PUDDLE_THRESHOLD,
-} from './puddleMask';
+import { PUDDLE_ASPHALT_GAIN, PUDDLE_EDGE, PUDDLE_FAR_MEAN, PUDDLE_FW_END, PUDDLE_FW_START, PUDDLE_GAIN, PUDDLE_ROUGHNESS, PUDDLE_SCALE, PUDDLE_THRESHOLD } from './puddleMask';
+import { playerCarMaterialRole } from './playerCarMaterials';
 
 /** Setelan default geometri cermin & specular aspal PJU. */
 export const MIRROR_STRETCH_Y = 0.55;
@@ -988,7 +986,83 @@ export function upgradeCarMaterials(
     const mat = mesh.material as THREE.MeshStandardMaterial;
     if (!mat || !mat.name) return;
     const name = mat.name.toLowerCase();
-    if (name.includes('glass')) {
+    const role = isPlayer ? playerCarMaterialRole(mat.name) : null;
+    if (role === 'body') {
+      // Mobil pemain CarConcept: cat biru langsung dari material Body (tanpa heuristik luma).
+      const bodyMat = new THREE.MeshPhysicalNodeMaterial({
+        clearcoatRoughness: 0.07,
+        envMapIntensity: bodyEnvIntensity,
+      });
+      bodyMat.userData.playerBodyEnv = true;
+      bodyMat.aoNode = createBodyPjuAoNode().mul(createNpcIblBoostNode());
+      mesh.geometry.computeBoundingBox();
+      const bb = mesh.geometry.boundingBox;
+      if (bb) {
+        bodyPjuCenterZ.value = (bb.min.z + bb.max.z) * 0.5;
+        const half = (bb.max.z - bb.min.z) * 0.5;
+        bodyPjuZScale.value = half > 1e-4 ? 1.955 / half : 1;
+      }
+      bodyMat.color.setHex(0x0c2e82);
+      bodyMat.metalness = 0.80;
+      bodyMat.roughness = 0.28;
+      bodyMat.clearcoat = 1.0;
+      bodyMat.emissiveNode = createNpcLampNode(vec3(0.004, 0.027, 0.223));
+      mesh.material = bodyMat;
+    } else if (role === 'bodyTrim') {
+      const trimMat = new THREE.MeshPhysicalNodeMaterial({
+        clearcoatRoughness: 0.12,
+        envMapIntensity: bodyEnvIntensity,
+      });
+      trimMat.userData.playerBodyEnv = true;
+      trimMat.aoNode = createBodyPjuAoNode().mul(createNpcIblBoostNode());
+      trimMat.color.setHex(0x0b0d12);
+      trimMat.metalness = 0.55;
+      trimMat.roughness = 0.34;
+      trimMat.clearcoat = 0.45;
+      trimMat.emissiveNode = createNpcLampNode(vec3(0.043, 0.05, 0.07));
+      mesh.material = trimMat;
+    } else if (role === 'headlight') {
+      mesh.material = new THREE.MeshPhysicalMaterial({
+        color: 0xd6e2f0, metalness: 0.35, roughness: 0.22,
+        clearcoat: 0.6, clearcoatRoughness: 0.12, envMapIntensity: 1.0,
+        emissive: 0x9fb6cc, emissiveIntensity: 0.12,
+      });
+    } else if (role === 'brakelight') {
+      const tlInt = taillightIntensity ?? float(2.4);
+      const brakeMat = new THREE.MeshPhysicalNodeMaterial({
+        clearcoatRoughness: 0.1,
+        envMapIntensity: 0.8,
+      });
+      brakeMat.color.setHex(0x330403);
+      brakeMat.metalness = 0.2;
+      brakeMat.roughness = 0.2;
+      brakeMat.clearcoat = 0.8;
+      brakeMat.emissiveNode = vec3(1.0, 0.004, 0.0).mul(tlInt).mul(0.28);
+      mesh.material = brakeMat;
+    } else if (role === 'signal') {
+      mesh.material = new THREE.MeshPhysicalMaterial({
+        color: 0x6b2c02, metalness: 0.15, roughness: 0.25,
+        clearcoat: 0.6, clearcoatRoughness: 0.1, envMapIntensity: 0.8,
+        emissive: 0x4a1b00, emissiveIntensity: 0.9,
+      });
+    } else if (role === 'chrome') {
+      mesh.material = new THREE.MeshPhysicalMaterial({
+        color: 0xb9bec7, metalness: 0.95, roughness: 0.16,
+        clearcoat: 0.25, clearcoatRoughness: 0.06, envMapIntensity: 1.15,
+      });
+    } else if (role === 'interior') {
+      mesh.material = new THREE.MeshStandardMaterial({
+        color: 0x16181d, metalness: 0.08, roughness: 0.6, envMapIntensity: 0.5,
+      });
+    } else if (role === 'tires') {
+      // Ban mempertahankan tekstur KTX2 (base + normal) dari GLB.
+      return;
+    } else if (role === 'rim') {
+      mesh.material = new THREE.MeshPhysicalMaterial({
+        color: 0x9ea2aa, metalness: 0.92, roughness: 0.24,
+        clearcoat: 0.2, clearcoatRoughness: 0.1, envMapIntensity: 1.0,
+      });
+    } else if (name.includes('glass')) {
       mesh.material = new THREE.MeshPhysicalMaterial({
         color: 0x05080d,
         metalness: 0.05,
