@@ -7,6 +7,10 @@ export interface UiState {
   cameraMode: 0 | 1;
   cameraShake: boolean;
   cameraFlash: boolean;
+  /** Suara mesin & efek (default nyala; AudioContext aktif setelah gestur pertama). */
+  soundEnabled: boolean;
+  /** Volume master 0..1. */
+  soundVolume: number;
   debugVisible: boolean;
   preset: GraphicsPreset;
   layer31Mesh: boolean;
@@ -40,6 +44,8 @@ export interface UiState {
   toggleCamera: () => void;
   toggleCameraShake: () => void;
   toggleCameraFlash: () => void;
+  toggleSound: () => void;
+  setSoundVolume: (volume: number) => void;
   toggleDebug: () => void;
   setPreset: (preset: GraphicsPreset) => void;
   toggleLayer31: () => void;
@@ -66,6 +72,8 @@ export const uiStore = createStore<UiState>((set) => ({
   cameraMode: 0,
   cameraShake: true,
   cameraFlash: true,
+  soundEnabled: true,
+  soundVolume: 0.7,
   debugVisible: false,
   preset: 'high',
   layer31Mesh: true,
@@ -98,6 +106,8 @@ export const uiStore = createStore<UiState>((set) => ({
   toggleCamera: () => set((s) => ({ cameraMode: s.cameraMode ? 0 : 1 })),
   toggleCameraShake: () => set((s) => ({ cameraShake: !s.cameraShake })),
   toggleCameraFlash: () => set((s) => ({ cameraFlash: !s.cameraFlash })),
+  toggleSound: () => set((s) => ({ soundEnabled: !s.soundEnabled })),
+  setSoundVolume: (volume) => set({ soundVolume: Math.max(0, Math.min(1, volume)) }),
   toggleDebug: () => set((s) => ({ debugVisible: !s.debugVisible })),
   setPreset: (preset) => {
     const f = presetFeatures(preset);

@@ -11,6 +11,24 @@ describe('opsi tembus NPC', () => {
   });
 });
 
+describe('opsi suara mobil', () => {
+  it('default suara nyala volume 70 dan bisa diubah lewat store', () => {
+    expect(uiStore.getState().soundEnabled).toBe(true);
+    expect(uiStore.getState().soundVolume).toBeCloseTo(0.7, 9);
+    uiStore.getState().setSoundVolume(0.35);
+    expect(uiStore.getState().soundVolume).toBeCloseTo(0.35, 9);
+    uiStore.getState().setSoundVolume(2);
+    expect(uiStore.getState().soundVolume).toBe(1);
+    uiStore.getState().setSoundVolume(-1);
+    expect(uiStore.getState().soundVolume).toBe(0);
+    uiStore.getState().setSoundVolume(0.7);
+    uiStore.getState().toggleSound();
+    expect(uiStore.getState().soundEnabled).toBe(false);
+    uiStore.getState().toggleSound();
+    expect(uiStore.getState().soundEnabled).toBe(true);
+  });
+});
+
 describe('toggle feedback tabrakan (Fase 6.2)', () => {
   it('shake dan flash default nyala dan bisa dimatikan terpisah', () => {
     expect(uiStore.getState().cameraShake).toBe(true);

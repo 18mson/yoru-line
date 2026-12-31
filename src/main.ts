@@ -13,6 +13,7 @@ import { DEFAULT_BODY_ENV_INTENSITY, setPlayerBodyEnvIntensity, upgradeCarMateri
 import { PhysicsClient } from './game/physicsClient';
 import { CollisionFeedback, rumbleFor, type RumblePulse } from './game/collisionFeedback';
 import { CollisionSparks } from './render/collisionSparks';
+import { CarAudio } from './audio/carAudio';
 import { InputController } from './game/input';
 import { SIDE_CAM_HEIGHT, sideCamOffset, smoothSideBlend } from './game/sideCamera';
 import { Ablation } from './render/ablation';
@@ -80,6 +81,7 @@ async function main(): Promise<void> {
     return Math.abs(gx) < OUTER_BARRIER_X - 0.4 ? 0 : null;
   };
   const collisionSparks = new CollisionSparks(scene);
+  const carAudio = new CarAudio();
   const collisionFeedback = new CollisionFeedback();
   const impactFlashEl = $<HTMLElement>('impactFlash');
   let lastCollisionSeq = 0;
@@ -111,6 +113,7 @@ async function main(): Promise<void> {
     collisionFeedback.reset();
     collisionSparks.reset();
     collisionSparks.update(0, cam.position);
+    carAudio.reset();
     lastFlashOpacity = 0;
     impactFlashEl.style.opacity = '0';
     lastRumbleAt = -1000;
@@ -180,6 +183,20 @@ async function main(): Promise<void> {
   cameraFlashEl.addEventListener('change', () => {
     cameraFlashEl.blur();
     uiStore.getState().toggleCameraFlash();
+  });
+  const soundEnabledEl = $<HTMLInputElement>('soundEnabled');
+  soundEnabledEl.checked = uiStore.getState().soundEnabled;
+  soundEnabledEl.addEventListener('change', () => {
+    soundEnabledEl.blur();
+    uiStore.getState().toggleSound();
+  });
+  const soundVolEl = $<HTMLInputElement>('soundVol');
+  const soundVolValEl = $<HTMLElement>('soundVolVal');
+  soundVolEl.value = String(Math.round(uiStore.getState().soundVolume * 100));
+  soundVolValEl.textContent = soundVolEl.value;
+  soundVolEl.addEventListener('input', () => {
+    soundVolValEl.textContent = soundVolEl.value;
+    uiStore.getState().setSoundVolume(+soundVolEl.value / 100);
   });
 
   const layer31El = $<HTMLInputElement>('layer31');
@@ -446,6 +463,8 @@ async function main(): Promise<void> {
   physics.setTrafficDensity(initSt.trafficSame, initSt.trafficOpp);
   physics.setNpcPassThrough(initSt.npcPassThrough);
   physics.setSlowmo(initSt.preset !== 'low');
+  carAudio.setVolume(initSt.soundVolume);
+  if (!initSt.soundEnabled) carAudio.setEnabled(false);
   collisionSparks.setDensity(initSt.preset === 'low' ? 0.5 : 1);
   const S = physics.state;
   world.setExpStreak(initSt.expCamStreak, initSt.expStreakLen, initSt.expStreakInt);
@@ -519,7 +538,21 @@ async function main(): Promise<void> {
       physics.setSlowmo(s.preset !== 'low');
       collisionSparks.setDensity(s.preset === 'low' ? 0.5 : 1);
     }
+    if (s.soundEnabled !== prevState.soundEnabled) {
+      soundEnabledEl.checked = s.soundEnabled;
+      carAudio.setEnabled(s.soundEnabled);
+    }
+    if (s.soundVolume !== prevState.soundVolume) {
+      carAudio.setVolume(s.soundVolume);
+    }
   });
+
+  // Browser mengizinkan AudioContext setelah gestur pengguna pertama (klik / tombol).
+  const unlockAudio = (): void => {
+    if (uiStore.getState().soundEnabled) carAudio.unlock();
+  };
+  window.addEventListener('pointerdown', unlockAudio, { passive: true });
+  window.addEventListener('keydown', unlockAudio, { passive: true });
 
   const input = new InputController();
   input.onShift = (d) => physics.shift(d);
@@ -644,12 +677,23 @@ async function main(): Promise<void> {
       const evGround = evProj ? evProj.sample.y : roadY;
       collisionSparks.onCollision({ ...ev, x: evx, z: evz }, evGround, carVx, carVz);
       collisionFeedback.trigger(ev.kind, ev.impactKmh, ev.slideKmh);
+      carAudio.onCollision(ev.kind, ev.impactKmh, ev.slideKmh);
       if (camState.cameraShake) {
         const pulse = rumbleFor(ev.kind, ev.impactKmh);
         if (pulse) playRumble(pulse);
       }
     }
     const feedback = collisionFeedback.update(el);
+    carAudio.update(el, {
+      rpm: S.rpm,
+      throttle: physics.run.crashed ? 0 : inp.thr,
+      brake: physics.run.crashed ? 0 : inp.brk,
+      handbrake: physics.run.crashed ? 0 : inp.hand,
+      speedMs: Math.hypot(S.u, S.v),
+      slipFront: S.slipFront,
+      slipRear: S.slipRear,
+      slipRatio: S.slipRatio,
+    });
     const camMode = camState.cameraMode;
     const speed = Math.abs(S.u);
     const sh = camState.cameraShake ? Math.max(0, speed - 30) * 0.0004 : 0;
@@ -1037,6 +1081,7 @@ async function main(): Promise<void> {
       runScore: physics.run.score, runMultiplier: physics.run.multiplier, runNearMisses: physics.run.nearMisses,
       runClosestNearMissCm: physics.run.closestNearMissCm, runDistanceM: physics.run.distanceM, runPeakSpeedKmh: physics.run.peakSpeedKmh,
       sparksAlive: collisionSparks.activeCount, collisionShake, lastCollisionKind,
+      audioStatus: carAudio.statusText(),
     });
   }
   requestAnimationFrame(frame);
