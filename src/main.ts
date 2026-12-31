@@ -3,6 +3,7 @@ import { initAssetLoader, loadCar, parseGlb, type LoadedCar } from './assets/loa
 import { MANIFEST } from './assets/manifest';
 import { DEFAULT_TUNING, bodySlip, clamp } from './physics/car';
 import { createContactShadowMesh } from './render/contactShadow';
+import { composeWheelPose } from './render/wheelPose';
 import { createScenePipeline, type AoStage, type GraphicsPreset } from './render/pipeline';
 import { motionBlurSpeedFactor } from './render/effectsMath';
 import { Weather37, type TrafficSpraySource } from './render/weather37';
@@ -625,8 +626,6 @@ async function main(): Promise<void> {
 
   renderer.info.autoReset = false;
   const gpuTimer = new THREE.GPUTimer(renderer);
-  const qs = new THREE.Quaternion(), qy = new THREE.Quaternion();
-  const AX = new THREE.Vector3(1, 0, 0), AY = new THREE.Vector3(0, 1, 0);
   const spin = [0, 0, 0, 0];
   let last = performance.now(), look = 0, sideBlend = 0;
 
@@ -663,9 +662,10 @@ async function main(): Promise<void> {
     if (model) {
       model.wheels.forEach((w, i) => {
         spin[i] += S.w[i] * el;
-        qs.setFromAxisAngle(AX, spin[i]);
-        qy.setFromAxisAngle(AY, i < 2 ? S.steer : 0);
-        w.quaternion.copy(qy).multiply(qs).multiply(wheelBase[i]);
+        const b = wheelBase[i];
+        // steer (Y) * camber asli (Z) * spin (X lokal): putar di poros roda, bukan sumbu X bodi.
+        const q = composeWheelPose(i < 2 ? S.steer : 0, [b.x, b.y, b.z, b.w], spin[i]);
+        w.quaternion.set(q[0], q[1], q[2], q[3]);
       });
     }
 

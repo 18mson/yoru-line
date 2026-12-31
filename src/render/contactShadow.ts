@@ -1,4 +1,11 @@
 import * as THREE from 'three/webgpu';
+import {
+  CONTACT_SHADOW_LENGTH_SCALE,
+  CONTACT_SHADOW_OPACITY,
+  CONTACT_SHADOW_RENDER_ORDER,
+  CONTACT_SHADOW_WIDTH_SCALE,
+  contactShadowAlpha,
+} from './contactShadowMath';
 
 let sharedTex: THREE.CanvasTexture | null = null;
 let sharedMat: THREE.MeshBasicMaterial | null = null;
@@ -15,20 +22,12 @@ function getShadowMaterial(): THREE.MeshBasicMaterial {
   const img = g.createImageData(size, size);
   const d = img.data;
 
-  // Signed distance rounded-box di ruang [-1, 1]^2
-  const halfW = 0.56;
-  const halfL = 0.64;
-  const r = 0.22;
+  // Inti gelap menutup seluruh siluet + tapak ban, memudar lembut di luar siluet.
   for (let y = 0; y < size; y++) {
     const ny = (y / (size - 1)) * 2 - 1;
     for (let x = 0; x < size; x++) {
       const nx = (x / (size - 1)) * 2 - 1;
-      const qx = Math.max(Math.abs(nx) - halfW, 0);
-      const qy = Math.max(Math.abs(ny) - halfL, 0);
-      const dist = Math.hypot(qx, qy) - r;
-      // Smooth falloff dari inti gelap di bawah sasis ke 0 di tepi
-      const t = Math.max(0, Math.min(1, 1 - (dist + 0.12) / 0.34));
-      const alpha = Math.round(t * t * (3 - 2 * t) * 255);
+      const alpha = Math.round(contactShadowAlpha(nx, ny) * 255);
       const idx = (y * size + x) * 4;
       d[idx] = 0;
       d[idx + 1] = 0;
@@ -43,7 +42,7 @@ function getShadowMaterial(): THREE.MeshBasicMaterial {
   sharedMat = new THREE.MeshBasicMaterial({
     map: sharedTex,
     transparent: true,
-    opacity: 0.78,
+    opacity: CONTACT_SHADOW_OPACITY,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -2,
@@ -56,10 +55,10 @@ export const CONTACT_SHADOW_Y = 0.022;
 
 /** Dekal bayangan kontak yang mengikuti ukuran [lebar, panjang] mobil tanpa z-fighting. */
 export function createContactShadowMesh(width: number, length: number): THREE.Mesh {
-  const geo = new THREE.PlaneGeometry(width * 1.16, length * 1.08);
+  const geo = new THREE.PlaneGeometry(width * CONTACT_SHADOW_WIDTH_SCALE, length * CONTACT_SHADOW_LENGTH_SCALE);
   geo.rotateX(-Math.PI / 2);
   const mesh = new THREE.Mesh(geo, getShadowMaterial());
   mesh.position.y = CONTACT_SHADOW_Y;
-  mesh.renderOrder = 2;
+  mesh.renderOrder = CONTACT_SHADOW_RENDER_ORDER;
   return mesh;
 }
