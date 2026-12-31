@@ -3,6 +3,8 @@ import type { AssetEntry } from './manifest';
 const WHEELS = ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr'] as const;
 const PACK_LICENSE =
   'Generic passenger car pack oleh Comrade1280 (https://sketchfab.com/3d-models/generic-passenger-car-pack-20f9af9b8a404d5cb022ac6fe87f21f5), CC BY 4.0 (model diubah)';
+const PLAYER_LICENSE =
+  'Concept Car (CarConcept) oleh Darmstadt Graphics Group GmbH / Eric Chadwick, berdasarkan model domain publik Unity Fan, via Khronos glTF-Sample-Assets (https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept), CC BY 4.0 (dipotong, disederhanakan, material dan roda diolah ulang)';
 
 function packCar(slug: string, size: readonly [number, number, number]): AssetEntry {
   return {
@@ -23,8 +25,17 @@ function packCar(slug: string, size: readonly [number, number, number]): AssetEn
  * Roda terpisah dengan nama wheel_fl, wheel_fr, wheel_rl, wheel_rr.
  */
 export const MANIFEST = {
-  // Sementara memakai Sport dari paket Comrade1280 sampai coupe sport desain sendiri dibuat di fase 3+
-  'car.player': packCar('sport', [1.77, 1.04, 3.91]),
+  // Fase 5.1: coupe sport detail (CarConcept, 75,2 ribu segitiga, 10 material, 4 roda terpisah)
+  'car.player': {
+    kind: 'car',
+    url: '/models/car_player.glb',
+    scale: 1,
+    rotationY: 0,
+    offset: [0, 0, 0],
+    size: [1.77, 1.04, 3.91],
+    wheelNodes: WHEELS,
+    license: PLAYER_LICENSE,
+  },
   'car.compact': packCar('compact', [1.61, 1.32, 3.26]),
   'car.coupe': packCar('coupe', [1.88, 1.28, 4.24]),
   'car.hatchback': packCar('hatchback', [1.74, 1.35, 3.96]),
