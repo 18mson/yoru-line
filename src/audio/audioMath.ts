@@ -58,11 +58,11 @@ export function engineTone(rpm: number, throttle: number): EngineTone {
   const rate = 0.55 + 1.95 * Math.pow(r, 0.85);
   return {
     rate,
-    gain: 0.2 + 0.12 * r + load * (0.18 + 0.22 * r),
+    gain: 0.3 + 0.16 * r + load * (0.26 + 0.3 * r),
     cutoff: 620 + 700 * r + load * (2600 * (0.35 + 0.65 * r)),
-    subGain: 0.07 + 0.07 * r + 0.06 * load,
+    subGain: 0.09 + 0.09 * r + 0.08 * load,
     subFreq: 35 * rate,
-    exhaustGain: 0.018 + load * (0.035 + 0.075 * r),
+    exhaustGain: 0.022 + load * (0.045 + 0.09 * r),
     exhaustFreq: 260 + 420 * r + 900 * load * r,
   };
 }

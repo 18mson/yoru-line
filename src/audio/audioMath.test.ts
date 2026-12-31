@@ -45,7 +45,7 @@ describe('audio/audioMath', () => {
     const high = engineTone(20000, 3);
     expect(low.rate).toBeGreaterThan(0.5);
     expect(high.rate).toBe(2.5);
-    expect(high.gain).toBeLessThanOrEqual(0.72 + 1e-9);
+    expect(high.gain).toBeLessThanOrEqual(1.02 + 1e-9);
   });
 
   it('roadNoise dan windNoise: nol saat diam, naik dengan kecepatan', () => {

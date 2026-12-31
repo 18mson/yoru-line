@@ -34,6 +34,9 @@ const SMOOTH_SQUEAL = 0.055;
 const SMOOTH_SCRAPE = 0.04;
 
 const SCRAPE_DECAY_TAU = 0.16;
+/** Pengali akhir one-shot tabrakan; diturunkan agar mesin tetap dominan. */
+const IMPACT_GAIN = 0.36;
+const CRASH_GAIN = 0.62;
 
 function makeNoiseBuffer(ctx: AudioContext): AudioBuffer {
   const length = Math.floor(ctx.sampleRate * 2);
@@ -306,10 +309,10 @@ export class CarAudio {
     if (mix.impact > 0.01 && this.buffers.impact) {
       const n = this.oneShotSerial++;
       const rate = 0.94 + (n % 3) * 0.05;
-      this.playOneShot(this.buffers.impact, mix.impact * 0.82, now, rate);
+      this.playOneShot(this.buffers.impact, mix.impact * IMPACT_GAIN, now, rate);
     }
     if (mix.crash > 0.01 && this.buffers.crash) {
-      this.playOneShot(this.buffers.crash, mix.crash, now, 1);
+      this.playOneShot(this.buffers.crash, mix.crash * CRASH_GAIN, now, 1);
     }
   }
 
@@ -376,7 +379,7 @@ export class CarAudio {
     sm.windCutoff = damp(sm.windCutoff, wind.cutoff, step, 0.15);
     sm.squeal = damp(sm.squeal, squeal * 0.34, step, SMOOTH_SQUEAL);
     sm.squealRate = damp(sm.squealRate, 0.88 + 0.22 * clamp01(Math.abs(state.speedMs) / 45), step, 0.1);
-    sm.scrape = damp(sm.scrape, Math.min(0.5, this.scrapePulse * 0.5), step, SMOOTH_SCRAPE);
+    sm.scrape = damp(sm.scrape, Math.min(0.42, this.scrapePulse * 0.42), step, SMOOTH_SCRAPE);
 
     if (!this.ctx) return;
     if (this.master) this.master.gain.value = sm.master;
