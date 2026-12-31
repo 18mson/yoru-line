@@ -25,6 +25,8 @@ export interface UiState {
   roadStartS: number;
   trafficSame: number;
   trafficOpp: number;
+  /** true = pemain bisa menembus NPC tanpa tabrakan (default false = solid). */
+  npcPassThrough: boolean;
   trafficHeadlights: boolean;
   expCamStreak: boolean;
   expCamDist: number;
@@ -50,6 +52,7 @@ export interface UiState {
   toggleLayer37Rain: () => void;
   toggleLayer37Grade: () => void;
   toggleTrafficHeadlights: () => void;
+  setNpcPassThrough: (enabled: boolean) => void;
   setRoadOpts: (patch: { roadSpline?: boolean; roadSeed?: number; roadStraight?: boolean; roadStartS?: number }) => void;
   setTrafficDensity: (patch: { trafficSame?: number; trafficOpp?: number }) => void;
   setExpOpts: (patch: { expCamStreak?: boolean; expCamDist?: number; expCamHeight?: number; expCamFov?: number; expStreakLen?: number; expStreakInt?: number }) => void;
@@ -79,6 +82,7 @@ export const uiStore = createStore<UiState>((set) => ({
   roadStartS: 0,
   trafficSame: 14,
   trafficOpp: 4,
+  npcPassThrough: false,
   trafficHeadlights: true,
   expCamStreak: true,
   expCamDist: 4.3,
@@ -114,6 +118,7 @@ export const uiStore = createStore<UiState>((set) => ({
   toggleLayer37Rain: () => set((s) => ({ layer37Rain: !s.layer37Rain })),
   toggleLayer37Grade: () => set((s) => ({ layer37Grade: !s.layer37Grade })),
   toggleTrafficHeadlights: () => set((s) => ({ trafficHeadlights: !s.trafficHeadlights })),
+  setNpcPassThrough: (npcPassThrough) => set({ npcPassThrough }),
   setRoadOpts: (patch) => set(patch),
   setTrafficDensity: (patch) => set(patch),
   setExpOpts: (patch) => set(patch),

@@ -204,7 +204,10 @@ export function createScenePipeline(
 
     let bloomPass: ReturnType<typeof bloom> | null = null;
     if (cfg.bloom) {
-      bloomPass = bloom(color, bloomStrength, 0.35, bloomThreshold);
+      bloomPass = bloom(color, bloomStrength, 0.4, bloomThreshold);
+      // Transisi lembut di sekitar ambang agar glint spekular yang bergerak tidak
+      // menyalakan/mematikan bloom secara mendadak (berkedip); bawaannya hanya 0.01.
+      bloomPass.smoothWidth.value = 0.4;
       const bloomRef = bloomPass;
       disposeList.push(() => bloomRef.dispose());
       color = color.add(bloomPass);

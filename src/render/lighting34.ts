@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { clamp, float, mix, normalize, positionLocal, pow, vec3 } from 'three/tsl';
 import { TUNNEL_LIGHT_LATERAL, tunnelCeilingHeight, type RoadSpline } from '../road/spline';
+import { PJU_LIGHT_LATERAL, PJU_LIGHT_Y, PJU_PHASE, PJU_SPACING } from './pjuConfig';
 
 /** Langit malam gelap di zenith dengan glow kota redup di horizon (TSL, memakai arah lokal skybox). */
 export function createNightBackgroundNode(): THREE.Node<'vec3'> {
@@ -10,8 +11,8 @@ export function createNightBackgroundNode(): THREE.Node<'vec3'> {
   const h = clamp(dir.y, 0.0, 1.0);
   // Nilai linear (mengingat sRGB OETF + exposure 1.5 membuat 0.03 linear tampak abu terang)
   const zenith = vec3(0.0004, 0.0006, 0.0015);
-  const horizonCool = vec3(0.0045, 0.0075, 0.015);
-  const horizonWarm = vec3(0.014, 0.0065, 0.003);
+  const horizonCool = vec3(0.006, 0.011, 0.024);
+  const horizonWarm = vec3(0.016, 0.008, 0.004);
 
   const skyBand = pow(float(1).sub(h), 7.5);
   const cityGlow = pow(float(1).sub(h), 16.0);
@@ -60,7 +61,7 @@ export function createNightIBL(renderer: THREE.WebGPURenderer): THREE.Texture {
   return tex;
 }
 
-const POLE_SPACING = 25;
+const POLE_SPACING = PJU_SPACING;
 const FADE_NEAR = 18;
 const FADE_FAR = 36;
 const CAR_TOP_Y = 1.3;
@@ -80,14 +81,14 @@ function pjuAttenuation(dist: number, cutoff: number, decay: number): number {
 
 /** Level terang-redup cahaya PJU di bodi mobil pada posisi s tertentu (0..1). */
 function pjuCarLevelAt(s: number, lateral: number, cutoff: number, decay: number): number {
-  const base = 6.8 - CAR_TOP_Y;
+  const base = PJU_LIGHT_Y - CAR_TOP_Y;
   const maxRaw = pjuAttenuation(Math.hypot(lateral, base), cutoff, decay);
   const minRaw = 2 * pjuAttenuation(Math.hypot(lateral, base, POLE_SPACING * 0.5), cutoff, decay);
   if (maxRaw <= minRaw + 1e-9) return 0;
-  const centerPole = Math.round((s - 12.5) / POLE_SPACING);
+  const centerPole = Math.round((s - PJU_PHASE) / POLE_SPACING);
   let raw = 0;
   for (const offset of [-1, 0, 1]) {
-    const poleS = (centerPole + offset) * POLE_SPACING + 12.5;
+    const poleS = (centerPole + offset) * POLE_SPACING + PJU_PHASE;
     const fade = pjuPoleFade(Math.abs(poleS - s));
     if (fade <= 0) continue;
     raw += fade * pjuAttenuation(Math.hypot(lateral, base, poleS - s), cutoff, decay);
@@ -97,12 +98,12 @@ function pjuCarLevelAt(s: number, lateral: number, cutoff: number, decay: number
 
 /**
  * 3 PointLight bergulir (jumlah tetap, selalu ada di scene agar tidak pernah compile shader ulang).
- * Intensitas memudar halus dengan jarak sehingga transisi antar tiang 25 m bebas kedipan.
+ * Intensitas memudar halus dengan jarak sehingga transisi antar tiang 35 m bebas kedipan.
  */
 export class RollingStreetLights {
   readonly lights: THREE.PointLight[] = [];
-  // Ditempatkan di X = 5.8 m pada Y = 6.8 m; intensitas dinaikkan agar sapuan highlight
-  // jelas mengalir dari kap depan -> atap -> spatbor belakang tiap melewati tiang 25 m.
+  // Ditempatkan di X = 5.8 m pada Y = 6.8 m (tinggi efektif, bukan tinggi geometri tiang);
+  // intensitas dinaikkan agar sapuan highlight jelas mengalir dari kap depan -> atap -> spatbor belakang tiap melewati tiang 35 m.
   maxIntensity = 70;
   /** 0 saat cahaya PJU paling redup di mobil, 1 saat paling terang; mengatur terang-redup IBL. */
   level = 0;
@@ -113,7 +114,7 @@ export class RollingStreetLights {
   constructor(scene: THREE.Scene) {
     for (let i = 0; i < 3; i++) {
       const l = new THREE.PointLight(0xffb466, 0, 26, 1.4);
-      l.position.set(5.8, 6.8, 12.5 + i * 25);
+      l.position.set(PJU_LIGHT_LATERAL, PJU_LIGHT_Y, PJU_PHASE + i * POLE_SPACING);
       scene.add(l);
       this.lights.push(l);
     }
@@ -126,13 +127,13 @@ export class RollingStreetLights {
       return;
     }
     const sPos = spline && playerS !== undefined ? playerS : playerZ;
-    const centerPole = Math.round((sPos - 12.5) / POLE_SPACING);
-    const lateral = Math.abs(playerD - TUNNEL_LIGHT_LATERAL);
-    const lightY = 6.8 + (this.tunnelLightY - 6.8) * tunnelBlend;
+    const centerPole = Math.round((sPos - PJU_PHASE) / POLE_SPACING);
+    const lateral = Math.abs(playerD - PJU_LIGHT_LATERAL);
+    const lightY = PJU_LIGHT_Y + (this.tunnelLightY - PJU_LIGHT_Y) * tunnelBlend;
     for (const offset of [-1, 0, 1]) {
       const poleIdx = centerPole + offset;
       const slot = ((poleIdx % 3) + 3) % 3;
-      const poleS = poleIdx * POLE_SPACING + 12.5;
+      const poleS = poleIdx * POLE_SPACING + PJU_PHASE;
       const dist = Math.abs(poleS - sPos);
       const fade = pjuPoleFade(dist);
       const l = this.lights[slot];

@@ -43,7 +43,8 @@ export type ToWorker =
   | { type: 'shift'; d: number }
   | { type: 'reset' }
   | { type: 'road'; enabled: boolean; seed: number; straightOnly: boolean; startS?: number }
-  | { type: 'trafficDensity'; sameDir: number; oppDir: number };
+  | { type: 'trafficDensity'; sameDir: number; oppDir: number }
+  | { type: 'npcPassThrough'; enabled: boolean };
 
 export type FromWorker = {
   type: 'snapshot';

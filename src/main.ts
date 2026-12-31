@@ -13,6 +13,7 @@ import { DEFAULT_BODY_ENV_INTENSITY, setPlayerBodyEnvIntensity, upgradeCarMateri
 import { PhysicsClient } from './game/physicsClient';
 import { InputController } from './game/input';
 import { SIDE_CAM_HEIGHT, sideCamOffset, smoothSideBlend } from './game/sideCamera';
+import { Ablation } from './render/ablation';
 import { DebugOverlay } from './ui/debug';
 import { uiStore } from './ui/store';
 
@@ -33,7 +34,7 @@ async function main(): Promise<void> {
     location.href = url.toString();
   };
 
-  const PLAYER_HEADLIGHT_INTENSITY = 65;
+  const PLAYER_HEADLIGHT_INTENSITY = 46;
   const cam = new THREE.PerspectiveCamera(65, 1, 0.1, 1500);
   const activeReflMode = (): ReflectionMode => {
     const st = uiStore.getState();
@@ -70,9 +71,9 @@ async function main(): Promise<void> {
   const head = new THREE.SpotLight(0xfff2dc, uiStore.getState().layer34Lighting ? PLAYER_HEADLIGHT_INTENSITY : 0, 95, 0.34, 0.5, 1.3);
   head.position.set(0, 0.72, 1.9);
   head.target.position.set(0, -1.2, 14);
-  const rearBounceL = new THREE.PointLight(0xff1a0a, uiStore.getState().layer34Lighting ? 1.1 : 0, 3.5, 2.0);
+  const rearBounceL = new THREE.PointLight(0xff1a0a, uiStore.getState().layer34Lighting ? 0.5 : 0, 3.5, 2.0);
   rearBounceL.position.set(-0.51, 0.49, -2.10);
-  const rearBounceR = new THREE.PointLight(0xff1a0a, uiStore.getState().layer34Lighting ? 1.1 : 0, 3.5, 2.0);
+  const rearBounceR = new THREE.PointLight(0xff1a0a, uiStore.getState().layer34Lighting ? 0.5 : 0, 3.5, 2.0);
   rearBounceR.position.set(0.51, 0.49, -2.10);
   car.add(head, head.target, rearBounceL, rearBounceR);
 
@@ -265,6 +266,13 @@ async function main(): Promise<void> {
     uiStore.getState().setTrafficDensity({ trafficOpp: +trafficOppEl.value });
   });
 
+  const npcPassThroughEl = $<HTMLInputElement>('npcPassThrough');
+  npcPassThroughEl.checked = uiStore.getState().npcPassThrough;
+  npcPassThroughEl.addEventListener('change', () => {
+    npcPassThroughEl.blur();
+    uiStore.getState().setNpcPassThrough(npcPassThroughEl.checked);
+  });
+
   const expCamStreakEl = $<HTMLInputElement>('expCamStreak');
   expCamStreakEl.checked = uiStore.getState().expCamStreak;
   expCamStreakEl.addEventListener('change', () => {
@@ -292,6 +300,17 @@ async function main(): Promise<void> {
 
   const pipeline = createScenePipeline(renderer, scene, cam, world.mirrorScene, world.setMirrorDepthMask);
   pipeline.setPreset(uiStore.getState().preset);
+  // Terapkan bloom sejak startup; sebelumnya nilai baru berlaku setelah slider digeser.
+  const BLOOM = { strength: 0.35, threshold: 0.9 };
+  pipeline.setBloom(BLOOM.strength, BLOOM.threshold);
+  bloomStrEl.value = String(BLOOM.strength);
+  bloomThrEl.value = String(BLOOM.threshold);
+  $('bloomStrVal').textContent = BLOOM.strength.toFixed(2);
+  $('bloomThrVal').textContent = BLOOM.threshold.toFixed(1);
+  // ?off=pt,spot mematikan sumber cahaya untuk mencari penyebab sisi terang/gelap.
+  const lightsOff = new URLSearchParams(location.search).get('off')?.split(',') ?? [];
+  if (lightsOff.includes('pt')) world.setBenchOverrides({ ibl: true, pt: false, fog: true });
+  let ablation: Ablation | null = null;
   $('info').textContent = '';
 
   const benchStages: AoStage[] = ['off', 'prepass', 'noblur', 'full'];
@@ -370,6 +389,7 @@ async function main(): Promise<void> {
     world.splineGroup.visible = initSt.layer31Mesh;
   }
   physics.setTrafficDensity(initSt.trafficSame, initSt.trafficOpp);
+  physics.setNpcPassThrough(initSt.npcPassThrough);
   const S = physics.state;
   world.setExpStreak(initSt.expCamStreak, initSt.expStreakLen, initSt.expStreakInt);
 
@@ -423,6 +443,10 @@ async function main(): Promise<void> {
     if (s.trafficSame !== prevState.trafficSame || s.trafficOpp !== prevState.trafficOpp) {
       physics.setTrafficDensity(s.trafficSame, s.trafficOpp);
     }
+    if (s.npcPassThrough !== prevState.npcPassThrough) {
+      npcPassThroughEl.checked = s.npcPassThrough;
+      physics.setNpcPassThrough(s.npcPassThrough);
+    }
     if (
       s.expCamStreak !== prevState.expCamStreak ||
       s.expStreakLen !== prevState.expStreakLen ||
@@ -442,6 +466,16 @@ async function main(): Promise<void> {
   input.onCamera = () => uiStore.getState().toggleCamera();
   input.onReset = () => { physics.reset(); resetEndOverlay(); };
   input.onDebug = () => uiStore.getState().toggleDebug();
+  input.onLampRefl = () => world.toggleLampStreaks();
+  input.onHideUi = () => {
+    for (const id of ['help', 'tune']) $(id).style.display = $(id).style.display ? '' : 'none';
+  };
+  input.onAblation = () => {
+    if (bench || bench34 || bench35 || bench36 || bench37 || ablation) return;
+    ablation = new Ablation();
+    console.log('[ablation] mulai, jangan sentuh apa pun sekitar 20 detik');
+    document.getElementById('ablationBox')?.remove();
+  };
 
   const fmtInt = (n: number) => Math.floor(n).toLocaleString('id-ID');
   const fmtKm = new Intl.NumberFormat('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -507,7 +541,7 @@ async function main(): Promise<void> {
     physics.setInput(inp);
     const braking = inp.brk > 0.05 || inp.hand > 0.5 || physics.run.crashed;
     world.setBraking(braking);
-    const rearInt = uiStore.getState().layer34Lighting ? (braking ? 2.0 : 1.1) : 0;
+    const rearInt = uiStore.getState().layer34Lighting ? (braking ? 1.1 : 0.5) : 0;
     rearBounceL.intensity = rearInt;
     rearBounceR.intensity = rearInt;
     const renderMs = performance.timeOrigin + now;
@@ -544,7 +578,9 @@ async function main(): Promise<void> {
     const shakeX = (Math.sin(t * 7.3) + Math.sin(t * 13.7 + 1.3) + Math.sin(t * 23.1 + 4.1)) / 3;
     const shakeY = (Math.sin(t * 9.1 + 2.2) + Math.sin(t * 17.3 + 0.7) + Math.sin(t * 27.9 + 5.0)) / 3;
     const deltaPsi = Math.atan2(Math.sin(psi - look), Math.cos(psi - look));
-    look += deltaPsi * Math.min(1, el * 7);
+    // Bekukan arah kamera saat berhenti: jitter mikro pose pemain saat idle tidak boleh
+    // menggeser pandang; fitur jauh subpiksel (kepala lampu) akan berkedip karenanya.
+    if (speed > 0.3) look += deltaPsi * Math.min(1, el * 7);
     sideBlend = smoothSideBlend(sideBlend, input.sideView(), el);
     const expOn = camState.expCamStreak && !camMode;
     const h = camMode ? psi : look, fx = Math.sin(h), fz = Math.cos(h);
@@ -580,8 +616,11 @@ async function main(): Promise<void> {
     cam.fov = (expOn ? camState.expCamFov : 65) + Math.min(22, speed * 0.3);
     cam.updateProjectionMatrix();
 
+    if (lightsOff.includes('spot')) head.intensity = 0;
     world.setTrafficCars(physics.trafficAt(renderMs));
     world.updateLoop(z, x, bench34 ? 0 : el, S.u, t, camX, camZ);
+    world.updateLampStreaks(cam.position);
+    world.updateLampHalos(cam.position);
     world.updatePlayerMirror(x, z, psi, -S.pitch * 0.004, S.roll * 0.005, camX, camZ);
 
     $('spd').textContent = String(Math.round(speed * 3.6));
@@ -658,7 +697,7 @@ async function main(): Promise<void> {
 
     const st = uiStore.getState();
     const aoEnabled = st.layer32AO;
-    const stage: AoStage = bench ? benchStages[bench.idx] : (aoEnabled ? 'full' : 'off');
+    const stage: AoStage = bench ? benchStages[bench.idx] : (aoEnabled && ablation?.step !== 'ao' ? 'full' : 'off');
     const bStep = bench34 ? bench34Steps[bench34.idx] : null;
     const bIdx = bench34 ? bench34.idx : -1;
     const bFrame = bench34 ? bench34.frameInStep : -1;
@@ -694,18 +733,25 @@ async function main(): Promise<void> {
     const bloomOn = bench37 ? bench37.idx === 1 : st.layer37Bloom;
     const rainOn = bench37 ? bench37.idx === 1 : st.layer37Rain;
     const gradeOn = bench37 ? bench37.idx === 1 : st.layer37Grade;
-    weather.setRainEnabled(rainOn);
+    const skip = ablation?.step;
+    weather.setRainEnabled(rainOn && skip !== 'rain');
     weather.update({ dt: bench ? 0 : el, timeSec: t, speed: S.u, yaw: psi, camera: cam, car, tunnelBlend: world.getTunnelBlend() });
     const motionBlurStrength = motionBlurSpeedFactor(Math.abs(S.u) * 3.6) * 0.35;
+    world.mirrorScene.visible = skip !== 'mirror';
+    // Pisahkan biaya okluder (depth-only) dari emitor cahaya di pass cermin.
+    world.mirrorScene.traverse((o) => {
+      const mat = (o as THREE.Mesh).material as THREE.Material | undefined;
+      if (mat) mat.visible = skip !== (mat.colorWrite ? 'mirrorGlow' : 'mirrorOcc');
+    });
     renderer.info.reset();
     gpuTimer.begin();
     pipeline.render({
       stage,
       mirrorActive,
       motionBlur: motionBlurOn,
-      taa: taaOn,
-      bloom: bloomOn,
-      grade: gradeOn,
+      taa: taaOn && skip !== 'taa',
+      bloom: bloomOn && skip !== 'bloom',
+      grade: gradeOn && skip !== 'grade',
       motionBlurStrength,
     });
     if (bench35 && b35Frame >= WARMUP) {
@@ -719,7 +765,20 @@ async function main(): Promise<void> {
     }
     void gpuTimer.end().then((r) => {
       const ms = r ? r.delta : null;
-      if (bench) {
+      if (ablation) {
+        ablation.push(ms);
+        if (ablation.done) {
+          console.table(ablation.report());
+          const f = (n: number | null) => (n === null ? '-' : n.toFixed(2)).padStart(9);
+          const box = document.getElementById('ablationBox') ?? document.body.appendChild(document.createElement('pre'));
+          box.id = 'ablationBox';
+          box.style.cssText = 'position:fixed;left:16px;top:240px;z-index:20;padding:12px;border-radius:8px;background:#0c141ee6;color:#fff;font:13px monospace';
+          box.textContent = 'efek       median ms    biaya\n' + ablation.report()
+            .map((r) => r.step.padEnd(10) + f(r.medianMs) + f(r.costMs)).join('\n') + '\n(klik untuk tutup)';
+          box.onclick = () => box.remove();
+          ablation = null;
+        }
+      } else if (bench) {
         if (ms !== null && Number.isFinite(ms)) {
           bench.sums[stage] += ms;
           bench.counts[stage]++;

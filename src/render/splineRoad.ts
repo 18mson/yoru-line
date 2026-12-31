@@ -15,6 +15,8 @@ import type { PbrMaterialSet } from './materials33';
 import { MIRROR_STRETCH_Y } from './materials33';
 import { CLAY_MATERIALS } from './slice31';
 import { ROAD_MASK_LAYER } from './pipeline';
+import { PJU_ARM_LENGTH, PJU_ARM_Y, PJU_HEAD_LATERAL, PJU_HEAD_Y, PJU_POLE_HEIGHT, pjuFirstIndexAtOrAfter, pjuPosS } from './pjuConfig';
+import { buildNeonSigns, type NeonSignItem } from './neonSigns';
 
 const EXTRUDE_STEPS = 50; // 5 m per segmen di dalam chunk 250 m
 const TUNNEL_ARCH_SEGS = 10;
@@ -471,25 +473,26 @@ function buildSplineChunkGroup(
   }
   metalParts.push({ geo: new THREE.BoxGeometry(0.14, 1, 0.18), transforms: metalPosts });
 
-  // 6. Lampu jalan di median tiap 25 m (tidak ada di dalam terowongan; pakai strip atap)
+  // 6. Lampu jalan di median tiap 35 m (tidak ada di dalam terowongan; pakai strip atap)
   const lampPoles: SplineTransform[] = [];
   const lampArms: SplineTransform[] = [];
   const lampHeads: SplineTransform[] = [];
   if (!isTunnel) {
-    for (let s = s0 + 12.5; s < s1; s += 25) {
+    // Kisi global agar jarak antar chunk tetap 35 m (250 m tidak habis dibagi 35).
+    for (let k = pjuFirstIndexAtOrAfter(s0), s = pjuPosS(k); s < s1; k++, s = pjuPosS(k)) {
       const sp = spline.sampleAt(s);
-      lampPoles.push({ x: sp.x, y: sp.y + 4.75, z: sp.z, yaw: sp.yaw });
-      lampArms.push({ x: sp.x, y: sp.y + 9.45, z: sp.z, yaw: sp.yaw });
+      lampPoles.push({ x: sp.x, y: sp.y + PJU_POLE_HEIGHT / 2, z: sp.z, yaw: sp.yaw });
+      lampArms.push({ x: sp.x, y: sp.y + PJU_ARM_Y, z: sp.z, yaw: sp.yaw });
       lampHeads.push(
-        { x: sp.x + 2.8 * sp.nx, y: sp.y + 9.35, z: sp.z + 2.8 * sp.nz, yaw: sp.yaw },
-        { x: sp.x - 2.8 * sp.nx, y: sp.y + 9.35, z: sp.z - 2.8 * sp.nz, yaw: sp.yaw },
+        { x: sp.x + PJU_HEAD_LATERAL * sp.nx, y: sp.y + PJU_HEAD_Y, z: sp.z + PJU_HEAD_LATERAL * sp.nz, yaw: sp.yaw },
+        { x: sp.x - PJU_HEAD_LATERAL * sp.nx, y: sp.y + PJU_HEAD_Y, z: sp.z - PJU_HEAD_LATERAL * sp.nz, yaw: sp.yaw },
       );
     }
-    metalParts.push({ geo: new THREE.CylinderGeometry(0.1, 0.16, 9.5, 8), transforms: lampPoles });
-    metalParts.push({ geo: new THREE.BoxGeometry(6.0, 0.14, 0.14), transforms: lampArms });
+    metalParts.push({ geo: new THREE.CylinderGeometry(0.1, 0.16, PJU_POLE_HEIGHT, 8), transforms: lampPoles });
+    metalParts.push({ geo: new THREE.BoxGeometry(PJU_ARM_LENGTH, 0.14, 0.14), transforms: lampArms });
     const headsMesh = addSplineInstanced(
       g,
-      new THREE.BoxGeometry(0.95, 0.16, 0.4),
+      new THREE.BoxGeometry(1.15, 0.24, 0.42),
       CLAY_MATERIALS.metal,
       isNight ? pbr.lampHead : pbr.metal,
       usePbr,
@@ -551,6 +554,9 @@ function buildSplineChunkGroup(
   const nearB: { x: number; y: number; z: number; yaw: number; sx: number; sy: number; sz: number }[] = [];
   const midB: typeof nearB = [];
   const farB: typeof nearB = [];
+  const neonItems: NeonSignItem[] = [];
+  let neonSignCount = 0;
+  let boardCount = 0;
   const pushBuilding = (
     arr: typeof nearB, side: number, minX: number, maxX: number, minH: number, maxH: number, sBase: number,
   ) => {
@@ -571,17 +577,58 @@ function buildSplineChunkGroup(
       if (Math.abs(pProbe.d) < minClear) return;
     }
     arr.push({ x: bx, y: sp.y + h / 2 - 10, z: bz, yaw: sp.yaw, sx: w, sy: h, sz: d });
+    // Fase 2.2: signage di fasad gedung dekat yang menghadap jalan.
+    if (arr === nearB && !isTunnel) {
+      const faceD = dist - w / 2 - 0.15;
+      const fx = sp.x + side * faceD * sp.nx;
+      const fz = sp.z + side * faceD * sp.nz;
+      const signYaw = sp.yaw - (side * Math.PI) / 2;
+      if (neonSignCount % 2 === 0) {
+        neonItems.push({
+          x: fx, y: sp.y + 7.5 + rnd() * 2, z: fz, yaw: signYaw,
+          w: 1.5, h: 6.5, kind: ((neonSignCount / 2) % 2 === 0 ? 0 : 1) as NeonSignItem['kind'],
+        });
+      }
+      neonSignCount++;
+      if (boardCount % 3 === 0) {
+        neonItems.push({
+          x: fx, y: sp.y + 14 + rnd() * 3, z: fz, yaw: signYaw,
+          w: 7, h: 2.6, kind: ((boardCount / 3) % 2 === 0 ? 2 : 3) as NeonSignItem['kind'],
+        });
+      }
+      boardCount++;
+    }
   };
 
   for (const side of [1, -1]) {
     for (let s = s0 + 15; s < s1; s += 25) pushBuilding(nearB, side, 22, 34, 20, 48, s + rnd() * 6);
     for (let s = s0 + 20; s < s1; s += 31.25) pushBuilding(midB, side, 48, 88, 38, 88, s + rnd() * 8);
     for (let s = s0 + 25; s < s1; s += 41.6) pushBuilding(farB, side, 108, 185, 65, 145, s + rnd() * 12);
+    // Fase 2.3: lapis skyline jauh (material sama dengan farB, digabung ke farB).
+    for (let s = s0 + 10; s < s1; s += 47) pushBuilding(farB, side, 250, 370, 45, 130, s + rnd() * 10);
   }
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
   addSplineInstanced(g, unitBox, CLAY_MATERIALS.buildingNear, pbr.buildingNear, usePbr, nearB);
   addSplineInstanced(g, unitBox, CLAY_MATERIALS.buildingMid, pbr.buildingMid, usePbr, midB);
   addSplineInstanced(g, unitBox, CLAY_MATERIALS.buildingFar, pbr.buildingFar, usePbr, farB);
+
+  if (neonItems.length) g.add(buildNeonSigns(neonItems));
+
+  // Fase 2.4: reflektor amber di median (selalu ada) & guardrail luar (chunk tanpa peredam suara).
+  const reflItems: SplineTransform[] = [];
+  for (let s = s0 + 5; s < s1; s += 10) {
+    const sp = spline.sampleAt(s);
+    for (const side of [1, -1]) {
+      reflItems.push({ x: sp.x + side * (HIGHWAY.medianHalfW + 0.02) * sp.nx, y: sp.y + 0.68, z: sp.z + side * (HIGHWAY.medianHalfW + 0.02) * sp.nz, yaw: sp.yaw });
+    }
+    if (!hasSoundWall && !isTunnel) {
+      for (const side of [1, -1]) {
+        reflItems.push({ x: sp.x + side * (OUTER_BARRIER_X - 0.03) * sp.nx, y: sp.y + 0.62, z: sp.z + side * (OUTER_BARRIER_X - 0.03) * sp.nz, yaw: sp.yaw });
+      }
+    }
+  }
+  const reflMesh = addSplineInstanced(g, new THREE.BoxGeometry(0.06, 0.14, 0.22), CLAY_MATERIALS.metal, pbr.reflector, usePbr, reflItems);
+  if (reflMesh) reflMesh.userData.isReflector = true;
 
   return g;
 }
@@ -674,6 +721,10 @@ export class SplineRoadManager {
       }
       if (m.userData.isTunnelStrip) {
         m.material = usePbr ? (isNight ? this.pbr.tunnelStrip : this.pbr.metal) : CLAY_MATERIALS.tunnelStrip;
+        return;
+      }
+      if (m.userData.isNeonSign || m.userData.isReflector) {
+        m.visible = usePbr && isNight;
         return;
       }
       const pair = m.userData.matPair as { clay: THREE.Material; pbr: THREE.Material } | undefined;

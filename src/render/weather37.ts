@@ -5,8 +5,8 @@ import { sprayEmissionRate, sprayStrength, rainStreakVector, rainFallVector } fr
 const RAIN_DROPS = 700;
 const SPRAY_COUNT = 72;
 const RAIN_BOX_H = 16;
-/** Pengali tetap efek cipratan air (30% dari kekuatan penuh). */
-const SPRAY_INTENSITY = 0.3;
+/** Pengali tetap efek cipratan air. */
+const SPRAY_INTENSITY = 0.1;
 
 function mulberry32(seed: number): () => number {
   return () => {
@@ -239,8 +239,8 @@ export class Weather37 {
       slot.z = -1.42 + this.rnd() * 0.3;
       slot.vx = side * (0.5 + this.rnd() * 1.1) + (this.rnd() - 0.5) * 0.5;
       slot.vy = 0.5 + this.rnd() * 1.6;
-      slot.vz = -(fwdSpeed * 0.28 + 0.8 + this.rnd() * 2.4);
-      slot.size = 0.34 + this.rnd() * 0.28;
+      slot.vz = -(fwdSpeed * 0.1 + 0.8 + this.rnd() * 1.6);
+      slot.size = 0.18 + this.rnd() * 0.16;
     }
 
     const qLocal = tmpQ.copy(o.car.quaternion).invert().multiply(o.camera.quaternion);
@@ -271,8 +271,9 @@ export class Weather37 {
         continue;
       }
       const t = p.age / p.life;
-      const fade = Math.min(1, Math.pow(1 - t, 1.5) * spray);
-      const s = p.size * (1 + t * 2.1);
+      const nearCam = Math.max(0, Math.min(1, (p.z + 3) / 0.8));
+      const fade = Math.min(1, Math.pow(1 - t, 1.5) * spray) * nearCam;
+      const s = p.size * (1 + t * 1.4);
       pos.set(p.x, p.y + t * 0.25, p.z);
       scale.setScalar(s);
       tmpM.compose(pos, qLocal, scale);

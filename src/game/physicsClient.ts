@@ -48,4 +48,7 @@ export class PhysicsClient {
   setTrafficDensity(sameDir: number, oppDir: number): void {
     this.post({ type: 'trafficDensity', sameDir, oppDir });
   }
+  setNpcPassThrough(enabled: boolean): void {
+    this.post({ type: 'npcPassThrough', enabled });
+  }
 }

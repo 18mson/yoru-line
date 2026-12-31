@@ -16,6 +16,7 @@ let spline = new RoadSpline({ seed: 2026, straightOnly: false, initialChunks: 8 
 let hintS: number = SLICE_START.z;
 let trafficSame = 14;
 let trafficOpp = 4;
+let npcPassThrough = false;
 let trafficMgr = new TrafficManager({ seed: 2026, sameDirCount: trafficSame, oppDirCount: trafficOpp }, SLICE_START.z);
 let currentPlayerS: number = SLICE_START.z;
 const tracker = new RunTracker();
@@ -65,14 +66,17 @@ const sim = new Simulation(SLICE_START, (S) => {
 
   // Tabrakan fisik tetap dihitung walau run sudah berakhir, supaya mobil yang masih
   // meluncur tidak menembus NPC. Status run hanya dicatat sampai crash pertama.
-  const res = collideTraffic(S, trafficMgr.cars, {
-    playerS,
-    spline: roadEnabled ? spline : undefined,
-  });
-  if (res.hit) tracker.markContact(res.carId);
-  if (res.hit && res.carId !== null && !contactCooldown.has(res.carId)) {
-    contactCooldown.set(res.carId, 0.35);
-    tracker.recordCollision(res.hard, res.impactKmh, res.carId);
+  // Mode tembus NPC melewati seluruh respons tabrakan & pencatatan kontak.
+  if (!npcPassThrough) {
+    const res = collideTraffic(S, trafficMgr.cars, {
+      playerS,
+      spline: roadEnabled ? spline : undefined,
+    });
+    if (res.hit) tracker.markContact(res.carId);
+    if (res.hit && res.carId !== null && !contactCooldown.has(res.carId)) {
+      contactCooldown.set(res.carId, 0.35);
+      tracker.recordCollision(res.hard, res.impactKmh, res.carId);
+    }
   }
   tracker.update(PHYSICS_DT, S, trafficMgr.cars, {
     spline: roadEnabled ? spline : undefined,
@@ -127,6 +131,8 @@ ctx.onmessage = (e) => {
     trafficSame = Math.max(0, Math.floor(m.sameDir));
     trafficOpp = Math.max(0, Math.floor(m.oppDir));
     trafficMgr.setDensity(trafficSame, trafficOpp, currentPlayerS);
+  } else if (m.type === 'npcPassThrough') {
+    npcPassThrough = m.enabled;
   }
 };
 

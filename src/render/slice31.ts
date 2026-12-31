@@ -6,6 +6,11 @@ import { createNightBackgroundNode, createNightIBL, RollingStreetLights } from '
 import { bodyPjuLateral, bodyPjuPhase, createPbrMaterials, createQuadTaillightMirrorGeometry, MIRROR_STRETCH_Y, setPlayerBodyEnvMap, trafficHeadlightIntensity, type PbrMaterialSet } from './materials33';
 import type { SplineProjection } from '../road/spline';
 import { SplineRoadManager } from './splineRoad';
+import { LampStreaks } from './lampStreaks';
+import { LampHalos } from './lampHalos';
+import { buildNeonSigns, type NeonSignItem } from './neonSigns';
+import { PJU_ARM_LENGTH, PJU_ARM_Y, PJU_HEAD_LATERAL, PJU_HEAD_Y, PJU_LIGHT_LATERAL, PJU_PHASE, PJU_POLE_HEIGHT, PJU_SPACING } from './pjuConfig';
+import { PUDDLE_SCALE } from './puddleMask';
 import { TrafficRenderer } from './trafficRender';
 import { setRoadSurfaceQuaternion } from './roadFrame';
 import { ROAD_MASK_LAYER } from './pipeline';
@@ -108,6 +113,7 @@ interface SliceLayout {
   nearB: TransformItem[];
   midB: TransformItem[];
   farB: TransformItem[];
+  skylineB: TransformItem[];
 }
 
 function createSliceLayout(): SliceLayout {
@@ -137,6 +143,7 @@ function createSliceLayout(): SliceLayout {
   const nearB: TransformItem[] = [];
   const midB: TransformItem[] = [];
   const farB: TransformItem[] = [];
+  const skylineB: TransformItem[] = [];
   const pushBuilding = (
     arr: TransformItem[], side: number, minX: number, maxX: number, minH: number, maxH: number, z: number,
   ) => {
@@ -150,8 +157,10 @@ function createSliceLayout(): SliceLayout {
     for (let z = 15; z < SLICE_LEN; z += 25) pushBuilding(nearB, side, 22, 34, 20, 48, z + rnd() * 6);
     for (let z = 20; z < SLICE_LEN; z += 31.25) pushBuilding(midB, side, 48, 88, 38, 88, z + rnd() * 8);
     for (let z = 25; z < SLICE_LEN; z += 41.6) pushBuilding(farB, side, 108, 185, 65, 145, z + rnd() * 12);
+    // Fase 2.3: lapis skyline jauh di belakang farB.
+    for (let z = 10; z < SLICE_LEN; z += 47) pushBuilding(skylineB, side, 250, 370, 45, 130, z + rnd() * 10);
   }
-  return { barrierOccluders, postOccluders, nearB, midB, farB };
+  return { barrierOccluders, postOccluders, nearB, midB, farB, skylineB };
 }
 
 /** Bangun potongan cermin Y=0 (okluder depth-only; emitor lampu belakang ada di traffic & player). */
@@ -285,18 +294,18 @@ function buildSliceChunk(
   }
   addInstanced(g, new THREE.BoxGeometry(0.18, HIGHWAY.soundBarrierH + 0.1, 0.22), CLAY_MATERIALS.metal, pbr.metal, usePbr, sbPosts);
 
-  // 5. Lampu jalan di median tiap 25 m
+  // 5. Lampu jalan di median tiap 35 m
   const lampPoles: { x: number; y: number; z: number }[] = [];
   const lampArms: { x: number; y: number; z: number }[] = [];
   const lampHeads: { x: number; y: number; z: number }[] = [];
-  for (let z = 12.5; z < SLICE_LEN; z += 25) {
-    lampPoles.push({ x: 0, y: 4.75, z });
-    lampArms.push({ x: 0, y: 9.45, z });
-    lampHeads.push({ x: 2.8, y: 9.35, z }, { x: -2.8, y: 9.35, z });
+  for (let z = PJU_PHASE; z < SLICE_LEN; z += PJU_SPACING) {
+    lampPoles.push({ x: 0, y: PJU_POLE_HEIGHT / 2, z });
+    lampArms.push({ x: 0, y: PJU_ARM_Y, z });
+    lampHeads.push({ x: PJU_HEAD_LATERAL, y: PJU_HEAD_Y, z }, { x: -PJU_HEAD_LATERAL, y: PJU_HEAD_Y, z });
   }
-  addInstanced(g, new THREE.CylinderGeometry(0.1, 0.16, 9.5, 8), CLAY_MATERIALS.metal, pbr.metal, usePbr, lampPoles);
-  addInstanced(g, new THREE.BoxGeometry(6.0, 0.14, 0.14), CLAY_MATERIALS.metal, pbr.metal, usePbr, lampArms);
-  const headsMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.95, 0.16, 0.4), usePbr ? pbr.lampHead : CLAY_MATERIALS.metal, lampHeads.length);
+  addInstanced(g, new THREE.CylinderGeometry(0.1, 0.16, PJU_POLE_HEIGHT, 8), CLAY_MATERIALS.metal, pbr.metal, usePbr, lampPoles);
+  addInstanced(g, new THREE.BoxGeometry(PJU_ARM_LENGTH, 0.14, 0.14), CLAY_MATERIALS.metal, pbr.metal, usePbr, lampArms);
+  const headsMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1.15, 0.24, 0.42), usePbr ? pbr.lampHead : CLAY_MATERIALS.metal, lampHeads.length);
   headsMesh.userData.matPair = { clay: CLAY_MATERIALS.metal, pbr: pbr.metal };
   headsMesh.userData.isLampHead = true;
   const hd = new THREE.Object3D();
@@ -329,8 +338,42 @@ function buildSliceChunk(
   g.children[g.children.length - 1].userData.isBuilding = true;
   addInstanced(g, unitBox, CLAY_MATERIALS.buildingMid, pbr.buildingMid, usePbr, layout.midB);
   g.children[g.children.length - 1].userData.isBuilding = true;
-  addInstanced(g, unitBox, CLAY_MATERIALS.buildingFar, pbr.buildingFar, usePbr, layout.farB);
+  addInstanced(g, unitBox, CLAY_MATERIALS.buildingFar, pbr.buildingFar, usePbr, [...layout.farB, ...layout.skylineB]);
   g.children[g.children.length - 1].userData.isBuilding = true;
+
+  // Fase 2.4: reflektor amber di median (sepanjang jalan) & guardrail terbuka.
+  const reflItems: TransformItem[] = [];
+  for (let z = 5; z < SLICE_LEN; z += 10) {
+    reflItems.push({ x: HIGHWAY.medianHalfW + 0.02, y: 0.68, z }, { x: -HIGHWAY.medianHalfW - 0.02, y: 0.68, z });
+  }
+  for (const [z0, z1] of grSegs) {
+    for (let z = z0 + 5; z < z1; z += 10) {
+      reflItems.push({ x: OUTER_BARRIER_X - 0.03, y: 0.62, z }, { x: -OUTER_BARRIER_X + 0.03, y: 0.62, z });
+    }
+  }
+  const reflMesh = addInstanced(g, new THREE.BoxGeometry(0.06, 0.14, 0.22), CLAY_MATERIALS.metal, pbr.reflector, usePbr, reflItems);
+  if (reflMesh) reflMesh.userData.isReflector = true;
+
+  // Fase 2.2: signage neon/billboard di fasad gedung dekat yang menghadap jalan.
+  const signItems: NeonSignItem[] = [];
+  layout.nearB.forEach((b, i) => {
+    const side = Math.sign(b.x) || 1;
+    const faceX = b.x - side * ((b.sx ?? 12) / 2 + 0.15);
+    const yaw = side > 0 ? -Math.PI / 2 : Math.PI / 2;
+    if (i % 2 === 0) {
+      signItems.push({
+        x: faceX, y: 6.5 + (i % 3) * 1.5, z: b.z, yaw,
+        w: 1.5, h: 6.5, kind: ((i / 2) % 2 === 0 ? 0 : 1) as NeonSignItem['kind'],
+      });
+    }
+    if (i % 6 === 0) {
+      signItems.push({
+        x: faceX, y: 13 + (i % 2) * 3, z: b.z, yaw,
+        w: 7, h: 2.6, kind: (((i / 6) | 0) % 2 === 0 ? 2 : 3) as NeonSignItem['kind'],
+      });
+    }
+  });
+  if (signItems.length) g.add(buildNeonSigns(signItems));
 
   return g;
 }
@@ -370,6 +413,9 @@ export interface Slice31World {
   setLightingEnabled: (enabled: boolean) => void;
   setLightingStage: (stage: 'off' | 'sky' | 'pool' | 'full') => void;
   setBenchOverrides: (opts: { ibl: boolean; pt: boolean; fog: boolean } | null) => void;
+  updateLampStreaks: (cam: THREE.Vector3) => void;
+  updateLampHalos: (cam: THREE.Vector3) => void;
+  toggleLampStreaks: () => void;
   setReflectionMode: (mode: ReflectionMode) => void;
   setSplineRoad: (enabled: boolean, seed: number, straightOnly: boolean, startS?: number) => void;
   /** State traffic terbaru dari worker (dipakai render instancing). */
@@ -398,7 +444,8 @@ export function buildSlice31World(
   const neutralFog = new THREE.Fog(0x1a1e24, 140, 480);
   const nightBgNode = createNightBackgroundNode();
   const nightIBL = createNightIBL(renderer);
-  const nightFog = new THREE.Fog(0x080c16, 120, 460);
+  // Fase 2.3: fog malam sedikit kebiruan (bukan hitam) agar siluet skyline terlihat.
+  const nightFog = new THREE.Fog(0x0e1a2e, 120, 460);
   const nightFogColor = nightFog.color.clone();
   const neutralFogColor = neutralFog.color.clone();
   const tunnelFogColor = new THREE.Color(0x12151c);
@@ -454,6 +501,15 @@ export function buildSlice31World(
   splineRoad.mirrorGroup.visible = false;
   scene.add(splineRoad.group);
   mirrorScene.add(splineRoad.mirrorGroup);
+
+  const lampStreaks = new LampStreaks();
+  let lampStreaksOn = true;
+  scene.add(lampStreaks.mesh);
+
+  // Fase 2.5: halo sprite di kepala lampu PJU (mengikuti toggle `N` yang sama).
+  const lampHalos = new LampHalos();
+  scene.add(lampHalos.mesh);
+  let lastPlayerZ = 0;
 
   const trafficRenderer = new TrafficRenderer(pbr, CLAY_MATERIALS.car);
   scene.add(trafficRenderer.group);
@@ -570,6 +626,9 @@ export function buildSlice31World(
           ? (isSky ? pbr.lampHead : pbr.metal)
           : CLAY_MATERIALS.metal;
       }
+      if (o.userData.isNeonSign || o.userData.isReflector) {
+        o.visible = pbrActive && isSky;
+      }
     });
     splineRoad.setMaterialState(pbrActive, isSky, mirrorStencil);
   }
@@ -611,6 +670,7 @@ export function buildSlice31World(
         pbr.roadPlane.value.set(0, 0, 0, 0);
       }
       tunnelBlend = splineEnabled ? splineRoad.currentSpline.tunnelBlendAt(playerS) : 0;
+      lastPlayerZ = z;
       pbr.tunnelBlend.value = tunnelBlend;
       const isSkyNow = lightingStage !== 'off';
       const fog = isSkyNow ? nightFog : neutralFog;
@@ -640,7 +700,7 @@ export function buildSlice31World(
         tunnelBlend,
       );
       bodyPjuPhase.value = playerS;
-      bodyPjuLateral.value = Math.abs(playerD - 5.8);
+      bodyPjuLateral.value = Math.abs(playerD - PJU_LIGHT_LATERAL);
       // IBL malam untuk material lain mengikuti terang-redup cahaya PJU di mobil
       const pjuDriven = lightingStage === 'full' && !benchOv;
       const baseIblLevel = pjuDriven ? PJU_IBL_MIN + (1 - PJU_IBL_MIN) * rollingLights.level : 1;
@@ -718,6 +778,23 @@ export function buildSlice31World(
       benchOv = opts;
       applyLightingState();
     },
+    updateLampStreaks(cam: THREE.Vector3) {
+      const show = lampStreaksOn && splineEnabled && pbrActive && lightingStage !== 'off' && reflMode !== 'off' && splineRoad.group.visible;
+      lampStreaks.mesh.visible = show;
+      if (show) lampStreaks.update(splineRoad.currentSpline, splineRoad.currentS, cam);
+    },
+    updateLampHalos(cam: THREE.Vector3) {
+      const show = lampStreaksOn && pbrActive && lightingStage !== 'off'
+        && (splineEnabled ? splineRoad.group.visible : sliceGroup.visible);
+      lampHalos.mesh.visible = show;
+      if (show) {
+        if (splineEnabled) lampHalos.updateSpline(splineRoad.currentSpline, splineRoad.currentS, cam);
+        else lampHalos.updateStraight(lastPlayerZ, cam);
+      }
+    },
+    toggleLampStreaks() {
+      lampStreaksOn = !lampStreaksOn;
+    },
     setReflectionMode(mode: ReflectionMode) {
       reflMode = mode;
       applyLightingState();
@@ -733,6 +810,7 @@ export function buildSlice31World(
         curOriginZ = 0;
         pbr.worldOriginWin.value = 0;
         pbr.worldOriginNoise.value.set(0, 0);
+        pbr.worldOriginPuddleNoise.value.set(0, 0);
         splineRoad.rebuild(seed, straightOnly, startS);
         trafficRenderer.update([], 0, 0, 0, 0, splineEnabled ? splineRoad.currentSpline : undefined);
       }
@@ -763,6 +841,10 @@ export function buildSlice31World(
       pbr.worldOriginNoise.value.set(
         ((originX * 0.22) % 1 + 1) % 1,
         ((originZ * 0.035) % 1 + 1) % 1,
+      );
+      pbr.worldOriginPuddleNoise.value.set(
+        ((originX * PUDDLE_SCALE) % 1 + 1) % 1,
+        ((originZ * PUDDLE_SCALE) % 1 + 1) % 1,
       );
       splineRoad.setOrigin(originX, originZ);
     },

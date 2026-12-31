@@ -3,6 +3,11 @@ import {
   abs, cameraPosition, clamp, dot, exp, float, floor, fract, fwidth, instanceIndex, length, max, min, mix, mod, normalMap, normalWorld, positionGeometry, positionLocal, positionWorld, pow, sin, smoothstep, sqrt, step, texture, uniform, uv, vec2, vec3,
 } from 'three/tsl';
 import { OUTER_BARRIER_X } from '../road/slice500';
+import { PJU_LIGHT_LATERAL, PJU_LIGHT_Y, PJU_PHASE, PJU_SPACING } from './pjuConfig';
+import {
+  PUDDLE_ASPHALT_GAIN, PUDDLE_EDGE, PUDDLE_FAR_MEAN, PUDDLE_FW_END, PUDDLE_FW_START, PUDDLE_GAIN,
+  PUDDLE_ROUGHNESS, PUDDLE_SCALE, PUDDLE_THRESHOLD,
+} from './puddleMask';
 
 /** Setelan default geometri cermin & specular aspal PJU. */
 export const MIRROR_STRETCH_Y = 0.55;
@@ -55,6 +60,30 @@ function hash2d(x: number, y: number): number {
 const hash21 = (p: THREE.Node<'vec2'>) =>
   fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453123));
 
+/** Value noise 2D tileable (sel wrap) untuk canvas genangan; hasil 0..1. */
+function puddleNoiseAt(u: number, v: number, cells: number, seed: number): number {
+  const wrap = (c: number) => ((c % cells) + cells) % cells;
+  const x = u * cells;
+  const y = v * cells;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const h = (cx: number, cy: number) => hash2d(wrap(cx) + seed * 131, wrap(cy) + seed * 57);
+  const top = h(ix, iy) + (h(ix + 1, iy) - h(ix, iy)) * sx;
+  const bot = h(ix, iy + 1) + (h(ix + 1, iy + 1) - h(ix, iy + 1)) * sx;
+  return top + (bot - top) * sy;
+}
+
+/** Medan genangan dua oktaf tileable 0..1 untuk satu tile tekstur. */
+function puddleFieldAt(u: number, v: number): number {
+  const a = puddleNoiseAt(u, v, 6, 3);
+  const b = puddleNoiseAt(u, v, 13, 11);
+  return Math.max(0, Math.min(1, a * 0.65 + b * 0.35));
+}
+
 function createBuildingMaterial(
   baseHex: number,
   litDensity: number,
@@ -71,8 +100,19 @@ function createBuildingMaterial(
   const uM = positionWorld.x.add(positionWorld.z).add(worldOriginWin);
   const vM = positionWorld.y;
 
-  // Tiap jendela berukuran konsisten 2.6 m (lebar) × 3.4 m (tinggi lantai), dengan anti-alias fwidth
-  const cell = vec2(uM.div(2.6), vM.div(3.4));
+  // Fase 2.1: tipe fasad per gedung dari instanceIndex — 0 kantor (jendela kecil rapat,
+  // cenderung dingin), 1 apartemen (jendela sedang hangat, lebih banyak menyala),
+  // 2 gelap (sangat sedikit menyala).
+  const instSeed = hash21(vec2(float(instanceIndex).mul(1.37), float(4.2)));
+  const typeF = floor(instSeed.mul(3.0));
+  const isApt = step(float(0.5), typeF).mul(step(typeF, float(1.5)));
+  const isDarkB = step(float(1.5), typeF);
+  const isOffice = float(1.0).sub(isApt).sub(isDarkB);
+  const cellW = mix(mix(float(1.7), float(2.6), isApt), float(2.3), isDarkB);
+  const cellH = mix(mix(float(1.5), float(2.9), isApt), float(2.6), isDarkB);
+
+  // Jendela per tipe dengan anti-alias fwidth
+  const cell = vec2(uM.div(cellW), vM.div(cellH));
   const f = fract(cell);
   const fw = max(fwidth(cell.x), fwidth(cell.y));
   const aaFade = smoothstep(0.65, 0.18, fw);
@@ -82,21 +122,39 @@ function createBuildingMaterial(
     .mul(smoothstep(0.77, 0.71, f.y))
     .mul(aaFade);
 
-  // Kelompok ruang kantor (3 jendela bersebelahan × 1 lantai) + variasi kecerahan & pola antar gedung
+  // Kelompok ruang (3 jendela bersebelahan × 1 lantai) + variasi per gedung & tipe
   const bSeed = float(instanceIndex).mul(13.37);
-  const cluster = floor(vec2(uM.div(7.8), vM.div(3.4)));
+  const cluster = floor(vec2(uM.div(7.8), vM.div(cellH)));
   const suiteSeed = cluster.add(vec2(bSeed, bSeed.mul(0.71)));
-  const suiteOn = step(1.0 - litDensity, hash21(suiteSeed));
+  const typeLit = isOffice.mul(1.0).add(isApt.mul(1.5)).add(isDarkB.mul(0.22));
+  const suiteOn = step(float(1.0).sub(float(litDensity).mul(typeLit)), hash21(suiteSeed));
   const paneOn = step(0.28, hash21(floor(cell).add(vec2(bSeed, 1.9))));
-  const suiteBright = float(0.32).add(hash21(suiteSeed.add(vec2(9.2, 4.1))).mul(0.55));
+  const typeBright = mix(mix(float(1.0), float(1.25), isApt), float(0.55), isDarkB);
+  const suiteBright = float(0.32).add(hash21(suiteSeed.add(vec2(9.2, 4.1))).mul(0.55)).mul(typeBright);
 
   const warmA = vec3(1.0, 0.72, 0.36);
   const warmB = vec3(0.92, 0.58, 0.26);
   const cool = vec3(0.62, 0.78, 0.96);
   const tone = hash21(suiteSeed.add(vec2(3.1, 7.7)));
-  const winColor = mix(mix(warmA, warmB, step(0.45, tone)), cool, step(0.88, tone));
+  let winColor = mix(mix(warmA, warmB, step(0.45, tone)), cool, step(0.88, tone));
+  winColor = mix(winColor, warmA, isApt.mul(0.35));
+  winColor = mix(winColor, cool, isOffice.mul(0.25));
 
-  mat.emissiveNode = winColor.mul(inPane.mul(suiteOn).mul(paneOn).mul(isWall).mul(suiteBright).mul(0.52));
+  // Rangka lantai: garis gelap di batas tiap lantai + lantai dasar terang + tepi atap.
+  const floorFrac = fract(vM.div(cellH));
+  const floorLine = smoothstep(0.10, 0.02, floorFrac).mul(isWall);
+  const groundGlow = smoothstep(4.5, 1.5, vM).mul(isWall).mul(float(1.0).sub(isDarkB.mul(0.7)));
+  const roofGlow = step(0.85, normalWorld.y).mul(smoothstep(0.30, 0.50, positionGeometry.y));
+
+  const baseC = new THREE.Color(baseHex);
+  mat.colorNode = vec3(baseC.r, baseC.g, baseC.b)
+    .mul(float(1.0).sub(floorLine.mul(0.28)))
+    .mul(float(1.0).add(groundGlow.mul(0.10)));
+
+  // Tanpa emissive ground-glow: sebelumnya pita beige seragam terbentuk di bawah
+  // ketinggian 4,5 m pada semua gedung (terlihat seperti kabut horizontal).
+  mat.emissiveNode = winColor.mul(inPane.mul(suiteOn).mul(paneOn).mul(isWall).mul(suiteBright).mul(0.52))
+    .add(vec3(1.0, 0.8, 0.55).mul(roofGlow).mul(0.05));
   return mat;
 }
 
@@ -105,14 +163,14 @@ function createBuildingMaterial(
  * - memotong tepat di tepi permukaan jalan (OUTER_BARRIER_X)
  * - Fresnel menurut sudut pandang (lebih kuat di sudut landai)
  * - memudar halus menurut jarak di permukaan jalan & kedalaman di bawah Y=0
- * - pecah halus dengan noise aspal non-berkedip yang memudar menurut jarak
+ * - pecah halus dengan mask genangan world space (terang di genangan, redup di aspal)
  */
 function createMirrorFadeNode(
   farDist: number,
   strength: number,
-  roughTex: THREE.Texture,
+  puddleTex: THREE.Texture,
   isSplineRoad: THREE.UniformNode<'float', number>,
-  worldOriginNoise: THREE.UniformNode<'vec2', THREE.Vector2>,
+  worldOriginPuddleNoise: THREE.UniformNode<'vec2', THREE.Vector2>,
   roadPlane: THREE.UniformNode<'vec4', THREE.Vector4>,
 ): THREE.Node<'float'> {
   // Bidang singgung lokal jalan di sekitar mobil: y = sx*x + sz*z + k.
@@ -147,13 +205,26 @@ function createMirrorFadeNode(
   const localPlaneY = planeK.add(sx.mul(positionWorld.x)).add(sz.mul(positionWorld.z));
   const depthFade = smoothstep(140.0, 10.0, abs(positionWorld.y.sub(localPlaneY)));
 
-  // Noise aspal frekuensi rendah memanjang di Z (mipmap aktif), memudar menuju 1.0 di kejauhan agar nol kedipan
-  const noiseSample = texture(roughTex, vec2(hitX.mul(0.22), hitZ.mul(0.035)).add(worldOriginNoise)).r;
-  const noiseNorm = clamp(noiseSample.sub(0.16).div(0.14), 0.0, 1.0);
-  const noiseDistFade = smoothstep(65.0, 10.0, hitDist);
-  const noiseMod = mix(float(1.0), float(0.45).add(noiseNorm.mul(0.55)), noiseDistFade);
+  // Mask genangan world space (Fase 3.2): streak terang di genangan, redup di aspal.
+  // Mipmap aktif; fade jarak ke rata-rata genangan agar tidak berkedip.
+  // Fase 3.3: fade juga dari footprint piksel (fwidth UV) — saat satu piksel menutup
+  // area sebesar blob genangan, detail mask diredam ke rata-rata secara piksel, bukan
+  // hanya berdasarkan jarak kamera, sehingga tidak ada pita shimmer di sudut landai.
+  const puddleUvMirror = vec2(hitX.mul(PUDDLE_SCALE), hitZ.mul(PUDDLE_SCALE)).add(worldOriginPuddleNoise);
+  const puddleN = texture(
+    puddleTex,
+    puddleUvMirror,
+  ).r;
+  const puddleMask = smoothstep(PUDDLE_THRESHOLD, PUDDLE_THRESHOLD + PUDDLE_EDGE, puddleN);
+  const puddleFar = smoothstep(10.0, 65.0, hitDist);
+  const puddleFw = smoothstep(
+    PUDDLE_FW_START, PUDDLE_FW_END,
+    max(fwidth(puddleUvMirror.x), fwidth(puddleUvMirror.y)),
+  );
+  const puddleMaskFar = mix(puddleMask, float(PUDDLE_FAR_MEAN), max(puddleFar, puddleFw));
+  const puddleMod = mix(float(PUDDLE_ASPHALT_GAIN), float(PUDDLE_GAIN), puddleMaskFar);
 
-  return roadEdge.mul(angleFade).mul(nearFade).mul(farFade).mul(depthFade).mul(noiseMod).mul(strength * MIRROR_INTENSITY);
+  return roadEdge.mul(angleFade).mul(nearFade).mul(farFade).mul(depthFade).mul(puddleMod).mul(strength * MIRROR_INTENSITY);
 }
 
 /** Falloff Gaussian lembut tanpa inti tegas untuk streak cermin lampu belakang. */
@@ -267,9 +338,13 @@ export interface PbrMaterialSet {
   /** Offset floating origin untuk jendela gedung (mod 7.8) & noise aspal (mod 1.0). */
   worldOriginWin: THREE.UniformNode<'float', number>;
   worldOriginNoise: THREE.UniformNode<'vec2', THREE.Vector2>;
+  /** Offset floating origin untuk noise genangan world space (skala PUDDLE_SCALE, mod 1.0). */
+  worldOriginPuddleNoise: THREE.UniformNode<'vec2', THREE.Vector2>;
   joint: THREE.MeshStandardMaterial;
   marking: THREE.MeshStandardMaterial;
   concrete: THREE.MeshStandardMaterial;
+  /** Reflektor kecil amber di guardrail/median (Fase 2.4). */
+  reflector: THREE.MeshStandardMaterial;
   /** Dinding + atap terowongan beton (dua sisi agar terlihat dari dalam maupun luar). */
   tunnel: THREE.MeshStandardMaterial;
   /** Strip lampu atap terowongan (emissive). */
@@ -377,6 +452,51 @@ export function createPbrMaterials(): PbrMaterialSet {
   roadRough.anisotropy = 16;
   roadNorm.anisotropy = 16;
 
+  // Canvas genangan (Fase 3.2): noise halus tileable, mipmap aktif via setupTex.
+  const puddleCanvas = makeCanvas(sz, sz, (g) => {
+    const img = g.createImageData(sz, sz);
+    const d = img.data;
+    for (let y = 0; y < sz; y++) {
+      for (let x = 0; x < sz; x++) {
+        const v = Math.round(puddleFieldAt(x / sz, y / sz) * 255);
+        const i = (y * sz + x) * 4;
+        d[i] = v;
+        d[i + 1] = v;
+        d[i + 2] = v;
+        d[i + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+  });
+  const puddleTex = setupTex(puddleCanvas, THREE.NoColorSpace, 1, 1);
+  puddleTex.anisotropy = 16;
+
+  // Tekstur beton (Fase 2.4): noda kelembapan + garis panel, tileable.
+  const concreteCanvas = makeCanvas(sz, sz, (g) => {
+    const img = g.createImageData(sz, sz);
+    const d = img.data;
+    for (let y = 0; y < sz; y++) {
+      for (let x = 0; x < sz; x++) {
+        const n = hField[y * sz + x];
+        const blotch = puddleFieldAt(x / sz, y / sz);
+        let v = 118 + n * 26 - blotch * 34;
+        // Garis panel tiap 128 piksel (menggelapkan tepi tile agar menyatu antar ubin)
+        const px = x % 128;
+        const py = y % 128;
+        if (px < 2 || py < 2) v -= 34;
+        const i = (y * sz + x) * 4;
+        const iv = Math.max(40, Math.min(190, Math.round(v)));
+        d[i] = iv;
+        d[i + 1] = Math.round(iv * 1.03);
+        d[i + 2] = Math.round(iv * 1.1);
+        d[i + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+  });
+  const concreteTex = setupTex(concreteCanvas, THREE.SRGBColorSpace, 1, 1);
+  concreteTex.anisotropy = 8;
+
   // 2. Marka jalan sedikit aus
   const markCanvas = makeCanvas(64, 128, (g) => {
     g.fillStyle = '#d4d8df';
@@ -422,18 +542,37 @@ export function createPbrMaterials(): PbrMaterialSet {
   const tunnelBlend = uniform(0.0);
   const worldOriginWin = uniform(0.0);
   const worldOriginNoise = uniform(new THREE.Vector2(0, 0));
+  const worldOriginPuddleNoise = uniform(new THREE.Vector2(0, 0));
 
   const deckW = OUTER_BARRIER_X * 2 + 1.4;
   const poolLat = mix(abs(positionWorld.x), abs(uv().x.sub(0.5).mul(deckW)), isSplineRoad);
   const poolArc = mix(positionWorld.z, uv().y.mul(500.0), isSplineRoad);
-  const dxPool = poolLat.sub(5.8).div(4.7);
-  const dzPool = mod(poolArc, 25.0).sub(12.5).div(9.0);
+  const dxPool = poolLat.sub(PJU_LIGHT_LATERAL).div(4.7);
+  // Panjang kolam ikut jarak tiang (rasio 0,36) agar ritme terang-gelap tetap sama.
+  const dzPool = mod(poolArc, PJU_SPACING).sub(PJU_PHASE).div(PJU_SPACING * 0.36);
   const rPool = length(vec2(dxPool, dzPool));
   const radialPool = pow(clamp(float(1).sub(rPool), 0.0, 1.0), 2.2);
   const poolDist = mix(abs(positionWorld.z.sub(cameraPosition.z)), length(positionWorld.sub(cameraPosition)), isSplineRoad);
   const distFadePool = smoothstep(380.0, 150.0, poolDist);
   const poolColor = mix(vec3(1.0, 0.72, 0.40), vec3(0.74, 0.85, 1.0), tunnelBlend);
-  const poolEmissive = poolColor.mul(radialPool).mul(distFadePool).mul(roadPoolIntensity);
+  // Mask genangan world space (Fase 3.2): sampel noise halus di posisi dunia + offset
+  // floating origin, fade ke rata-rata di kejauhan agar tidak berkedip.
+  // Fase 3.3: fade footprint piksel (fwidth UV) digabung dengan fade jarak — detail
+  // mask hilang halus mengikuti ukuran piksel di layar pada semua kecepatan.
+  const puddleUv = vec2(positionWorld.x.mul(PUDDLE_SCALE), positionWorld.z.mul(PUDDLE_SCALE)).add(worldOriginPuddleNoise);
+  const puddleN = texture(
+    puddleTex,
+    puddleUv,
+  ).r;
+  const puddleMaskRaw = smoothstep(PUDDLE_THRESHOLD, PUDDLE_THRESHOLD + PUDDLE_EDGE, puddleN);
+  const puddleFarFade = smoothstep(10.0, 65.0, length(positionWorld.sub(cameraPosition)));
+  const puddleFwFade = smoothstep(
+    PUDDLE_FW_START, PUDDLE_FW_END,
+    max(fwidth(puddleUv.x), fwidth(puddleUv.y)),
+  );
+  const puddleMask = mix(puddleMaskRaw, float(PUDDLE_FAR_MEAN), max(puddleFarFade, puddleFwFade));
+  const puddleGainNode = mix(float(PUDDLE_ASPHALT_GAIN), float(PUDDLE_GAIN), puddleMask);
+  const poolEmissive = poolColor.mul(radialPool).mul(distFadePool).mul(roadPoolIntensity).mul(puddleGainNode);
 
   // Fresnel aspal basah (lebih kuat di sudut pandang jauh ke depan)
   const viewDir = positionWorld.sub(cameraPosition).normalize();
@@ -452,11 +591,14 @@ export function createPbrMaterials(): PbrMaterialSet {
     float(0.72),
     farFade,
   );
+  // Di genangan aspal lebih halus sehingga specular lampu jalan lebih tajam.
+  const roadRoughnessPuddleNode = mix(roadMirrorRoughnessNode, float(PUDDLE_ROUGHNESS), puddleMask.mul(0.8));
 
-  // Kilap basah analitik di horizon untuk Medium/Low
+  // Kilap basah analitik di horizon untuk Medium/Low; lebih terang di genangan.
   const analyticSheen = vec3(0.18, 0.14, 0.12)
     .mul(fresnel)
     .mul(wetness)
+    .mul(puddleGainNode)
     .mul(roadAnalyticIntensity);
 
   // Sorotan lampu depan pemain di aspal: kipas melebar linear, dua hotspot lampu kiri/kanan
@@ -479,7 +621,7 @@ export function createPbrMaterials(): PbrMaterialSet {
   // Variasi halus mengikuti kelembapan/tekstur aspal agar tidak terlihat seperti stiker rata.
   const phWetVar = mix(float(0.88), float(1.1), clamp(roughSample.mul(3.0), 0.0, 1.0));
   const playerHeadlight = vec3(1.0, 0.9, 0.74)
-    .mul(0.95)
+    .mul(0.52)
     .mul(phLateral)
     .mul(phLong)
     .mul(phFalloff)
@@ -491,7 +633,7 @@ export function createPbrMaterials(): PbrMaterialSet {
     roughness: 1.0,
     metalness: 0.08,
   });
-  road.roughnessNode = roadMirrorRoughnessNode;
+  road.roughnessNode = roadRoughnessPuddleNode;
   road.specularIntensityNode = mix(float(ROAD_SPEC_INTENSITY), float(1.0), farFade);
   road.normalNode = roadNormalNode;
   road.emissiveNode = poolEmissive.add(analyticSheen).add(playerHeadlight);
@@ -583,22 +725,22 @@ export function createPbrMaterials(): PbrMaterialSet {
     .mul(mirrorTaillightIntensity)
     .mul(1.65 * MIRROR_TL_INTENSITY)
     .mul(tlFalloff)
-    .mul(createMirrorFadeNode(220, 1.0, roadRough, isSplineRoad, worldOriginNoise, roadPlane));
+    .mul(createMirrorFadeNode(220, 1.0, puddleTex, isSplineRoad, worldOriginPuddleNoise, roadPlane));
   const mirrorTrafficTaillightBase = vec3(1.0, 0.08, 0.08)
     .mul(1.25 * MIRROR_TL_INTENSITY)
     .mul(trafficTlFalloff)
-    .mul(createMirrorFadeNode(220, 1.0, roadRough, isSplineRoad, worldOriginNoise, roadPlane));
+    .mul(createMirrorFadeNode(220, 1.0, puddleTex, isSplineRoad, worldOriginPuddleNoise, roadPlane));
   const mirrorPlayerStreakBase = vec3(1.0, 0.07, 0.07)
     .mul(mirrorTaillightIntensity)
     .mul(0.85)
     .mul(expStreakIntensity)
     .mul(streakFalloff)
-    .mul(createMirrorFadeNode(240, 1.0, roadRough, isSplineRoad, worldOriginNoise, roadPlane));
+    .mul(createMirrorFadeNode(240, 1.0, puddleTex, isSplineRoad, worldOriginPuddleNoise, roadPlane));
   const mirrorTrafficStreakBase = vec3(1.0, 0.07, 0.07)
     .mul(0.65)
     .mul(expStreakIntensity)
     .mul(streakFalloff)
-    .mul(createMirrorFadeNode(240, 1.0, roadRough, isSplineRoad, worldOriginNoise, roadPlane));
+    .mul(createMirrorFadeNode(240, 1.0, puddleTex, isSplineRoad, worldOriginPuddleNoise, roadPlane));
 
   const mirrorTaillight = makeMirrorEmissiveMat(mirrorTaillightBase);
   const mirrorTrafficTaillight = makeMirrorEmissiveMat(mirrorTrafficTaillightBase, THREE.DoubleSide);
@@ -618,6 +760,14 @@ export function createPbrMaterials(): PbrMaterialSet {
     }
   };
 
+  // Kepala lampu PJU: emissive dasar diredupkan menurut jarak kamera. Di kejauhan kepala
+  // lampu hanya selebar <1 piksel; tanpa fade ini cakupannya bergantian penuh/kosong antar
+  // frame (terlihat berkedip) dan melewati ambang bloom secara tidak stabil.
+  const lampHeadMat = new THREE.MeshBasicNodeMaterial();
+  const lampHeadDist = length(positionWorld.sub(cameraPosition));
+  const lampHeadFade = mix(float(1.0), float(0.22), smoothstep(100.0, 300.0, lampHeadDist));
+  lampHeadMat.colorNode = vec3(2.0, 1.05, 0.3).mul(lampHeadFade);
+
   return {
     road,
     roadPoolIntensity,
@@ -630,11 +780,20 @@ export function createPbrMaterials(): PbrMaterialSet {
     tunnelBlend,
     worldOriginWin,
     worldOriginNoise,
+    worldOriginPuddleNoise,
     joint: new THREE.MeshStandardMaterial({ color: 0x2a2f38, roughness: 0.55, metalness: 0.35 }),
     marking: new THREE.MeshStandardMaterial({ map: markMap, roughness: 0.78, metalness: 0.02 }),
-    concrete: new THREE.MeshStandardMaterial({ color: 0x525760, roughness: 0.9, metalness: 0.04 }),
+    concrete: new THREE.MeshStandardMaterial({ map: concreteTex, color: 0x9aa1ab, roughness: 0.9, metalness: 0.04, emissive: new THREE.Color(0x0a0e16) }),
+    reflector: new THREE.MeshStandardMaterial({
+      color: 0x2a1600,
+      emissive: new THREE.Color(0xff9a3c),
+      emissiveIntensity: 1.6,
+      roughness: 0.4,
+      metalness: 0.1,
+    }),
     tunnel: new THREE.MeshStandardMaterial({
-      color: 0x6b727d,
+      map: concreteTex,
+      color: 0xb8bfc9,
       roughness: 0.84,
       metalness: 0.04,
       emissive: new THREE.Color(0x303845),
@@ -677,13 +836,7 @@ export function createPbrMaterials(): PbrMaterialSet {
     }),
     trafficHeadlightGlow,
     trafficHeadlightBeam,
-    lampHead: new THREE.MeshStandardMaterial({
-      color: 0x80786e,
-      emissive: new THREE.Color(0xffbc6b),
-      emissiveIntensity: 2.2,
-      roughness: 0.35,
-      metalness: 0.4,
-    }),
+    lampHead: lampHeadMat,
     mirrorOccluder,
     mirrorTaillight,
     mirrorTrafficTaillight,
@@ -711,7 +864,9 @@ export const bodyPjuZScale = uniform(1);
 function createBodyPjuAoNode(): THREE.Node<'float'> {
   const s = bodyPjuPhase.add(positionLocal.z.sub(bodyPjuCenterZ).mul(bodyPjuZScale));
   const lateral = bodyPjuLateral;
-  const base2 = lateral.mul(lateral).add(float(5.5 * 5.5));
+  const baseDelta = PJU_LIGHT_Y - 1.3;
+  const halfSpacing = PJU_SPACING * 0.5;
+  const base2 = lateral.mul(lateral).add(float(baseDelta * baseDelta));
   const distAt = (dz: THREE.Node<'float'>) => sqrt(base2.add(dz.mul(dz)));
   const fadeAt = (d: THREE.Node<'float'>) => {
     const t = clamp(d.sub(18).div(18), 0, 1);
@@ -722,19 +877,19 @@ function createBodyPjuAoNode(): THREE.Node<'float'> {
     const w = max(float(0), float(1).sub(pow(d.div(26), float(4))));
     return df.mul(w).mul(w);
   };
-  const p = fract(s.sub(12.5).div(25)).mul(25).sub(12.5);
+  const p = fract(s.sub(PJU_PHASE).div(PJU_SPACING)).mul(PJU_SPACING).sub(PJU_PHASE);
   const a = abs(p);
   const d0 = distAt(a);
-  const d1 = distAt(float(25).sub(a));
-  const d2 = distAt(float(25).add(a));
+  const d1 = distAt(float(PJU_SPACING).sub(a));
+  const d2 = distAt(float(PJU_SPACING).add(a));
   const raw = fadeAt(a).mul(attAt(d0))
-    .add(fadeAt(float(25).sub(a)).mul(attAt(d1)))
-    .add(fadeAt(float(25).add(a)).mul(attAt(d2)));
+    .add(fadeAt(float(PJU_SPACING).sub(a)).mul(attAt(d1)))
+    .add(fadeAt(float(PJU_SPACING).add(a)).mul(attAt(d2)));
   const maxRaw = attAt(sqrt(base2))
-    .add(fadeAt(float(25)).mul(float(2)).mul(attAt(sqrt(base2.add(float(625))))));
-  const minRaw = attAt(sqrt(base2.add(float(156.25)))).mul(float(2));
+    .add(fadeAt(float(PJU_SPACING)).mul(float(2)).mul(attAt(sqrt(base2.add(float(PJU_SPACING * PJU_SPACING))))));
+  const minRaw = attAt(sqrt(base2.add(float(halfSpacing * halfSpacing)))).mul(float(2));
   const level = clamp(raw.sub(minRaw).div(maxRaw.sub(minRaw)), 0, 1);
-  return mix(float(0.15), float(1.0), level);
+  return mix(float(0.4), float(1.0), level);
 }
 
 /**
@@ -848,11 +1003,13 @@ export function upgradeCarMaterials(
       });
     } else if (name.includes('optics')) {
       const opticsMat = new THREE.MeshPhysicalNodeMaterial({
-        metalness: 0.65,
-        roughness: 0.12,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.04,
-        envMapIntensity: 1.6,
+        // Lensa lampu pemain dibuat lebih matte agar kilau spekular PJU/glint tidak
+        // berkedip di bloom; emissive merah tetap sama. NPC tetap mengilap.
+        metalness: isPlayer ? 0.25 : 0.65,
+        roughness: isPlayer ? 0.55 : 0.12,
+        clearcoat: isPlayer ? 0.1 : 1.0,
+        clearcoatRoughness: isPlayer ? 0.35 : 0.04,
+        envMapIntensity: isPlayer ? 0.45 : 1.6,
       });
       if (mat.map) opticsMat.colorNode = texture(mat.map, uv()).rgb;
       else opticsMat.color.copy(mat.color);
@@ -861,14 +1018,14 @@ export function upgradeCarMaterials(
       const isRear = step(positionGeometry.z, float(0.0));
       if (isPlayer) {
         const tlInt = taillightIntensity ?? float(2.4);
-        opticsMat.emissiveNode = vec3(1.0, 0.08, 0.02).mul(tlInt).mul(isRear);
+        opticsMat.emissiveNode = vec3(1.0, 0.004, 0.0).mul(tlInt).mul(0.28).mul(isRear);
       } else {
         // NPC: lampu depan menyala hangat, lampu belakang merah; double-side agar lensa
         // sudut depan tetap terlihat saat mobil se arah dilihat dari samping.
         opticsMat.side = THREE.DoubleSide;
         const isFront = float(1.0).sub(isRear);
         const frontGlow = vec3(1.0, 0.88, 0.68).mul(2.4).mul(isFront).mul(trafficHeadlightIntensity);
-        const rearGlow = vec3(1.0, 0.08, 0.02).mul(1.4).mul(isRear);
+        const rearGlow = vec3(1.0, 0.004, 0.0).mul(0.65).mul(isRear);
         opticsMat.emissiveNode = frontGlow.add(rearGlow);
       }
       mesh.material = opticsMat;
@@ -897,17 +1054,33 @@ export function upgradeCarMaterials(
         const isChrome = smoothstep(0.28, 0.42, luma)
           .mul(float(1.0).sub(smoothstep(0.06, 0.14, chroma)))
           .mul(float(1.0).sub(isDarkMatte));
+        // Pelat & trim terang di pita belakang (di bawah spoiler) BUKAN krom: tempatkan
+        // sebagai pelat matte agar sapuan IBL PJU tidak membentuk hotspot pekat di sana.
+        // Ujung knalpot tetap krom karena berada di bawah pita ketinggian ini.
+        const isRearBand = smoothstep(-1.30, -1.70, positionLocal.z)
+          .mul(smoothstep(0.38, 0.52, positionLocal.y))
+          .mul(float(1.0).sub(smoothstep(1.02, 1.18, positionLocal.y)));
+        // Neutral (chroma rendah) & bukan diffuser gelap: pelat/trim, bukan cat biru.
+        const isPlate = isRearBand
+          .mul(smoothstep(0.12, 0.22, luma))
+          .mul(float(1.0).sub(smoothstep(0.10, 0.22, chroma)));
+        const effChrome = isChrome.mul(float(1.0).sub(isPlate));
         const paintShade = mix(0.45, 1.05, smoothstep(0.12, 0.55, luma));
         const paintColor = vec3(0.025, 0.09, 0.36).mul(paintShade);
         const matteColor = vec3(0.015, 0.017, 0.02);
         const chromeColor = vec3(0.78, 0.80, 0.85);
+        const plateColor = vec3(0.42, 0.43, 0.45);
 
-        const albedo = mix(mix(paintColor, matteColor, isDarkMatte), chromeColor, isChrome);
+        const albedoChromeMix = mix(mix(paintColor, matteColor, isDarkMatte), chromeColor, effChrome);
+        const albedo = mix(albedoChromeMix, plateColor, isPlate);
         bodyMat.colorNode = albedo;
         bodyMat.emissiveNode = createNpcLampNode(albedo);
-        bodyMat.metalnessNode = mix(mix(float(0.80), float(0.0), isDarkMatte), float(0.95), isChrome);
-        bodyMat.roughnessNode = mix(mix(float(0.28), float(0.78), isDarkMatte), float(0.18), isChrome);
-        bodyMat.clearcoatNode = mix(mix(float(1.0), float(0.0), isDarkMatte), float(0.3), isChrome);
+        const metalBase = mix(mix(float(0.80), float(0.0), isDarkMatte), float(0.95), effChrome);
+        const roughBase = mix(mix(float(0.28), float(0.78), isDarkMatte), float(0.18), effChrome);
+        const clearBase = mix(mix(float(1.0), float(0.0), isDarkMatte), float(0.3), effChrome);
+        bodyMat.metalnessNode = mix(metalBase, float(0.0), isPlate);
+        bodyMat.roughnessNode = mix(roughBase, float(0.85), isPlate);
+        bodyMat.clearcoatNode = mix(clearBase, float(0.0), isPlate);
       } else {
         bodyMat.color.setHex(0x0c2e82);
         bodyMat.emissiveNode = createNpcLampNode(vec3(0.004, 0.027, 0.223));
