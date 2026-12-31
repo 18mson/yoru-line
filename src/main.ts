@@ -18,17 +18,24 @@ import { Weather37, type TrafficSpraySource } from './render/weather37';
 import { DebugOverlay } from './ui/debug';
 import { bindPanel, showBackend } from './ui/controls';
 import { RunHud } from './ui/hud';
+import { LoadingScreen, waitForNextPaint } from './ui/loading';
 import { uiStore } from './ui/store';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const BLOOM = { strength: 0.35, threshold: 0.9 };
 
+const loading = new LoadingScreen();
+
 async function main(): Promise<void> {
+  loading.set(0.04, 'Menyiapkan renderer…');
+  await waitForNextPaint();
   const { renderer, mode, backend } = await createRenderer(location.search, uiStore.getState().preset);
   initAssetLoader(renderer);
   document.body.prepend(renderer.domElement);
   showBackend(mode, backend);
+  loading.set(0.18, 'Membangun jalan & kota…');
+  await waitForNextPaint();
 
   const cam = new THREE.PerspectiveCamera(65, 1, 0.1, 1500);
   const activeReflMode = (): ReflectionMode => {
@@ -65,7 +72,14 @@ async function main(): Promise<void> {
     return Math.abs(gx) < OUTER_BARRIER_X - 0.4 ? 0 : null;
   };
   const collisionFx = new CollisionFx(scene);
-  rig.loadInitialModel();
+  loading.set(0.36, 'Memuat model mobil…');
+  await rig.loadInitialModel();
+  loading.set(0.72, 'Memuat audio…');
+  await collisionFx.audio.preload((done, total) => {
+    loading.set(0.72 + 0.18 * (done / total), 'Memuat audio…');
+  });
+  loading.set(0.91, 'Menyiapkan grafis…');
+  await waitForNextPaint();
 
   const pipeline = createScenePipeline(renderer, scene, cam, world.mirrorScene, world.setMirrorDepthMask);
   pipeline.setPreset(uiStore.getState().preset);
@@ -369,9 +383,12 @@ async function main(): Promise<void> {
     });
   }
   requestAnimationFrame(frame);
+  await waitForNextPaint();
+  loading.finish();
 }
 
 main().catch((err) => {
   console.error(err);
+  loading.fail('Gagal memuat game. Periksa konsol lalu muat ulang.');
   $('backendName').textContent = 'Gagal init';
 });

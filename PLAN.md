@@ -1,4 +1,4 @@
-# Yoru Express: Plan Grafik dan Prompt OpenCode
+# Yoru Line: Plan Grafik dan Prompt OpenCode
 
 ## Cara pakai
 
@@ -97,7 +97,7 @@ Baca PLAN.md, reference/jalan-tol-malam.html, dan semua gambar di
 reference/visual/. Kalau kamu tidak bisa melihat gambar, katakan, lalu
 pakai tabel target grafik di PLAN.md.
 
-Kamu membangun game web Yoru Express sesuai PLAN.md. Prototipe HTML itu belum diuji;
+Kamu membangun game web Yoru Line sesuai PLAN.md. Prototipe HTML itu belum diuji;
 pakai sebagai acuan perilaku, bukan kode yang pasti benar.
 
 Aturan

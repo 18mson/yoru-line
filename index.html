@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Yoru Express</title>
+<title>Yoru Line</title>
 <style>
 :root{--ink:#e8edf2;--panel:rgba(14,24,34,.82);--amber:#ffb547;color-scheme:dark;box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden;background:#060b14;color:var(--ink);font:14px/1.4 system-ui,sans-serif}
@@ -55,10 +55,35 @@ canvas{display:block}
   #nearToast{transition:none}
 }
 summary{cursor:pointer}
+#loading{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;background:radial-gradient(circle at 50% 34%,#13243a 0,#070c15 58%,#04070c 100%);transition:opacity .45s ease}
+#loading[hidden]{display:none}
+#loading.done{opacity:0;pointer-events:none}
+#loading .loadingCard{width:min(420px,100%);text-align:center}
+#loading .eyebrow{font-size:11px;letter-spacing:.34em;text-transform:uppercase;color:rgba(232,237,242,.55)}
+#loading h1{margin:10px 0 26px;font:800 clamp(34px,8vw,54px)/1 system-ui;letter-spacing:.08em;color:var(--ink)}
+#loading h1 span{color:var(--amber)}
+#loading .loadingTrack{height:4px;border-radius:999px;overflow:hidden;background:#1b2a3a}
+#loading .loadingBar{height:100%;width:0;border-radius:inherit;background:linear-gradient(90deg,#ff9d2e,var(--amber));transition:width .3s ease}
+#loading .loadingRow{display:flex;justify-content:space-between;gap:16px;margin-top:10px;font-size:12px;color:rgba(232,237,242,.72)}
+#loading #loadingPct{font-variant-numeric:tabular-nums;color:var(--amber)}
+#loading.failed .loadingBar{background:#ff5a5a}
+#loading.failed #loadingLabel{color:#ff8a8a}
+@media (prefers-reduced-motion:reduce){
+  #loading{transition:none}
+  #loading .loadingBar{transition:none}
+}
 </style>
 </head>
 <body>
-<details class="box" id="help" open><summary>Kontrol</summary>
+<div id="loading" role="status" aria-live="polite" aria-busy="true">
+  <div class="loadingCard">
+    <div class="eyebrow">Malam basah · Gas penuh</div>
+    <h1>YORU <span>LINE</span></h1>
+    <div class="loadingTrack" id="loadingBarWrap" role="progressbar" aria-label="Memuat game" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="loadingBar" id="loadingBar"></div></div>
+    <div class="loadingRow"><span id="loadingLabel">Menyiapkan…</span><span id="loadingPct">0%</span></div>
+  </div>
+</div>
+<details class="box" id="help" open><summary>Yoru Line · Kontrol</summary>
 Klik layar dulu (menyalakan suara). W/S gas dan rem, A/D belok, Spasi rem tangan, Q/E turun/naik gigi (Q saat berhenti untuk mundur), C ganti kamera, R reset, F3 overlay debug. Gamepad: stik kiri, RT gas, LT rem, A rem tangan.</details>
 <details class="box" id="tune"><summary>Tuning</summary>
 <label>Grip ban <input type="range" id="grip" min="0.6" max="1.8" step="0.05" value="1.1"></label>

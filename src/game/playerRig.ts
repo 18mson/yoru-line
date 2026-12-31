@@ -73,8 +73,8 @@ export class PlayerRig {
     uiStore.getState().setAssetInfo(m.message);
   }
 
-  loadInitialModel(): void {
-    loadCar('car.player').then((m) => this.setModel(m));
+  async loadInitialModel(): Promise<void> {
+    this.setModel(await loadCar('car.player'));
   }
 
   async loadModelFile(file: File): Promise<void> {

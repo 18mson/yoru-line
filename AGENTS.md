@@ -1,4 +1,4 @@
-# Yoru Express — Panduan Singkat Kontributor/AI
+# Yoru Line — Panduan Singkat Kontributor/AI
 
 Game balap malam Three.js (WebGPU + fallback WebGL2) dengan fisika mobil di Web Worker.
 Dokumen ini sengaja pendek. `HANDOVER.md` (~69 KB) adalah catatan sejarah/keputusan; jangan dibaca

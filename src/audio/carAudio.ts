@@ -72,6 +72,8 @@ export class CarAudio {
     crash?: AudioBuffer;
     impact?: AudioBuffer;
   } = {};
+  private readonly prefetched = new Map<string, ArrayBuffer>();
+  private preloadPromise: Promise<void> | null = null;
 
   private engineSource: AudioBufferSourceNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
@@ -123,6 +125,35 @@ export class CarAudio {
 
   setVolume(volume: number): void {
     this.volume = clamp01(volume);
+  }
+
+  /**
+   * Unduh sampel audio lebih awal saat layar pemuatan (tanpa AudioContext,
+   * karena browser baru mengizinkan audio setelah gestur pengguna pertama).
+   */
+  preload(onProgress?: (done: number, total: number) => void): Promise<void> {
+    if (this.preloadPromise) return this.preloadPromise;
+    const urls = [ENGINE_URL, TIRE_URL, SCRAPE_URL, CRASH_URL, IMPACT_URL];
+    let done = 0;
+    const report = (): void => {
+      done++;
+      onProgress?.(done, urls.length);
+    };
+    this.preloadPromise = Promise.all(urls.map(async (url) => {
+      if (this.prefetched.has(url)) {
+        report();
+        return;
+      }
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        this.prefetched.set(url, await res.arrayBuffer());
+      } catch (err) {
+        console.warn(`[audio] gagal memuat ${url}:`, err);
+      }
+      report();
+    })).then(() => undefined);
+    return this.preloadPromise;
   }
 
   /** Buat / lanjutkan AudioContext. Panggil dari dalam handler gestur pengguna. */
@@ -244,9 +275,14 @@ export class CarAudio {
   private async loadSamples(ctx: AudioContext): Promise<void> {
     const fetchBuffer = async (url: string): Promise<AudioBuffer | undefined> => {
       try {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const arr = await res.arrayBuffer();
+        let arr = this.prefetched.get(url);
+        if (arr) {
+          this.prefetched.delete(url);
+        } else {
+          const res = await fetch(url);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          arr = await res.arrayBuffer();
+        }
         const buf = await ctx.decodeAudioData(arr);
         this.readyCount++;
         return buf;
