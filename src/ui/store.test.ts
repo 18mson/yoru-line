@@ -39,6 +39,16 @@ describe('toggle tetesan air mobil pemain (Fase 5.3)', () => {
   });
 });
 
+describe('toggle serpihan & asap tabrakan (Fase 6.4)', () => {
+  it('default nyala dan bisa dimatikan lewat store', () => {
+    expect(uiStore.getState().collisionDebris).toBe(true);
+    uiStore.getState().toggleCollisionDebris();
+    expect(uiStore.getState().collisionDebris).toBe(false);
+    uiStore.getState().toggleCollisionDebris();
+    expect(uiStore.getState().collisionDebris).toBe(true);
+  });
+});
+
 describe('toggle feedback tabrakan (Fase 6.2)', () => {
   it('shake dan flash default nyala dan bisa dimatikan terpisah', () => {
     expect(uiStore.getState().cameraShake).toBe(true);

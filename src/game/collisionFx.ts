@@ -2,6 +2,7 @@ import type * as THREE from 'three/webgpu';
 import { CarAudio, type DriveAudioState } from '../audio/carAudio';
 import type { CollisionEvent, CollisionKind } from '../physics/protocol';
 import type { SplineProjection } from '../road/spline';
+import { CollisionDebris } from '../render/collisionDebris';
 import { CollisionSparks } from '../render/collisionSparks';
 import { CollisionFeedback, rumbleFor, type CollisionFeedbackSample, type RumblePulse } from './collisionFeedback';
 
@@ -21,6 +22,7 @@ export interface CollisionEventContext {
 export class CollisionFx {
   readonly feedback = new CollisionFeedback();
   readonly sparks: CollisionSparks;
+  readonly debris: CollisionDebris;
   readonly audio = new CarAudio();
   private readonly impactFlashEl = $<HTMLElement>('impactFlash');
   private lastCollisionSeq = 0;
@@ -30,6 +32,7 @@ export class CollisionFx {
 
   constructor(scene: THREE.Scene) {
     this.sparks = new CollisionSparks(scene);
+    this.debris = new CollisionDebris(scene);
   }
 
   get activeKind(): CollisionKind | '-' {
@@ -38,6 +41,14 @@ export class CollisionFx {
 
   get activeSparks(): number {
     return this.sparks.activeCount;
+  }
+
+  get activeDebris(): number {
+    return this.debris.activeDebris;
+  }
+
+  get activeSmoke(): number {
+    return this.debris.activeSmoke;
   }
 
   private playRumble(pulse: RumblePulse): void {
@@ -73,6 +84,7 @@ export class CollisionFx {
       const evProj = ctx.projectSpline(evx, evz);
       const evGround = evProj ? evProj.sample.y : ctx.roadY;
       this.sparks.onCollision({ ...ev, x: evx, z: evz }, evGround, ctx.carVx, ctx.carVz);
+      this.debris.onCollision({ ...ev, x: evx, z: evz }, evGround, ctx.carVx, ctx.carVz);
       this.feedback.trigger(ev.kind, ev.impactKmh, ev.slideKmh);
       this.audio.onCollision(ev.kind, ev.impactKmh, ev.slideKmh);
       if (ctx.cameraShake) {
@@ -99,6 +111,7 @@ export class CollisionFx {
     this.feedback.reset();
     this.sparks.reset();
     this.sparks.update(0, camPosition);
+    this.debris.reset();
     this.audio.reset();
     this.lastFlashOpacity = 0;
     this.impactFlashEl.style.opacity = '0';

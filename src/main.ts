@@ -8,6 +8,7 @@ import { InputController } from './game/input';
 import { PLAYER_HEADLIGHT_INTENSITY, PlayerRig } from './game/playerRig';
 import { PhysicsClient } from './game/physicsClient';
 import { DEFAULT_BODY_ENV_INTENSITY, playerDropsStrength } from './render/carMaterials';
+import { smokeDensityForPreset } from './render/debrisMath';
 import { playerHeadlightIntensity } from './render/materialUniforms';
 import { createScenePipeline } from './render/pipeline';
 import { playerDropletStrength } from './render/rainDroplets';
@@ -132,6 +133,8 @@ async function main(): Promise<void> {
   collisionFx.audio.setVolume(initSt.soundVolume);
   if (!initSt.soundEnabled) collisionFx.audio.setEnabled(false);
   collisionFx.sparks.setDensity(initSt.preset === 'low' ? 0.5 : 1);
+  collisionFx.debris.setEnabled(initSt.collisionDebris);
+  collisionFx.debris.setSmokeEnabled(smokeDensityForPreset(initSt.preset) > 0);
   const S = physics.state;
   world.setExpStreak(initSt.expCamStreak, initSt.expStreakLen, initSt.expStreakInt);
   const cameraRig = new CameraRig();
@@ -161,6 +164,9 @@ async function main(): Promise<void> {
     }
     if (s.trafficHeadlights !== prevState.trafficHeadlights) {
       world.setTrafficHeadlightsEnabled(s.trafficHeadlights);
+    }
+    if (s.collisionDebris !== prevState.collisionDebris) {
+      collisionFx.debris.setEnabled(s.collisionDebris);
     }
     if (
       s.roadSpline !== prevState.roadSpline ||
@@ -206,6 +212,7 @@ async function main(): Promise<void> {
       applyPixelRatioAndSize();
       physics.setSlowmo(s.preset !== 'low');
       collisionFx.sparks.setDensity(s.preset === 'low' ? 0.5 : 1);
+      collisionFx.debris.setSmokeEnabled(smokeDensityForPreset(s.preset) > 0);
     }
     if (s.soundEnabled !== prevState.soundEnabled) {
       collisionFx.audio.setEnabled(s.soundEnabled);
@@ -357,7 +364,10 @@ async function main(): Promise<void> {
       lights: world.getStreetLights(),
       groundHeight: splashGroundHeight,
     });
-    if (bench.sparksEnabled()) collisionFx.sparks.update(el, cam.position);
+    if (bench.sparksEnabled()) {
+      collisionFx.sparks.update(el, cam.position);
+      collisionFx.debris.update(el, cam.position, cam.quaternion);
+    }
     bench.renderFrame(flags, S.u, {
       aoEnabled: st.layer32AO,
       lightingEnabled: st.layer34Lighting,
@@ -378,7 +388,8 @@ async function main(): Promise<void> {
       runLastImpactKmh: physics.run.lastImpactKmh, runScore: physics.run.score, runMultiplier: physics.run.multiplier,
       runNearMisses: physics.run.nearMisses, runClosestNearMissCm: physics.run.closestNearMissCm,
       runDistanceM: physics.run.distanceM, runPeakSpeedKmh: physics.run.peakSpeedKmh,
-      sparksAlive: collisionFx.activeSparks, collisionShake, lastCollisionKind: collisionFx.activeKind,
+      sparksAlive: collisionFx.activeSparks, debrisAlive: collisionFx.activeDebris,
+      smokeAlive: collisionFx.activeSmoke, collisionShake, lastCollisionKind: collisionFx.activeKind,
       audioStatus: collisionFx.audio.statusText(),
     });
   }

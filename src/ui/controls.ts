@@ -30,7 +30,7 @@ function bindCheckbox(id: string, onChange: () => void): HTMLInputElement {
   return el;
 }
 
-function bindToggle(id: string, key: 'cameraShake' | 'cameraFlash' | 'soundEnabled' | 'layer31Mesh' | 'layer32ContactShadow' | 'layer32AO' | 'layer33Materials' | 'playerDrops' | 'layer34Lighting' | 'layer35Reflection' | 'layer36MotionBlur' | 'layer37TAA' | 'layer37Bloom' | 'layer37Rain' | 'layer37Grade' | 'trafficHeadlights'): HTMLInputElement {
+function bindToggle(id: string, key: 'cameraShake' | 'cameraFlash' | 'soundEnabled' | 'layer31Mesh' | 'layer32ContactShadow' | 'layer32AO' | 'layer33Materials' | 'playerDrops' | 'layer34Lighting' | 'layer35Reflection' | 'layer36MotionBlur' | 'layer37TAA' | 'layer37Bloom' | 'layer37Rain' | 'layer37Grade' | 'trafficHeadlights' | 'collisionDebris'): HTMLInputElement {
   const el = $<HTMLInputElement>(id);
   el.checked = uiStore.getState()[key];
   return bindCheckbox(id, () => uiStore.getState()[key === 'cameraShake' ? 'toggleCameraShake'
@@ -48,7 +48,8 @@ function bindToggle(id: string, key: 'cameraShake' | 'cameraFlash' | 'soundEnabl
     : key === 'layer37Bloom' ? 'toggleLayer37Bloom'
     : key === 'layer37Rain' ? 'toggleLayer37Rain'
     : key === 'layer37Grade' ? 'toggleLayer37Grade'
-    : 'toggleTrafficHeadlights']());
+    : key === 'trafficHeadlights' ? 'toggleTrafficHeadlights'
+    : 'toggleCollisionDebris']());
 }
 
 /** Ikat seluruh kontrol panel Tuning/opsi ke uiStore. */
@@ -73,6 +74,7 @@ export function bindPanel(hooks: PanelHooks): Panel {
 
   const cameraShakeEl = bindToggle('cameraShake', 'cameraShake');
   const cameraFlashEl = bindToggle('cameraFlash', 'cameraFlash');
+  const collisionDebrisEl = bindToggle('collisionDebris', 'collisionDebris');
   const soundEnabledEl = bindToggle('soundEnabled', 'soundEnabled');
 
   const soundVolEl = $<HTMLInputElement>('soundVol');
@@ -254,6 +256,7 @@ export function bindPanel(hooks: PanelHooks): Panel {
     sync(s) {
       setChecked(cameraShakeEl, s.cameraShake);
       setChecked(cameraFlashEl, s.cameraFlash);
+      setChecked(collisionDebrisEl, s.collisionDebris);
       setChecked(soundEnabledEl, s.soundEnabled);
       setChecked(layer32AoEl, s.layer32AO);
       setChecked(trafficHeadlightsEl, s.trafficHeadlights);

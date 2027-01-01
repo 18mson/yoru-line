@@ -7,7 +7,7 @@ type BoolToggleKey =
   | 'layer31Mesh' | 'layer32ContactShadow' | 'layer32AO' | 'layer33Materials'
   | 'playerDrops' | 'layer34Lighting' | 'layer35Reflection' | 'layer36MotionBlur'
   | 'layer37TAA' | 'layer37Bloom' | 'layer37Rain' | 'layer37Grade'
-  | 'trafficHeadlights';
+  | 'trafficHeadlights' | 'collisionDebris';
 
 export interface UiState {
   tuning: Tuning;
@@ -42,6 +42,8 @@ export interface UiState {
   /** true = pemain bisa menembus NPC tanpa tabrakan (default false = solid). */
   npcPassThrough: boolean;
   trafficHeadlights: boolean;
+  /** Fase 6.4: serpihan kaca/plastik + asap/uap tabrakan (asap mati di preset Low). */
+  collisionDebris: boolean;
   expCamStreak: boolean;
   expCamDist: number;
   expCamHeight: number;
@@ -70,6 +72,7 @@ export interface UiState {
   toggleLayer37Rain: () => void;
   toggleLayer37Grade: () => void;
   toggleTrafficHeadlights: () => void;
+  toggleCollisionDebris: () => void;
   setNpcPassThrough: (enabled: boolean) => void;
   setRoadOpts: (patch: { roadSpline?: boolean; roadSeed?: number; roadStraight?: boolean; roadStartS?: number }) => void;
   setTrafficDensity: (patch: { trafficSame?: number; trafficOpp?: number }) => void;
@@ -115,6 +118,7 @@ export const uiStore = createStore<UiState>((set) => {
     trafficOpp: 4,
     npcPassThrough: false,
     trafficHeadlights: true,
+    collisionDebris: true,
     expCamStreak: true,
     expCamDist: 4.3,
     expCamHeight: 1.45,
@@ -153,6 +157,7 @@ export const uiStore = createStore<UiState>((set) => {
     toggleLayer37Rain: toggle('layer37Rain'),
     toggleLayer37Grade: toggle('layer37Grade'),
     toggleTrafficHeadlights: toggle('trafficHeadlights'),
+    toggleCollisionDebris: toggle('collisionDebris'),
     setNpcPassThrough: (npcPassThrough) => set({ npcPassThrough }),
     setRoadOpts: (patch) => set(patch),
     setTrafficDensity: (patch) => set(patch),
