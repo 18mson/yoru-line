@@ -69,6 +69,38 @@ describe('toggle kerusakan visual (Fase 6.6)', () => {
   });
 });
 
+describe('preset dan pilihan manual pemain', () => {
+  it('ganti preset tidak menimpa motion blur/bloom/hujan yang sudah diubah manual', () => {
+    const s = uiStore.getState();
+    try {
+      s.setPreset('low');
+      expect(uiStore.getState().motionBlur).toBe(false);
+      expect(uiStore.getState().bloom).toBe(false);
+      expect(uiStore.getState().rain).toBe(false);
+      uiStore.getState().toggleBloom();
+      expect(uiStore.getState().bloom).toBe(true);
+      expect(uiStore.getState().manualOverrides.bloom).toBe(true);
+      uiStore.getState().setPreset('high');
+      expect(uiStore.getState().motionBlur).toBe(true);
+      expect(uiStore.getState().bloom).toBe(true);
+      expect(uiStore.getState().rain).toBe(true);
+      uiStore.getState().toggleRain();
+      uiStore.getState().setPreset('medium');
+      expect(uiStore.getState().motionBlur).toBe(false);
+      expect(uiStore.getState().bloom).toBe(true);
+      expect(uiStore.getState().rain).toBe(false);
+    } finally {
+      uiStore.setState({
+        preset: 'high',
+        motionBlur: true,
+        bloom: true,
+        rain: true,
+        manualOverrides: { motionBlur: false, bloom: false, rain: false },
+      });
+    }
+  });
+});
+
 describe('toggle feedback tabrakan (Fase 6.2)', () => {
   it('shake dan flash default nyala dan bisa dimatikan terpisah', () => {
     expect(uiStore.getState().cameraShake).toBe(true);

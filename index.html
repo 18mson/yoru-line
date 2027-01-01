@@ -12,8 +12,11 @@ canvas{display:block}
 #hud{left:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));min-width:190px}
 #spd{font:700 52px/1 system-ui;font-variant-numeric:tabular-nums;color:var(--amber)}
 #rpmbar{height:6px;background:#2a3846;margin-top:6px}#rpm{height:6px;width:0;background:var(--amber)}
-#tune{right:12px;top:calc(12px + env(safe-area-inset-top,0px));width:236px;max-height:75%;overflow-x:hidden;overflow-y:auto;box-sizing:border-box}
-#tune label{display:block;margin-top:8px;max-width:100%}#tune input[type=range]{width:100%;accent-color:var(--amber);box-sizing:border-box}#tune input[type=file]{width:100%;max-width:100%;box-sizing:border-box}#info{overflow-wrap:anywhere}
+#panels{position:fixed;right:12px;top:calc(12px + env(safe-area-inset-top,0px));width:236px;max-height:75%;display:flex;flex-direction:column;gap:8px;overflow-x:hidden;overflow-y:auto;box-sizing:border-box;pointer-events:none;z-index:6}
+#panels details{pointer-events:auto;flex:0 0 auto}
+#panels .box{position:static;width:auto;max-height:none;overflow:visible;box-sizing:border-box}
+#panels label{display:block;margin-top:8px;max-width:100%}#panels input[type=range]{width:100%;accent-color:var(--amber);box-sizing:border-box}#panels input[type=file]{width:100%;max-width:100%;box-sizing:border-box}#info{overflow-wrap:anywhere}
+#dev[hidden]{display:none}
 #help{left:12px;top:calc(12px + env(safe-area-inset-top,0px));max-width:260px;font-size:12px}
 #debug{right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));font:12px/1.5 ui-monospace,monospace;white-space:pre;min-width:260px}
 #runHud{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);display:flex;align-items:flex-end;gap:18px;background:var(--panel);border-radius:6px;padding:10px 16px;pointer-events:none;font-variant-numeric:tabular-nums;z-index:5}
@@ -84,60 +87,9 @@ summary{cursor:pointer}
   </div>
 </div>
 <details class="box" id="help" open><summary>Yoru Line · Kontrol</summary>
-Klik layar dulu (menyalakan suara). W/S gas dan rem, A/D belok, Spasi rem tangan, Q/E turun/naik gigi (Q saat berhenti untuk mundur), C ganti kamera, R reset, F3 overlay debug. Gamepad: stik kiri, RT gas, LT rem, A rem tangan.</details>
-<details class="box" id="tune"><summary>Tuning</summary>
-<label>Grip ban <input type="range" id="grip" min="0.6" max="1.8" step="0.05" value="1.1"></label>
-<label>Tenaga <input type="range" id="power" min="0.5" max="2" step="0.05" value="1"></label>
-<label>Rem depan <input type="range" id="bias" min="0.45" max="0.8" step="0.01" value="0.62"></label>
-<label><input type="checkbox" id="abs" checked> ABS</label>
-<label><input type="checkbox" id="tc" checked> Traction control</label>
-<label><input type="checkbox" id="auto" checked> Transmisi otomatis</label>
-<label><input type="checkbox" id="cameraShake" checked> Getaran kamera</label>
-<label><input type="checkbox" id="cameraFlash" checked> Kilatan tabrakan</label>
-<label><input type="checkbox" id="collisionDebris" checked> 6.4 Serpihan &amp; asap tabrakan</label>
-<label><input type="checkbox" id="soundEnabled" checked> Suara mesin &amp; efek</label>
-<label>Volume suara (<span id="soundVolVal">70</span>) <input type="range" id="soundVol" min="0" max="100" step="5" value="70"></label>
-<label><input type="checkbox" id="layer31" checked> Lapisan 3.1 Mesh (Clay)</label>
-<label><input type="checkbox" id="layer32Shd" checked> 3.2 Contact Shadow</label>
-<label><input type="checkbox" id="layer32Ao" checked> 3.2 Ambient Occlusion <button type="button" id="benchAo" style="margin-left:4px;font-size:11px">Ukur pecahan</button></label>
-<label><input type="checkbox" id="layer33" checked> 3.3 Materials (PBR)</label>
-<label><input type="checkbox" id="playerDrops" checked> 5.3 Tetesan air di cat &amp; kaca</label>
-<label><input type="checkbox" id="layer34" checked> 3.4 Langit &amp; Cahaya <button type="button" id="bench34" style="margin-left:4px;font-size:11px">Ukur pecahan</button></label>
-<div style="padding-left:14px;font-size:12px">
-  <label><input type="checkbox" id="trafficHeadlights" checked> Lampu depan NPC</label>
-  <label>Intensitas PJU (<span id="pjuIntVal">70</span>) <input type="range" id="pjuInt" min="20" max="120" step="5" value="70"></label>
-  <label>Bloom (<span id="bloomStrVal">0.02</span>) <input type="range" id="bloomStr" min="0" max="0.6" step="0.02" value="0.02"></label>
-  <label>Ambang Bloom (<span id="bloomThrVal">1.0</span>) <input type="range" id="bloomThr" min="1.0" max="4.0" step="0.1" value="1.0"></label>
-  <label>Pantulan IBL bodi (<span id="bodyEnvVal">1.55</span>) <input type="range" id="bodyEnv" min="0" max="4" step="0.05" value="1.55"></label>
-</div>
-<label><input type="checkbox" id="layer35" checked> 3.5 Refleksi <button type="button" id="bench35" style="margin-left:4px;font-size:11px">Ukur</button></label>
-<label><input type="checkbox" id="layer36"> 3.6 Motion Blur <button type="button" id="bench36" style="margin-left:4px;font-size:11px">Ukur</button></label>
-<div style="padding-left:14px;font-size:12px">
-  <b>3.7 Gambar akhir</b> <button type="button" id="bench37" style="font-size:11px">Ukur off/on</button>
-  <label><input type="checkbox" id="layer37TAA" checked> TAA (High)</label>
-  <label><input type="checkbox" id="layer37Bloom" checked> Bloom</label>
-  <label><input type="checkbox" id="layer37Rain" checked> Hujan &amp; cipratan ban</label>
-  <label><input type="checkbox" id="layer37Grade" checked> Tone mapping &amp; color grading</label>
-</div>
-<label><input type="checkbox" id="roadSpline" checked> 4.2 Jalan Spline</label>
-<div style="padding-left:14px;font-size:12px">
-  <label>Seed jalan <input type="number" id="roadSeed" value="2026" style="width:90px;background:#182635;color:var(--ink);border:1px solid #2b3e52;border-radius:4px;padding:2px 4px"></label>
-  <label><input type="checkbox" id="roadStraight"> Lurus saja</label>
-  <label>Mulai (m) <input type="number" id="roadStartS" value="0" step="5000" min="0" style="width:76px;background:#182635;color:var(--ink);border:1px solid #2b3e52;border-radius:4px;padding:2px 4px"> <button type="button" id="roadJump20k" style="font-size:11px">20 km</button></label>
-</div>
-<label>Traffic searah (<span id="trafficSameVal">14</span>) <input type="range" id="trafficSame" min="0" max="40" step="2" value="14"></label>
-<label>Traffic lawan arah (<span id="trafficOppVal">4</span>) <input type="range" id="trafficOpp" min="0" max="16" step="1" value="4"></label>
-<label><input type="checkbox" id="npcPassThrough"> Tembus NPC (tanpa tabrakan)</label>
-<label><input type="checkbox" id="npcWreck" checked> 6.5 NPC terpental &amp; hazard saat ditabrak</label>
-<label><input type="checkbox" id="collisionDamage" checked> 6.6 Lampu pecah &amp; decal gores benturan</label>
-<label><input type="checkbox" id="expCamStreak" checked> Percobaan: Kamera &amp; Garis Lampu</label>
-<div style="padding-left:14px;font-size:12px">
-  <label>Jarak kamera <input type="range" id="expCamDist" min="3.0" max="7.5" step="0.1" value="4.3"></label>
-  <label>Tinggi kamera <input type="range" id="expCamHeight" min="0.9" max="2.5" step="0.05" value="1.45"></label>
-  <label>FOV kamera <input type="range" id="expCamFov" min="55" max="95" step="1" value="75"></label>
-  <label>Panjang garis <input type="range" id="expStreakLen" min="2" max="20" step="0.5" value="4.5"></label>
-  <label>Intensitas garis <input type="range" id="expStreakInt" min="0.2" max="3.0" step="0.05" value="0.55"></label>
-</div>
+Klik layar dulu (menyalakan suara). W/S gas dan rem, A/D belok, Spasi rem tangan, Q/E turun/naik gigi (Q saat berhenti untuk mundur), C ganti kamera, J/L tahan kamera samping, R reset, F3 overlay debug, H sembunyikan panel. Gamepad: stik kiri, RT gas, LT rem, A rem tangan.</details>
+<div id="panels">
+<details class="box" id="tune"><summary>Pengaturan</summary>
 <label>Preset grafik
   <select id="preset" style="width:100%;margin-top:2px;background:#182635;color:var(--ink);border:1px solid #2b3e52;border-radius:4px;padding:3px">
     <option value="low">Low</option>
@@ -145,11 +97,60 @@ Klik layar dulu (menyalakan suara). W/S gas dan rem, A/D belok, Spasi rem tangan
     <option value="high" selected>High</option>
   </select>
 </label>
+<label><input type="checkbox" id="motionBlur"> Motion blur</label>
+<label><input type="checkbox" id="bloom" checked> Bloom</label>
+<label><input type="checkbox" id="rain" checked> Hujan &amp; cipratan ban</label>
+<label><input type="checkbox" id="cameraShake" checked> Guncangan kamera</label>
+<label><input type="checkbox" id="soundEnabled" checked> Suara mesin &amp; efek</label>
+<label>Volume suara (<span id="soundVolVal">70</span>) <input type="range" id="soundVol" min="0" max="100" step="5" value="70"></label>
+<label>Traffic searah (<span id="trafficSameVal">14</span>) <input type="range" id="trafficSame" min="0" max="40" step="2" value="14"></label>
+<label>Traffic lawan arah (<span id="trafficOppVal">4</span>) <input type="range" id="trafficOpp" min="0" max="16" step="1" value="4"></label>
+<div style="margin-top:8px;font-size:11px;opacity:.8">Kredit: <a href="https://sketchfab.com/3d-models/generic-passenger-car-pack-20f9af9b8a404d5cb022ac6fe87f21f5" target="_blank" rel="noopener" style="color:var(--amber)">Generic passenger car pack</a> oleh Comrade1280 (CC BY 4.0, model diubah) · <a href="https://sketchfab.com/3d-models/car-2f00a5cb6263445cbee828fabd7e0632" target="_blank" rel="noopener" style="color:var(--amber)">Car</a> oleh Tech developers (CC BY 4.0, diubah) · <a href="/audio/CREDITS.md" target="_blank" rel="noopener" style="color:var(--amber)">Audio CC0</a></div>
+</details>
+<details class="box" id="dev" hidden><summary>DEV</summary>
+<b>Mobil</b>
+<label>Grip ban <input type="range" id="grip" min="0.6" max="1.8" step="0.05" value="1.1"></label>
+<label>Tenaga <input type="range" id="power" min="0.5" max="2" step="0.05" value="1"></label>
+<label>Rem depan <input type="range" id="bias" min="0.45" max="0.8" step="0.01" value="0.62"></label>
+<label><input type="checkbox" id="abs" checked> ABS</label>
+<label><input type="checkbox" id="tc" checked> Traction control</label>
+<label><input type="checkbox" id="auto" checked> Transmisi otomatis</label>
+<b>Lampu</b>
+<label><input type="checkbox" id="trafficHeadlights" checked> Lampu depan NPC</label>
+<label>Intensitas PJU (<span id="pjuIntVal">70</span>) <input type="range" id="pjuInt" min="20" max="120" step="5" value="70"></label>
+<b>Grafis</b>
+<label>Bloom (<span id="bloomStrVal">0.02</span>) <input type="range" id="bloomStr" min="0" max="0.6" step="0.02" value="0.02"></label>
+<label>Ambang Bloom (<span id="bloomThrVal">1.0</span>) <input type="range" id="bloomThr" min="1.0" max="4.0" step="0.1" value="1.0"></label>
+<label>Pantulan IBL bodi (<span id="bodyEnvVal">1.55</span>) <input type="range" id="bodyEnv" min="0" max="4" step="0.05" value="1.55"></label>
+<b>Kamera eksperimen</b>
+<label><input type="checkbox" id="expCamStreak" checked> Percobaan: kamera &amp; garis lampu</label>
+<div style="padding-left:14px;font-size:12px">
+  <label>Jarak kamera <input type="range" id="expCamDist" min="3.0" max="7.5" step="0.1" value="4.3"></label>
+  <label>Tinggi kamera <input type="range" id="expCamHeight" min="0.9" max="2.5" step="0.05" value="1.45"></label>
+  <label>FOV kamera <input type="range" id="expCamFov" min="55" max="95" step="1" value="75"></label>
+  <label>Panjang garis <input type="range" id="expStreakLen" min="2" max="20" step="0.5" value="4.5"></label>
+  <label>Intensitas garis <input type="range" id="expStreakInt" min="0.2" max="3.0" step="0.05" value="0.55"></label>
+</div>
+<b>Jalan</b>
+<label><input type="checkbox" id="roadSpline" checked> Jalan spline</label>
+<div style="padding-left:14px;font-size:12px">
+  <label>Seed jalan <input type="number" id="roadSeed" value="2026" style="width:90px;background:#182635;color:var(--ink);border:1px solid #2b3e52;border-radius:4px;padding:2px 4px"></label>
+  <label><input type="checkbox" id="roadStraight"> Lurus saja</label>
+  <label>Mulai (m) <input type="number" id="roadStartS" value="0" step="5000" min="0" style="width:76px;background:#182635;color:var(--ink);border:1px solid #2b3e52;border-radius:4px;padding:2px 4px"> <button type="button" id="roadJump20k" style="font-size:11px">20 km</button></label>
+</div>
+<b>Efek</b>
+<label><input type="checkbox" id="cameraFlash" checked> Kilatan tabrakan</label>
+<label><input type="checkbox" id="playerDrops" checked> Tetesan air di cat &amp; kaca</label>
+<label><input type="checkbox" id="collisionDebris" checked> Serpihan &amp; asap tabrakan</label>
+<label><input type="checkbox" id="npcWreck" checked> NPC terpental &amp; hazard saat ditabrak</label>
+<label><input type="checkbox" id="collisionDamage" checked> Lampu pecah &amp; decal gores benturan</label>
+<label><input type="checkbox" id="npcPassThrough"> Tembus NPC (tanpa tabrakan)</label>
+<div style="margin-top:8px">Backend: <b id="backendName">...</b> <button type="button" id="toggleBackend"></button></div>
 <label>Model mobil (.glb)<input type="file" id="file" accept=".glb"></label>
 <div id="info"></div>
-<div style="margin-top:8px">Backend: <b id="backendName">...</b> <button type="button" id="toggleBackend"></button></div>
-<div style="margin-top:8px;font-size:11px;opacity:.8"><a href="/preview.html" style="color:var(--amber)">Pratinjau 10 mobil</a> · Kredit: <a href="https://sketchfab.com/3d-models/generic-passenger-car-pack-20f9af9b8a404d5cb022ac6fe87f21f5" target="_blank" rel="noopener" style="color:var(--amber)">Generic passenger car pack</a> oleh Comrade1280 (CC BY 4.0, model diubah) · <a href="https://sketchfab.com/3d-models/car-2f00a5cb6263445cbee828fabd7e0632" target="_blank" rel="noopener" style="color:var(--amber)">Car</a> oleh Tech developers (CC BY 4.0, diubah) · <a href="/audio/CREDITS.md" target="_blank" rel="noopener" style="color:var(--amber)">Audio CC0</a></div>
+<div style="margin-top:8px;font-size:11px;opacity:.8"><a href="/preview.html" style="color:var(--amber)">Pratinjau 10 mobil</a></div>
 </details>
+</div>
 <div class="box" id="hud"><div id="spd">0</div>km/jam, gigi <b id="gear">1</b><div id="rpmbar"><div id="rpm"></div></div></div>
 <div id="runHud">
   <div><span class="rhLabel">Skor</span><div id="score">0</div></div>

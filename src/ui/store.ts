@@ -1,13 +1,18 @@
 import { createStore } from 'zustand/vanilla';
 import { DEFAULT_TUNING, type Tuning } from '../physics/car';
-import { presetFeatures, type GraphicsPreset } from '../render/presets';
+import type { GraphicsPreset } from '../render/presets';
+import {
+  applyPresetFeatures,
+  parsePlayerSettings,
+  serializePlayerSettings,
+  SETTINGS_STORAGE_KEY,
+  type PlayerSettings,
+} from './settings';
 
 type BoolToggleKey =
   | 'cameraShake' | 'cameraFlash' | 'soundEnabled' | 'debugVisible'
-  | 'layer31Mesh' | 'layer32ContactShadow' | 'layer32AO' | 'layer33Materials'
-  | 'playerDrops' | 'layer34Lighting' | 'layer35Reflection' | 'layer36MotionBlur'
-  | 'layer37TAA' | 'layer37Bloom' | 'layer37Rain' | 'layer37Grade'
-  | 'trafficHeadlights' | 'collisionDebris';
+  | 'motionBlur' | 'bloom' | 'rain'
+  | 'playerDrops' | 'trafficHeadlights' | 'collisionDebris';
 
 export interface UiState {
   tuning: Tuning;
@@ -20,19 +25,12 @@ export interface UiState {
   soundVolume: number;
   debugVisible: boolean;
   preset: GraphicsPreset;
-  layer31Mesh: boolean;
-  layer32ContactShadow: boolean;
-  layer32AO: boolean;
-  layer33Materials: boolean;
+  motionBlur: boolean;
+  bloom: boolean;
+  rain: boolean;
+  manualOverrides: { motionBlur: boolean; bloom: boolean; rain: boolean };
   /** Fase 5.3: tetesan air (normal map) di cat & kaca mobil pemain. */
   playerDrops: boolean;
-  layer34Lighting: boolean;
-  layer35Reflection: boolean;
-  layer36MotionBlur: boolean;
-  layer37TAA: boolean;
-  layer37Bloom: boolean;
-  layer37Rain: boolean;
-  layer37Grade: boolean;
   roadSpline: boolean;
   roadSeed: number;
   roadStraight: boolean;
@@ -63,18 +61,10 @@ export interface UiState {
   setSoundVolume: (volume: number) => void;
   toggleDebug: () => void;
   setPreset: (preset: GraphicsPreset) => void;
-  toggleLayer31: () => void;
-  toggleContactShadow: () => void;
-  toggleAO: () => void;
-  toggleLayer33: () => void;
+  toggleMotionBlur: () => void;
+  toggleBloom: () => void;
+  toggleRain: () => void;
   togglePlayerDrops: () => void;
-  toggleLayer34: () => void;
-  toggleLayer35: () => void;
-  toggleLayer36: () => void;
-  toggleLayer37TAA: () => void;
-  toggleLayer37Bloom: () => void;
-  toggleLayer37Rain: () => void;
-  toggleLayer37Grade: () => void;
   toggleTrafficHeadlights: () => void;
   toggleCollisionDebris: () => void;
   setNpcPassThrough: (enabled: boolean) => void;
@@ -86,6 +76,54 @@ export interface UiState {
   setAssetInfo: (s: string) => void;
 }
 
+function loadPlayerSettings(): PlayerSettings {
+  try {
+    if (typeof localStorage === 'undefined') return parsePlayerSettings(null);
+    return parsePlayerSettings(localStorage.getItem(SETTINGS_STORAGE_KEY));
+  } catch {
+    return parsePlayerSettings(null);
+  }
+}
+
+function extractPlayerSettings(s: UiState): PlayerSettings {
+  return {
+    preset: s.preset,
+    motionBlur: s.motionBlur,
+    bloom: s.bloom,
+    rain: s.rain,
+    cameraShake: s.cameraShake,
+    soundEnabled: s.soundEnabled,
+    soundVolume: s.soundVolume,
+    trafficSame: s.trafficSame,
+    trafficOpp: s.trafficOpp,
+    manualOverrides: { ...s.manualOverrides },
+  };
+}
+
+function savePlayerSettings(settings: PlayerSettings): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(SETTINGS_STORAGE_KEY, serializePlayerSettings(settings));
+  } catch {
+    // localStorage tidak tersedia / kuota penuh: pengaturan tetap jalan di sesi ini.
+  }
+}
+
+function samePlayerSettings(a: PlayerSettings, b: PlayerSettings): boolean {
+  return a.preset === b.preset
+    && a.motionBlur === b.motionBlur
+    && a.bloom === b.bloom
+    && a.rain === b.rain
+    && a.cameraShake === b.cameraShake
+    && a.soundEnabled === b.soundEnabled
+    && a.soundVolume === b.soundVolume
+    && a.trafficSame === b.trafficSame
+    && a.trafficOpp === b.trafficOpp
+    && a.manualOverrides.motionBlur === b.manualOverrides.motionBlur
+    && a.manualOverrides.bloom === b.manualOverrides.bloom
+    && a.manualOverrides.rain === b.manualOverrides.rain;
+}
+
 export const uiStore = createStore<UiState>((set) => {
   const toggle = (key: BoolToggleKey) => (): void => {
     set((s) => {
@@ -94,34 +132,28 @@ export const uiStore = createStore<UiState>((set) => {
       return patch;
     });
   };
+  const stored = loadPlayerSettings();
 
   return {
     tuning: { ...DEFAULT_TUNING },
     cameraMode: 0,
-    cameraShake: true,
+    cameraShake: stored.cameraShake,
     cameraFlash: true,
-    soundEnabled: true,
-    soundVolume: 0.7,
+    soundEnabled: stored.soundEnabled,
+    soundVolume: stored.soundVolume,
     debugVisible: false,
-    preset: 'high',
-    layer31Mesh: true,
-    layer32ContactShadow: true,
-    layer32AO: true,
-    layer33Materials: true,
+    preset: stored.preset,
+    motionBlur: stored.motionBlur,
+    bloom: stored.bloom,
+    rain: stored.rain,
+    manualOverrides: { ...stored.manualOverrides },
     playerDrops: true,
-    layer34Lighting: true,
-    layer35Reflection: true,
-    layer36MotionBlur: true,
-    layer37TAA: true,
-    layer37Bloom: true,
-    layer37Rain: true,
-    layer37Grade: true,
     roadSpline: true,
     roadSeed: 2026,
     roadStraight: false,
     roadStartS: 0,
-    trafficSame: 14,
-    trafficOpp: 4,
+    trafficSame: stored.trafficSame,
+    trafficOpp: stored.trafficOpp,
     npcPassThrough: false,
     npcWreck: true,
     collisionDamage: true,
@@ -141,29 +173,23 @@ export const uiStore = createStore<UiState>((set) => {
     toggleSound: toggle('soundEnabled'),
     setSoundVolume: (volume) => set({ soundVolume: Math.max(0, Math.min(1, volume)) }),
     toggleDebug: toggle('debugVisible'),
-    setPreset: (preset) => {
-      const f = presetFeatures(preset);
-      set({
-        preset,
-        layer36MotionBlur: f.motionBlur,
-        layer37TAA: f.taa,
-        layer37Bloom: f.bloom,
-        layer37Rain: f.rain,
-        layer37Grade: f.grade,
-      });
-    },
-    toggleLayer31: toggle('layer31Mesh'),
-    toggleContactShadow: toggle('layer32ContactShadow'),
-    toggleAO: toggle('layer32AO'),
-    toggleLayer33: toggle('layer33Materials'),
+    setPreset: (preset) => set((s) => ({
+      preset,
+      ...applyPresetFeatures(preset, s, s.manualOverrides),
+    })),
+    toggleMotionBlur: () => set((s) => ({
+      motionBlur: !s.motionBlur,
+      manualOverrides: { ...s.manualOverrides, motionBlur: true },
+    })),
+    toggleBloom: () => set((s) => ({
+      bloom: !s.bloom,
+      manualOverrides: { ...s.manualOverrides, bloom: true },
+    })),
+    toggleRain: () => set((s) => ({
+      rain: !s.rain,
+      manualOverrides: { ...s.manualOverrides, rain: true },
+    })),
     togglePlayerDrops: toggle('playerDrops'),
-    toggleLayer34: toggle('layer34Lighting'),
-    toggleLayer35: toggle('layer35Reflection'),
-    toggleLayer36: toggle('layer36MotionBlur'),
-    toggleLayer37TAA: toggle('layer37TAA'),
-    toggleLayer37Bloom: toggle('layer37Bloom'),
-    toggleLayer37Rain: toggle('layer37Rain'),
-    toggleLayer37Grade: toggle('layer37Grade'),
     toggleTrafficHeadlights: toggle('trafficHeadlights'),
     toggleCollisionDebris: toggle('collisionDebris'),
     setNpcPassThrough: (npcPassThrough) => set({ npcPassThrough }),
@@ -174,4 +200,10 @@ export const uiStore = createStore<UiState>((set) => {
     setExpOpts: (patch) => set(patch),
     setAssetInfo: (assetInfo) => set({ assetInfo }),
   };
+});
+
+uiStore.subscribe((s, prev) => {
+  const next = extractPlayerSettings(s);
+  const before = extractPlayerSettings(prev);
+  if (!samePlayerSettings(next, before)) savePlayerSettings(next);
 });

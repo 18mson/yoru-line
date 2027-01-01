@@ -7,7 +7,7 @@ import { smoothDynamicShadow, type DynamicShadowState } from '../render/dynamicS
 import { DEFAULT_BODY_ENV_INTENSITY, setPlayerBodyEnvIntensity, upgradeCarMaterials } from '../render/carMaterials';
 import { playerHeadlightIntensity, setPlayerLampMask } from '../render/materialUniforms';
 import { LAMP_FRONT_LEFT, LAMP_FRONT_RIGHT, LAMP_REAR_LEFT, LAMP_REAR_RIGHT, lampWorks } from '../traffic/lampDamage';
-import { applyClayOverride, type Slice31World } from '../render/slice31';
+import type { Slice31World } from '../render/slice31';
 import { composeWheelPose } from '../render/wheelPose';
 import { uiStore } from '../ui/store';
 
@@ -34,7 +34,6 @@ export class PlayerRig {
   private dynShadowState: DynamicShadowState = { localX: 0, localZ: 0, scaleX: 1, scaleZ: 1, opacity: 0 };
   private model: LoadedCar | null = null;
   private bodyEnvIntensity = DEFAULT_BODY_ENV_INTENSITY;
-  private lightsOn = true;
   private lampMask = 0;
   private rearBounceBase = 0;
   private readonly wheelBase: THREE.Quaternion[] = [];
@@ -53,16 +52,14 @@ export class PlayerRig {
     this.car.add(this.castShadow, this.contactShadow);
     scene.add(this.car);
 
-    const initialLighting = uiStore.getState().layer34Lighting;
-    this.lightsOn = initialLighting;
-    this.head = new THREE.SpotLight(0xfff2dc, initialLighting ? PLAYER_HEADLIGHT_INTENSITY : 0, 95, 0.34, 0.5, 1.3);
+    this.head = new THREE.SpotLight(0xfff2dc, PLAYER_HEADLIGHT_INTENSITY, 95, 0.34, 0.5, 1.3);
     this.head.position.set(0, 0.5, 1.72);
     this.head.target.position.set(0, -1.25, 14);
-    this.rearBounceL = new THREE.PointLight(0xff1a0a, initialLighting ? 0.5 : 0, 3.5, 2.0);
+    this.rearBounceL = new THREE.PointLight(0xff1a0a, 0.5, 3.5, 2.0);
     this.rearBounceL.position.set(-0.60, 0.62, -1.90);
-    this.rearBounceR = new THREE.PointLight(0xff1a0a, initialLighting ? 0.5 : 0, 3.5, 2.0);
+    this.rearBounceR = new THREE.PointLight(0xff1a0a, 0.5, 3.5, 2.0);
     this.rearBounceR.position.set(0.60, 0.62, -1.90);
-    playerHeadlightIntensity.value = initialLighting ? 1 : 0;
+    playerHeadlightIntensity.value = 1;
     this.car.add(this.head, this.head.target, this.rearBounceL, this.rearBounceR);
   }
 
@@ -70,9 +67,8 @@ export class PlayerRig {
     if (this.model) this.body.remove(this.model.root);
     this.model = m;
     upgradeCarMaterials(m.root, true, this.world.taillightIntensity, this.bodyEnvIntensity, this.world.brakeLightIntensity);
-    applyClayOverride(m.root, !uiStore.getState().layer33Materials);
     this.body.add(m.root);
-    this.world.setMaterialsEnabled(uiStore.getState().layer33Materials, m.root);
+    this.world.setMaterialsEnabled(true, m.root);
     this.wheelBase.length = 0;
     m.wheels.forEach((w) => this.wheelBase.push(w.quaternion.clone()));
     uiStore.getState().setAssetInfo(m.message);
@@ -115,11 +111,8 @@ export class PlayerRig {
     roadY: number,
     z: number,
     psi: number,
-    trafficHeadlightsOn: boolean,
-    lightingEnabled: boolean,
-    contactShadowVisible: boolean,
   ): void {
-    const target = this.world.getDynamicShadowTarget(x, roadY, z, psi, trafficHeadlightsOn, lightingEnabled);
+    const target = this.world.getDynamicShadowTarget(x, roadY, z, psi, true, true);
     this.dynShadowState = smoothDynamicShadow(this.dynShadowState, target, dt);
     this.castShadow.position.set(
       this.dynShadowState.localX,
@@ -128,19 +121,7 @@ export class PlayerRig {
     );
     this.castShadow.scale.set(this.dynShadowState.scaleX, 1, this.dynShadowState.scaleZ);
     (this.castShadow.material as THREE.MeshBasicMaterial).opacity = this.dynShadowState.opacity;
-    this.castShadow.visible = contactShadowVisible && this.dynShadowState.opacity > 0.005;
-  }
-
-  setContactShadowEnabled(visible: boolean): void {
-    this.contactShadow.visible = visible;
-    this.castShadow.visible = visible && this.dynShadowState.opacity > 0.005;
-    this.world.setContactShadowVisible(visible);
-  }
-
-  setLightingEnabled(enabled: boolean): void {
-    this.lightsOn = enabled;
-    playerHeadlightIntensity.value = enabled ? 1 : 0;
-    this.applyLampState();
+    this.castShadow.visible = this.dynShadowState.opacity > 0.005;
   }
 
   /** Fase 6.6: matikan lampu per sudut yang pecah (bitmask sama dengan lampDamage.ts). */
@@ -153,14 +134,10 @@ export class PlayerRig {
   private applyLampState(): void {
     const front = (lampWorks(this.lampMask, LAMP_FRONT_LEFT) ? 1 : 0)
       + (lampWorks(this.lampMask, LAMP_FRONT_RIGHT) ? 1 : 0);
-    this.head.intensity = this.lightsOn ? PLAYER_HEADLIGHT_INTENSITY * (front / 2) : 0;
+    this.head.intensity = PLAYER_HEADLIGHT_INTENSITY * (front / 2);
     // rearBounceL berada di x = -0.60 (sisi kanan lokal), rearBounceR di +0.60 (kiri).
     this.rearBounceL.intensity = this.rearBounceBase * (lampWorks(this.lampMask, LAMP_REAR_RIGHT) ? 1 : 0);
     this.rearBounceR.intensity = this.rearBounceBase * (lampWorks(this.lampMask, LAMP_REAR_LEFT) ? 1 : 0);
-  }
-
-  setMaterialsEnabled(usePbr: boolean): void {
-    this.world.setMaterialsEnabled(usePbr, this.model?.root);
   }
 
   setBodyEnvIntensity(value: number): void {

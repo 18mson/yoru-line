@@ -21,6 +21,27 @@ export interface Panel {
   sync(state: UiState): void;
 }
 
+type ToggleKey =
+  | 'cameraShake' | 'cameraFlash' | 'soundEnabled' | 'motionBlur' | 'bloom' | 'rain'
+  | 'trafficHeadlights' | 'collisionDebris' | 'playerDrops';
+
+type ToggleAction =
+  | 'toggleCameraShake' | 'toggleCameraFlash' | 'toggleSound' | 'toggleMotionBlur'
+  | 'toggleBloom' | 'toggleRain' | 'toggleTrafficHeadlights' | 'toggleCollisionDebris'
+  | 'togglePlayerDrops';
+
+const TOGGLE_ACTION: Record<ToggleKey, ToggleAction> = {
+  cameraShake: 'toggleCameraShake',
+  cameraFlash: 'toggleCameraFlash',
+  soundEnabled: 'toggleSound',
+  motionBlur: 'toggleMotionBlur',
+  bloom: 'toggleBloom',
+  rain: 'toggleRain',
+  trafficHeadlights: 'toggleTrafficHeadlights',
+  collisionDebris: 'toggleCollisionDebris',
+  playerDrops: 'togglePlayerDrops',
+};
+
 function bindCheckbox(id: string, onChange: () => void): HTMLInputElement {
   const el = $<HTMLInputElement>(id);
   el.addEventListener('change', () => {
@@ -30,29 +51,13 @@ function bindCheckbox(id: string, onChange: () => void): HTMLInputElement {
   return el;
 }
 
-function bindToggle(id: string, key: 'cameraShake' | 'cameraFlash' | 'soundEnabled' | 'layer31Mesh' | 'layer32ContactShadow' | 'layer32AO' | 'layer33Materials' | 'playerDrops' | 'layer34Lighting' | 'layer35Reflection' | 'layer36MotionBlur' | 'layer37TAA' | 'layer37Bloom' | 'layer37Rain' | 'layer37Grade' | 'trafficHeadlights' | 'collisionDebris'): HTMLInputElement {
+function bindToggle(id: string, key: ToggleKey): HTMLInputElement {
   const el = $<HTMLInputElement>(id);
   el.checked = uiStore.getState()[key];
-  return bindCheckbox(id, () => uiStore.getState()[key === 'cameraShake' ? 'toggleCameraShake'
-    : key === 'cameraFlash' ? 'toggleCameraFlash'
-    : key === 'soundEnabled' ? 'toggleSound'
-    : key === 'layer31Mesh' ? 'toggleLayer31'
-    : key === 'layer32ContactShadow' ? 'toggleContactShadow'
-    : key === 'layer32AO' ? 'toggleAO'
-    : key === 'layer33Materials' ? 'toggleLayer33'
-    : key === 'playerDrops' ? 'togglePlayerDrops'
-    : key === 'layer34Lighting' ? 'toggleLayer34'
-    : key === 'layer35Reflection' ? 'toggleLayer35'
-    : key === 'layer36MotionBlur' ? 'toggleLayer36'
-    : key === 'layer37TAA' ? 'toggleLayer37TAA'
-    : key === 'layer37Bloom' ? 'toggleLayer37Bloom'
-    : key === 'layer37Rain' ? 'toggleLayer37Rain'
-    : key === 'layer37Grade' ? 'toggleLayer37Grade'
-    : key === 'trafficHeadlights' ? 'toggleTrafficHeadlights'
-    : 'toggleCollisionDebris']());
+  return bindCheckbox(id, () => uiStore.getState()[TOGGLE_ACTION[key]]());
 }
 
-/** Ikat seluruh kontrol panel Tuning/opsi ke uiStore. */
+/** Ikat seluruh kontrol panel Pengaturan/DEV ke uiStore. */
 export function bindPanel(hooks: PanelHooks): Panel {
   const state = uiStore.getState();
 
@@ -76,6 +81,11 @@ export function bindPanel(hooks: PanelHooks): Panel {
   const cameraFlashEl = bindToggle('cameraFlash', 'cameraFlash');
   const collisionDebrisEl = bindToggle('collisionDebris', 'collisionDebris');
   const soundEnabledEl = bindToggle('soundEnabled', 'soundEnabled');
+  const motionBlurEl = bindToggle('motionBlur', 'motionBlur');
+  const bloomEl = bindToggle('bloom', 'bloom');
+  const rainEl = bindToggle('rain', 'rain');
+  const trafficHeadlightsEl = bindToggle('trafficHeadlights', 'trafficHeadlights');
+  const playerDropsEl = bindToggle('playerDrops', 'playerDrops');
 
   const soundVolEl = $<HTMLInputElement>('soundVol');
   const soundVolValEl = $<HTMLElement>('soundVolVal');
@@ -85,20 +95,6 @@ export function bindPanel(hooks: PanelHooks): Panel {
     soundVolValEl.textContent = soundVolEl.value;
     uiStore.getState().setSoundVolume(+soundVolEl.value / 100);
   });
-
-  bindToggle('layer31', 'layer31Mesh');
-  bindToggle('layer32Shd', 'layer32ContactShadow');
-  const layer32AoEl = bindToggle('layer32Ao', 'layer32AO');
-  bindToggle('layer33', 'layer33Materials');
-  bindToggle('playerDrops', 'playerDrops');
-  bindToggle('layer34', 'layer34Lighting');
-  const trafficHeadlightsEl = bindToggle('trafficHeadlights', 'trafficHeadlights');
-  bindToggle('layer35', 'layer35Reflection');
-  const layer36El = bindToggle('layer36', 'layer36MotionBlur');
-  const layer37TaaEl = bindToggle('layer37TAA', 'layer37TAA');
-  const layer37BloomEl = bindToggle('layer37Bloom', 'layer37Bloom');
-  const layer37RainEl = bindToggle('layer37Rain', 'layer37Rain');
-  const layer37GradeEl = bindToggle('layer37Grade', 'layer37Grade');
 
   const pjuIntEl = $<HTMLInputElement>('pjuInt');
   const bloomStrEl = $<HTMLInputElement>('bloomStr');
@@ -272,13 +268,11 @@ export function bindPanel(hooks: PanelHooks): Panel {
       setChecked(cameraFlashEl, s.cameraFlash);
       setChecked(collisionDebrisEl, s.collisionDebris);
       setChecked(soundEnabledEl, s.soundEnabled);
-      setChecked(layer32AoEl, s.layer32AO);
+      setChecked(motionBlurEl, s.motionBlur);
+      setChecked(bloomEl, s.bloom);
+      setChecked(rainEl, s.rain);
       setChecked(trafficHeadlightsEl, s.trafficHeadlights);
-      setChecked(layer36El, s.layer36MotionBlur);
-      setChecked(layer37TaaEl, s.layer37TAA);
-      setChecked(layer37BloomEl, s.layer37Bloom);
-      setChecked(layer37RainEl, s.layer37Rain);
-      setChecked(layer37GradeEl, s.layer37Grade);
+      setChecked(playerDropsEl, s.playerDrops);
       setChecked(npcPassThroughEl, s.npcPassThrough);
       setChecked(npcWreckEl, s.npcWreck);
       setChecked(collisionDamageEl, s.collisionDamage);

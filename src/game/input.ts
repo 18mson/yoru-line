@@ -7,8 +7,6 @@ export class InputController {
   onReset: () => void = () => {};
   onDebug: () => void = () => {};
   onHideUi: () => void = () => {};
-  onLampRefl: () => void = () => {};
-  onAblation: () => void = () => {};
 
   constructor() {
     addEventListener('keydown', (e) => {
@@ -21,8 +19,6 @@ export class InputController {
         if (e.code === 'KeyR') this.onReset();
         if (e.code === 'F3') this.onDebug();
         if (e.code === 'KeyH') this.onHideUi();
-        if (e.code === 'KeyN') this.onLampRefl();
-        if (e.code === 'KeyB') this.onAblation();
       }
       this.keys[e.code] = true;
     });

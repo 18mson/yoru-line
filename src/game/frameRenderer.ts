@@ -1,0 +1,69 @@
+import { GPUTimer, type WebGPURenderer } from 'three/webgpu';
+import { motionBlurSpeedFactor } from '../render/effectsMath';
+import type { ScenePipeline } from '../render/pipeline';
+import type { ReflectionMode, Slice31World } from '../render/slice31';
+import type { DebugOverlay } from '../ui/debug';
+
+export interface FrameContext {
+  renderer: WebGPURenderer;
+  debug: DebugOverlay;
+  world: Slice31World;
+  pipeline: ScenePipeline;
+  activeReflMode(): ReflectionMode;
+}
+
+export interface FrameSettings {
+  motionBlur: boolean;
+  taa: boolean;
+  bloom: boolean;
+  rain: boolean;
+  grade: boolean;
+}
+
+export interface FrameFlags {
+  mirrorActive: boolean;
+  motionBlurOn: boolean;
+  taaOn: boolean;
+  bloomOn: boolean;
+  rainOn: boolean;
+  gradeOn: boolean;
+}
+
+/** Render frame + timer GPU untuk baris `gpu ms` di overlay F3. */
+export class FrameRenderer {
+  private readonly gpuTimer: GPUTimer;
+
+  constructor(private readonly ctx: FrameContext) {
+    this.gpuTimer = new GPUTimer(ctx.renderer);
+  }
+
+  prepareFrame(state: FrameSettings): FrameFlags {
+    const mirrorActive = this.ctx.activeReflMode() === 'mirror';
+    this.ctx.world.setMirrorDepthOcclusion(mirrorActive);
+    return {
+      mirrorActive,
+      motionBlurOn: state.motionBlur,
+      taaOn: state.taa,
+      bloomOn: state.bloom,
+      rainOn: state.rain,
+      gradeOn: state.grade,
+    };
+  }
+
+  renderFrame(flags: FrameFlags, speedMs: number): void {
+    const motionBlurStrength = motionBlurSpeedFactor(Math.abs(speedMs) * 3.6) * 0.35;
+    this.ctx.renderer.info.reset();
+    this.gpuTimer.begin();
+    this.ctx.pipeline.render({
+      mirrorActive: flags.mirrorActive,
+      motionBlur: flags.motionBlurOn,
+      taa: flags.taaOn,
+      bloom: flags.bloomOn,
+      grade: flags.gradeOn,
+      motionBlurStrength,
+    });
+    void this.gpuTimer.end().then((r) => {
+      this.ctx.debug.recordGpu(r ? r.delta : null);
+    });
+  }
+}

@@ -416,12 +416,8 @@ export interface Slice31World {
   updateLoop: (z: number, x?: number, dt?: number, playerV?: number, timeSec?: number, camX?: number, camZ?: number) => void;
   updatePlayerMirror: (x: number, z: number, psi: number, pitch: number, roll: number, camX?: number, camZ?: number, dt?: number) => MirrorSideState;
   setMaterialsEnabled: (usePbr: boolean, playerModel?: THREE.Object3D | null) => void;
-  setLightingEnabled: (enabled: boolean) => void;
-  setLightingStage: (stage: 'off' | 'sky' | 'pool' | 'full') => void;
-  setBenchOverrides: (opts: { ibl: boolean; pt: boolean; fog: boolean } | null) => void;
   updateLampStreaks: (cam: THREE.Vector3) => void;
   updateLampHalos: (cam: THREE.Vector3) => void;
-  toggleLampStreaks: () => void;
   setReflectionMode: (mode: ReflectionMode) => void;
   setSplineRoad: (enabled: boolean, seed: number, straightOnly: boolean, startS?: number) => void;
   /** State traffic terbaru dari worker (dipakai render instancing). */
@@ -429,7 +425,6 @@ export interface Slice31World {
   setExpStreak: (enabled: boolean, lengthM: number, intensity: number) => void;
   setWorldOrigin: (originX: number, originZ: number) => void;
   projectSpline: (x: number, z: number) => SplineProjection | null;
-  setContactShadowVisible: (visible: boolean) => void;
   setBraking: (braking: boolean) => void;
   setStreetLightIntensity: (val: number) => void;
   setTrafficHeadlightsEnabled: (enabled: boolean) => void;
@@ -483,9 +478,8 @@ export function buildSlice31World(
 
   const pbr = createPbrMaterials();
   let pbrActive = initialUsePbr;
-  let lightingStage: 'off' | 'sky' | 'pool' | 'full' = initialUseLighting ? 'full' : 'off';
+  let lightingStage: 'off' | 'full' = initialUseLighting ? 'full' : 'off';
   let reflMode: ReflectionMode = initialReflMode;
-  let benchOv: { ibl: boolean; pt: boolean; fog: boolean } | null = null;
 
   const layout = createSliceLayout();
   const sliceGroup = new THREE.Group();
@@ -521,10 +515,9 @@ export function buildSlice31World(
   mirrorScene.add(splineRoad.mirrorGroup);
 
   const lampStreaks = new LampStreaks();
-  let lampStreaksOn = true;
   scene.add(lampStreaks.mesh);
 
-  // Fase 2.5: halo sprite di kepala lampu PJU (mengikuti toggle `N` yang sama).
+  // Halo sprite di kepala lampu PJU.
   const lampHalos = new LampHalos();
   scene.add(lampHalos.mesh);
   let lastPlayerZ = 0;
@@ -590,19 +583,18 @@ export function buildSlice31World(
   };
 
   let playerRootRef: THREE.Object3D | null = null;
-  let contactShadowVisible = true;
   let iblPjuLevel = 1;
   const PJU_IBL_MIN = 0.15;
 
   function applyLightingState(): void {
     const isSky = lightingStage !== 'off';
-    const isPool = lightingStage === 'pool' || lightingStage === 'full';
-    const iblOn = isSky && !(benchOv && !benchOv.ibl);
+    const isPool = lightingStage === 'full';
+    const iblOn = isSky;
     if (isSky) {
       scene.background = null;
       scene.backgroundNode = nightBgNode;
       scene.environment = iblOn ? nightIBL : null;
-      scene.fog = benchOv && !benchOv.fog ? null : nightFog;
+      scene.fog = nightFog;
       hemi.color.setHex(0x3a527a);
       hemi.groundColor.setHex(0x0c0e14);
       hemi.intensity = 0.35;
@@ -635,7 +627,7 @@ export function buildSlice31World(
     ]) {
       setStencil(occMat, mirrorStencil, 0);
     }
-    trafficRenderer.setState(pbrActive, mirrorStencil, contactShadowVisible);
+    trafficRenderer.setState(pbrActive, mirrorStencil, true);
     if (playerRootRef) {
       applyOccluderStencil(playerRootRef, mirrorStencil);
       setPlayerBodyEnvMap(playerRootRef, iblOn ? nightIBL : null);
@@ -710,7 +702,7 @@ export function buildSlice31World(
       hemi.intensity = (isSkyNow ? 0.35 : 1.8) * (1 - 0.35 * tunnelBlend);
       key.intensity = (isSkyNow ? 0.12 : 2.0) * (1 - 0.65 * tunnelBlend);
       fill.intensity = (isSkyNow ? 0.08 : 0.9) * (1 - 0.6 * tunnelBlend);
-      const isPoolNow = lightingStage === 'pool' || lightingStage === 'full';
+      const isPoolNow = lightingStage === 'full';
       const poolBase = reflMode === 'off' ? 0.28 : 0.12;
       pbr.roadPoolIntensity.value = pbrActive && isPoolNow
         ? poolBase * (1 + 1.9 * tunnelBlend)
@@ -720,7 +712,7 @@ export function buildSlice31World(
       mirrorChunk1.position.z = chunk1.position.z;
       rollingLights.update(
         z,
-        lightingStage === 'full' && (!benchOv || benchOv.pt),
+        lightingStage === 'full',
         splineEnabled ? splineRoad.currentSpline : undefined,
         splineEnabled ? splineRoad.currentS : undefined,
         playerD,
@@ -729,7 +721,7 @@ export function buildSlice31World(
       bodyPjuPhase.value = playerS;
       bodyPjuLateral.value = Math.abs(playerD - PJU_LIGHT_LATERAL);
       // IBL malam untuk material lain mengikuti terang-redup cahaya PJU di mobil
-      const pjuDriven = lightingStage === 'full' && !benchOv;
+      const pjuDriven = lightingStage === 'full';
       const baseIblLevel = pjuDriven ? PJU_IBL_MIN + (1 - PJU_IBL_MIN) * rollingLights.level : 1;
       const nextIblLevel = baseIblLevel * (1 - 0.4 * tunnelBlend);
       if (Math.abs(nextIblLevel - iblPjuLevel) > 0.0005) {
@@ -813,34 +805,19 @@ export function buildSlice31World(
       if (playerModel) applyClayOverride(playerModel, !usePbr);
       applyLightingState();
     },
-    setLightingEnabled(enabled: boolean) {
-      lightingStage = enabled ? 'full' : 'off';
-      applyLightingState();
-    },
-    setLightingStage(stage: 'off' | 'sky' | 'pool' | 'full') {
-      lightingStage = stage;
-      applyLightingState();
-    },
-    setBenchOverrides(opts: { ibl: boolean; pt: boolean; fog: boolean } | null) {
-      benchOv = opts;
-      applyLightingState();
-    },
     updateLampStreaks(cam: THREE.Vector3) {
-      const show = lampStreaksOn && splineEnabled && pbrActive && lightingStage !== 'off' && reflMode !== 'off' && splineRoad.group.visible;
+      const show = splineEnabled && pbrActive && lightingStage !== 'off' && reflMode !== 'off' && splineRoad.group.visible;
       lampStreaks.mesh.visible = show;
       if (show) lampStreaks.update(splineRoad.currentSpline, splineRoad.currentS, cam);
     },
     updateLampHalos(cam: THREE.Vector3) {
-      const show = lampStreaksOn && pbrActive && lightingStage !== 'off'
+      const show = pbrActive && lightingStage !== 'off'
         && (splineEnabled ? splineRoad.group.visible : sliceGroup.visible);
       lampHalos.mesh.visible = show;
       if (show) {
         if (splineEnabled) lampHalos.updateSpline(splineRoad.currentSpline, splineRoad.currentS, cam);
         else lampHalos.updateStraight(lastPlayerZ, cam);
       }
-    },
-    toggleLampStreaks() {
-      lampStreaksOn = !lampStreaksOn;
     },
     setReflectionMode(mode: ReflectionMode) {
       reflMode = mode;
@@ -961,10 +938,6 @@ export function buildSlice31World(
     },
     projectSpline(x: number, z: number) {
       return splineEnabled ? splineRoad.project(x, z) : null;
-    },
-    setContactShadowVisible(visible: boolean) {
-      contactShadowVisible = visible;
-      trafficRenderer.setState(pbrActive, reflMode === 'mirror' && pbrActive && lightingStage !== 'off', visible);
     },
     setBraking(braking: boolean) {
       const val = braking ? 6.2 : 2.2;

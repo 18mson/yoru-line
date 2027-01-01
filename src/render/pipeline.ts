@@ -7,16 +7,12 @@ import { ssao } from 'three/examples/jsm/tsl/display/SSAONode.js';
 import { bloom } from 'three/examples/jsm/tsl/display/BloomNode.js';
 import { motionBlur } from 'three/examples/jsm/tsl/display/MotionBlur.js';
 import { traa } from 'three/examples/jsm/tsl/display/TRAANode.js';
-import type { GraphicsPreset } from './presets';
 
 export type { GraphicsPreset } from './presets';
 
 export const ROAD_MASK_LAYER = 5;
 
-export type AoStage = 'off' | 'prepass' | 'noblur' | 'full';
-
 export interface RenderOptions {
-  stage: AoStage;
   mirrorActive: boolean;
   motionBlur: boolean;
   taa: boolean;
@@ -28,7 +24,6 @@ export interface RenderOptions {
 
 export interface ScenePipeline {
   render: (opts: RenderOptions) => void;
-  setPreset: (preset: GraphicsPreset) => void;
   setBloom: (strength: number, threshold: number) => void;
   dispose: () => void;
 }
@@ -50,7 +45,7 @@ function createGradeNode(color: THREE.Node<'vec4'>): THREE.Node<'vec4'> {
   return vec4(out, color.a);
 }
 
-/** Pipeline render berbasis RenderPipeline (three r188): AO opsional, mirror, motion blur, TRAA, bloom, grading. */
+/** Pipeline render berbasis RenderPipeline (three r188): AO, mirror, motion blur, TRAA, bloom, grading. */
 export function createScenePipeline(
   renderer: THREE.WebGPURenderer,
   scene: THREE.Scene,
@@ -64,21 +59,10 @@ export function createScenePipeline(
   const cache = new Map<string, CacheEntry>();
   const MAX_CACHE = 4;
 
-  // Pipeline khusus untuk mengukur biaya pre-pass saja tanpa SSAO (dipertahankan dari 3.2).
-  const prePass = pass(scene, camera);
-  prePass.transparent = false;
-  prePass.setMRT(mrt({ output: normalView }));
-  const prePassNormal = prePass.getTextureNode();
-  const scenePassPreOnly = pass(scene, camera);
-  const pipelinePreOnly = new THREE.RenderPipeline(
-    renderer,
-    scenePassPreOnly.add(prePassNormal.mul(0)),
-  );
-
   interface CacheEntry {
     key: string;
     pipeline: THREE.RenderPipeline;
-    aoPass: ReturnType<typeof ssao> | null;
+    aoPass: ReturnType<typeof ssao>;
     bloomPass: ReturnType<typeof bloom> | null;
     taaNode: ReturnType<typeof traa> | null;
     mirrorWeight: THREE.UniformNode<'float', number>;
@@ -89,7 +73,6 @@ export function createScenePipeline(
   }
 
   interface BuildConfig {
-    ao: boolean;
     motionBlur: boolean;
     taa: boolean;
     bloom: boolean;
@@ -103,31 +86,25 @@ export function createScenePipeline(
     const scenePass = pass(scene, camera, passOptions);
     disposeList.push(() => scenePass.renderTarget.dispose());
 
-    let aoPass: ReturnType<typeof ssao> | null = null;
-    let prePassNode: ReturnType<typeof pass> | null = null;
-    if (cfg.ao) {
-      prePassNode = pass(scene, camera, passOptions);
-      prePassNode.transparent = false;
-      prePassNode.setMRT(mrt({ output: normalView }));
-      const prePassNormalNode = prePassNode.getTextureNode();
-      const prePassDepthNode = prePassNode.getTextureNode('depth');
-      aoPass = ssao(prePassDepthNode, prePassNormalNode, camera);
-      aoPass.radius.value = 0.55;
-      aoPass.intensity.value = 1.45;
-      aoPass.bias.value = 0.025;
-      aoPass.blurEnabled = true;
-      aoPass.blurSharpness.value = 4.0;
-      aoPass.resolutionScale = 0.5;
-      aoPass.samples.value = 8;
-      const prePassRef = prePassNode;
-      const aoRef = aoPass;
-      disposeList.push(() => {
-        prePassRef.renderTarget.dispose();
-        aoRef.dispose();
-      });
-      const aoOutput = aoPass.getTextureNode();
-      scenePass.contextNode = builtinAOContext(aoOutput.sample(screenUV).r);
-    }
+    const prePassNode = pass(scene, camera, passOptions);
+    prePassNode.transparent = false;
+    prePassNode.setMRT(mrt({ output: normalView }));
+    const prePassNormalNode = prePassNode.getTextureNode();
+    const prePassDepthNode = prePassNode.getTextureNode('depth');
+    const aoPass = ssao(prePassDepthNode, prePassNormalNode, camera);
+    aoPass.radius.value = 0.55;
+    aoPass.intensity.value = 1.45;
+    aoPass.bias.value = 0.025;
+    aoPass.blurEnabled = true;
+    aoPass.blurSharpness.value = 4.0;
+    aoPass.resolutionScale = 0.5;
+    aoPass.samples.value = 8;
+    disposeList.push(() => {
+      prePassNode.renderTarget.dispose();
+      aoPass.dispose();
+    });
+    const aoOutput = aoPass.getTextureNode();
+    scenePass.contextNode = builtinAOContext(aoOutput.sample(screenUV).r);
 
     const needsVelocity = cfg.motionBlur || cfg.taa;
     if (needsVelocity) {
@@ -142,7 +119,7 @@ export function createScenePipeline(
     // Pass depth khusus dek jalan (layer ROAD_MASK_LAYER) untuk oklusi cermin di jalur AO.
     let maskCamera: THREE.PerspectiveCamera | null = null;
     let applyMask: () => void = () => {};
-    if (cfg.ao && setMirrorDepthMask) {
+    if (setMirrorDepthMask) {
       const mc = camera.clone();
       mc.layers.set(ROAD_MASK_LAYER);
       maskCamera = mc;
@@ -232,7 +209,7 @@ export function createScenePipeline(
         for (const fn of disposeList) fn();
       },
     };
-    if (setMirrorDepthMask && cfg.ao) applyMask();
+    if (setMirrorDepthMask) applyMask();
     return entry;
   }
 
@@ -246,26 +223,7 @@ export function createScenePipeline(
 
   return {
     render(opts: RenderOptions) {
-      if (opts.stage === 'prepass') {
-        pipelinePreOnly.render();
-        return;
-      }
-      const ao = opts.stage === 'full' || opts.stage === 'noblur';
-      const postAny = opts.motionBlur || opts.taa || opts.bloom || opts.grade;
-
-      // Jalur paling murah: tanpa AO dan tanpa efek 3.6/3.7 -> render langsung + cermin stencil.
-      if (!ao && !postAny) {
-        renderer.render(scene, camera);
-        if (opts.mirrorActive) {
-          renderer.autoClear = false;
-          renderer.clearDepth();
-          renderer.render(mirrorScene, camera);
-          renderer.autoClear = true;
-        }
-        return;
-      }
-
-      const key = `${ao ? 1 : 0}${opts.motionBlur ? 1 : 0}${opts.taa ? 1 : 0}${opts.bloom ? 1 : 0}${opts.grade ? 1 : 0}`;
+      const key = `${opts.motionBlur ? 1 : 0}${opts.taa ? 1 : 0}${opts.bloom ? 1 : 0}${opts.grade ? 1 : 0}`;
       let entry = cache.get(key);
       if (!entry) {
         while (cache.size >= MAX_CACHE) {
@@ -274,7 +232,6 @@ export function createScenePipeline(
           evict(oldest);
         }
         entry = buildEntry({
-          ao,
           motionBlur: opts.motionBlur,
           taa: opts.taa,
           bloom: opts.bloom,
@@ -286,9 +243,9 @@ export function createScenePipeline(
 
       if (active !== entry) {
         active = entry;
-        if (ao && setMirrorDepthMask) entry.applyMask();
+        if (setMirrorDepthMask) entry.applyMask();
       }
-      if (entry.aoPass) entry.aoPass.blurEnabled = opts.stage === 'full';
+      entry.aoPass.blurEnabled = true;
       entry.mirrorWeight.value = opts.mirrorActive ? 1.0 : 0.0;
       if (entry.bloomPass) {
         entry.bloomPass.strength.value = bloomStrength;
@@ -306,14 +263,6 @@ export function createScenePipeline(
       }
       entry.pipeline.render();
     },
-    setPreset(_preset: GraphicsPreset) {
-      for (const entry of cache.values()) {
-        if (entry.aoPass) {
-          entry.aoPass.resolutionScale = 0.5;
-          entry.aoPass.samples.value = 8;
-        }
-      }
-    },
     setBloom(strength: number, threshold: number) {
       bloomStrength = strength;
       bloomThreshold = threshold;
@@ -326,9 +275,6 @@ export function createScenePipeline(
     },
     dispose() {
       for (const key of [...cache.keys()]) evict(key);
-      pipelinePreOnly.dispose();
-      prePass.renderTarget.dispose();
-      scenePassPreOnly.renderTarget.dispose();
     },
   };
 }

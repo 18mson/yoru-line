@@ -1,18 +1,18 @@
 import * as THREE from 'three/webgpu';
 import { initAssetLoader } from './assets/loader';
 import { bodySlip } from './physics/car';
-import { Benchmarks } from './game/bench';
 import { CameraRig, type CameraFrameResult } from './game/cameraRig';
 import { CollisionFx } from './game/collisionFx';
+import { FrameRenderer } from './game/frameRenderer';
 import { InputController } from './game/input';
-import { PLAYER_HEADLIGHT_INTENSITY, PlayerRig } from './game/playerRig';
+import { PlayerRig } from './game/playerRig';
 import { PhysicsClient } from './game/physicsClient';
 import { DEFAULT_BODY_ENV_INTENSITY, playerDropsStrength } from './render/carMaterials';
 import { smokeDensityForPreset } from './render/debrisMath';
 import { brokenLampCount } from './traffic/lampDamage';
-import { playerHeadlightIntensity } from './render/materialUniforms';
 import { createScenePipeline } from './render/pipeline';
 import { playerDropletStrength } from './render/rainDroplets';
+import { presetFeatures } from './render/presets';
 import { computePixelRatio, createRenderer } from './render/renderer';
 import { buildSlice31World, type ReflectionMode } from './render/slice31';
 import { OUTER_BARRIER_X } from './road/slice500';
@@ -30,6 +30,8 @@ const BLOOM = { strength: 0.35, threshold: 0.9 };
 const loading = new LoadingScreen();
 
 async function main(): Promise<void> {
+  const devMode = new URLSearchParams(location.search).get('dev') === '1';
+  $('dev').hidden = !devMode;
   loading.set(0.04, 'Menyiapkan renderer…');
   await waitForNextPaint();
   const { renderer, mode, backend } = await createRenderer(location.search, uiStore.getState().preset);
@@ -40,17 +42,8 @@ async function main(): Promise<void> {
   await waitForNextPaint();
 
   const cam = new THREE.PerspectiveCamera(65, 1, 0.1, 1500);
-  const activeReflMode = (): ReflectionMode => {
-    const st = uiStore.getState();
-    if (!st.layer35Reflection) return 'off';
-    return st.preset === 'high' ? 'mirror' : 'analytic';
-  };
-  const world = buildSlice31World(
-    renderer,
-    uiStore.getState().layer33Materials,
-    uiStore.getState().layer34Lighting,
-    activeReflMode(),
-  );
+  const activeReflMode = (): ReflectionMode => (uiStore.getState().preset === 'high' ? 'mirror' : 'analytic');
+  const world = buildSlice31World(renderer, true, true, activeReflMode());
   const { scene } = world;
   const applyPixelRatioAndSize = (): void => {
     renderer.setPixelRatio(computePixelRatio(uiStore.getState().preset, backend, devicePixelRatio));
@@ -84,7 +77,6 @@ async function main(): Promise<void> {
   await waitForNextPaint();
 
   const pipeline = createScenePipeline(renderer, scene, cam, world.mirrorScene, world.setMirrorDepthMask);
-  pipeline.setPreset(uiStore.getState().preset);
   // Terapkan bloom sejak startup; sebelumnya nilai baru berlaku setelah slider digeser.
   pipeline.setBloom(BLOOM.strength, BLOOM.threshold);
 
@@ -96,28 +88,17 @@ async function main(): Promise<void> {
     loadModelFile: (file) => { void rig.loadModelFile(file); },
   });
   panel.setBloomDisplay(BLOOM.strength, BLOOM.threshold);
-
-  // ?off=pt,spot mematikan sumber cahaya untuk mencari penyebab sisi terang/gelap.
-  const lightsOff = new URLSearchParams(location.search).get('off')?.split(',') ?? [];
-  if (lightsOff.includes('pt')) world.setBenchOverrides({ ibl: true, pt: false, fog: true });
   $('info').textContent = '';
 
-  const debug = new DebugOverlay($('debug'), renderer, backend);
-  const bench = new Benchmarks({
+  const debug = new DebugOverlay($('debug'), renderer, backend, devMode);
+  debug.setVisible(uiStore.getState().debugVisible);
+  const frameRenderer = new FrameRenderer({
     renderer,
     debug,
     world,
     pipeline,
-    backend,
-    setHeadlight: (enabled) => {
-      rig.head.intensity = enabled ? PLAYER_HEADLIGHT_INTENSITY : 0;
-      playerHeadlightIntensity.value = enabled ? 1 : 0;
-    },
-    applyPixelRatioAndSize,
     activeReflMode,
-    getLightingEnabled: () => uiStore.getState().layer34Lighting,
   });
-  bench.attachButtons();
 
   const physics = new PhysicsClient();
   physics.setTuning(uiStore.getState().tuning);
@@ -126,7 +107,7 @@ async function main(): Promise<void> {
     world.setSplineRoad(initSt.roadSpline, initSt.roadSeed, initSt.roadStraight, initSt.roadStartS);
     physics.setRoad(initSt.roadSpline, initSt.roadSeed, initSt.roadStraight, initSt.roadStartS);
     world.sliceGroup.visible = false;
-    world.splineGroup.visible = initSt.layer31Mesh;
+    world.splineGroup.visible = true;
   }
   physics.setTrafficDensity(initSt.trafficSame, initSt.trafficOpp);
   physics.setNpcPassThrough(initSt.npcPassThrough);
@@ -164,11 +145,6 @@ async function main(): Promise<void> {
     $('info').textContent = s.assetInfo;
     debug.setVisible(s.debugVisible);
     if (s.tuning !== prevState.tuning) physics.setTuning(s.tuning);
-    if (s.layer31Mesh !== prevState.layer31Mesh) {
-      world.sliceGroup.visible = s.layer31Mesh && !s.roadSpline;
-      world.splineGroup.visible = s.layer31Mesh && s.roadSpline;
-      world.trafficGroup.visible = s.layer31Mesh;
-    }
     if (s.trafficHeadlights !== prevState.trafficHeadlights) {
       world.setTrafficHeadlightsEnabled(s.trafficHeadlights);
     }
@@ -184,22 +160,9 @@ async function main(): Promise<void> {
       world.setSplineRoad(s.roadSpline, s.roadSeed, s.roadStraight, s.roadStartS);
       physics.setRoad(s.roadSpline, s.roadSeed, s.roadStraight, s.roadStartS);
       cameraRig.resetLook();
-      world.sliceGroup.visible = s.layer31Mesh && !s.roadSpline;
-      world.splineGroup.visible = s.layer31Mesh && s.roadSpline;
+      world.sliceGroup.visible = !s.roadSpline;
+      world.splineGroup.visible = s.roadSpline;
       resetCollisionFx();
-    }
-    if (s.layer33Materials !== prevState.layer33Materials) {
-      rig.setMaterialsEnabled(s.layer33Materials);
-    }
-    if (s.layer34Lighting !== prevState.layer34Lighting) {
-      world.setLightingEnabled(s.layer34Lighting);
-      rig.setLightingEnabled(s.layer34Lighting);
-    }
-    if (s.layer32ContactShadow !== prevState.layer32ContactShadow) {
-      rig.setContactShadowEnabled(s.layer32ContactShadow);
-    }
-    if (s.layer35Reflection !== prevState.layer35Reflection || s.preset !== prevState.preset) {
-      world.setReflectionMode(activeReflMode());
     }
     if (s.trafficSame !== prevState.trafficSame || s.trafficOpp !== prevState.trafficOpp) {
       physics.setTrafficDensity(s.trafficSame, s.trafficOpp);
@@ -222,7 +185,7 @@ async function main(): Promise<void> {
       world.setExpStreak(s.expCamStreak, s.expStreakLen, s.expStreakInt);
     }
     if (s.preset !== prevState.preset) {
-      pipeline.setPreset(s.preset);
+      world.setReflectionMode(activeReflMode());
       applyPixelRatioAndSize();
       physics.setSlowmo(s.preset !== 'low');
       collisionFx.sparks.setDensity(s.preset === 'low' ? 0.5 : 1);
@@ -248,11 +211,10 @@ async function main(): Promise<void> {
   input.onCamera = () => uiStore.getState().toggleCamera();
   input.onReset = () => restartRun();
   input.onDebug = () => uiStore.getState().toggleDebug();
-  input.onLampRefl = () => world.toggleLampStreaks();
   input.onHideUi = () => {
-    for (const id of ['help', 'tune']) $(id).style.display = $(id).style.display ? '' : 'none';
+    const ids = ['help', 'panels'];
+    for (const id of ids) $(id).style.display = $(id).style.display ? '' : 'none';
   };
-  input.onAblation = () => bench.startAblation();
 
   const trafficSpraySources: TrafficSpraySource[] = [];
   renderer.info.autoReset = false;
@@ -268,11 +230,10 @@ async function main(): Promise<void> {
     physics.setInput(inp);
     const braking = inp.brk > 0.05 || inp.hand > 0.5 || physics.run.crashed;
     world.setBraking(braking);
-    const rearInt = uiStore.getState().layer34Lighting ? (braking ? 1.45 : 0.5) : 0;
+    const rearInt = braking ? 1.45 : 0.5;
 
     const renderMs = performance.timeOrigin + now;
-    const rawPose = physics.poseAt(renderMs);
-    const { x, z, psi, originX, originZ } = bench.fixPose(rawPose);
+    const { x, z, psi, originX, originZ } = physics.poseAt(renderMs);
     const meshStart = performance.now();
     const t = now * 0.001;
     world.setWorldOrigin(originX, originZ);
@@ -328,7 +289,6 @@ async function main(): Promise<void> {
     }, cameraOut);
     const { camX, camZ, collisionShake } = cameraOut;
 
-    if (lightsOff.includes('spot')) rig.head.intensity = 0;
     const trafficNow = physics.trafficAt(renderMs);
     world.setTrafficCars(trafficNow);
     let wreckedCount = 0;
@@ -337,17 +297,8 @@ async function main(): Promise<void> {
       if (c.wrecked) wreckedCount++;
       brokenNpcLamps += brokenLampCount(c.lampBroken);
     }
-    world.updateLoop(z, x, bench.worldDt(el), S.u, t, camX, camZ);
-    rig.updateDynamicShadow(
-      el,
-      x,
-      roadY,
-      z,
-      psi,
-      !lightsOff.includes('traffic'),
-      uiStore.getState().layer34Lighting,
-      uiStore.getState().layer32ContactShadow,
-    );
+    world.updateLoop(z, x, el, S.u, t, camX, camZ);
+    rig.updateDynamicShadow(el, x, roadY, z, psi);
     world.updateLampStreaks(cam.position);
     world.updateLampHalos(cam.position);
     const mirrorSide = world.updatePlayerMirror(x, z, psi, -S.pitch * 0.004, S.roll * 0.005, camX, camZ, el);
@@ -365,23 +316,18 @@ async function main(): Promise<void> {
     });
 
     const st = uiStore.getState();
-    const flags = bench.prepareFrame({
-      aoEnabled: st.layer32AO,
-      preset: st.preset,
-      layer31Mesh: st.layer31Mesh,
-      layer33Materials: st.layer33Materials,
-      layer34Lighting: st.layer34Lighting,
-      layer35Reflection: st.layer35Reflection,
-      motionBlur: st.layer36MotionBlur,
-      taa: st.layer37TAA,
-      bloom: st.layer37Bloom,
-      rain: st.layer37Rain,
-      grade: st.layer37Grade,
-    }, z);
-    weather.setRainEnabled(flags.weatherRain);
+    const features = presetFeatures(st.preset);
+    const flags = frameRenderer.prepareFrame({
+      motionBlur: st.motionBlur,
+      taa: features.taa,
+      bloom: st.bloom,
+      rain: st.rain,
+      grade: features.grade,
+    });
+    weather.setRainEnabled(flags.rainOn);
     world.getTrafficSpraySources(trafficSpraySources);
     weather.update({
-      dt: bench.weatherDt(el),
+      dt: el,
       timeSec: t,
       speed: S.u,
       yaw: psi,
@@ -392,25 +338,14 @@ async function main(): Promise<void> {
       lights: world.getStreetLights(),
       groundHeight: splashGroundHeight,
     });
-    if (bench.sparksEnabled()) {
-      collisionFx.sparks.update(el, cam.position);
-      collisionFx.debris.update(el, cam.position, cam.quaternion);
-    }
-    bench.renderFrame(flags, S.u, {
-      aoEnabled: st.layer32AO,
-      lightingEnabled: st.layer34Lighting,
-      reflectionOn: st.layer35Reflection,
-      motionBlurOn: st.layer36MotionBlur,
-      finalOn: st.layer37TAA || st.layer37Bloom || st.layer37Rain || st.layer37Grade,
-    });
+    collisionFx.sparks.update(el, cam.position);
+    collisionFx.debris.update(el, cam.position, cam.quaternion);
+    frameRenderer.renderFrame(flags, S.u);
 
     const nowEnd = performance.now();
     debug.tick(rawDt, nowEnd - cpuStart, {
       yawRate: S.r, beta: bodySlip(S), slipFront: S.slipFront, slipRear: S.slipRear, slipRatio: S.slipRatio,
-      layer31Ms: st.layer31Mesh ? nowEnd - meshStart : null,
-      contactShadow: st.layer32ContactShadow, aoEnabled: st.layer32AO, materialsEnabled: st.layer33Materials,
-      lightingEnabled: st.layer34Lighting, reflectionMode: activeReflMode(),
-      motionBlur: flags.motionBlurOn, taa: flags.taaOn, bloom: flags.bloomOn, rain: flags.rainOn, grade: flags.gradeOn,
+      meshMs: nowEnd - meshStart,
       preset: st.preset, pixelRatio: renderer.getPixelRatio(), originX, originZ, tunnelBlend: world.getTunnelBlend(),
       runCrashed: physics.run.crashed, runCollisions: physics.run.collisions, runLastType: physics.run.lastType,
       runLastImpactKmh: physics.run.lastImpactKmh, runScore: physics.run.score, runMultiplier: physics.run.multiplier,
