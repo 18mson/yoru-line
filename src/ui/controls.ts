@@ -146,6 +146,13 @@ export function bindPanel(hooks: PanelHooks): Panel {
     uiStore.getState().setRoadOpts({ roadStraight: roadStraightEl.checked });
   });
 
+  const roadRandomEl = $<HTMLInputElement>('roadRandom');
+  roadRandomEl.checked = state.roadRandom;
+  roadRandomEl.addEventListener('change', () => {
+    roadRandomEl.blur();
+    uiStore.getState().setRoadOpts({ roadRandom: roadRandomEl.checked });
+  });
+
   const roadStartSEl = $<HTMLInputElement>('roadStartS');
   roadStartSEl.value = String(state.roadStartS);
   roadStartSEl.addEventListener('change', () => {
@@ -279,6 +286,7 @@ export function bindPanel(hooks: PanelHooks): Panel {
       setChecked(expCamStreakEl, s.expCamStreak);
       setChecked(roadSplineEl, s.roadSpline);
       setChecked(roadStraightEl, s.roadStraight);
+      setChecked(roadRandomEl, s.roadRandom);
       if (presetEl.value !== s.preset) presetEl.value = s.preset;
       if (roadStartSEl.value !== String(s.roadStartS)) roadStartSEl.value = String(s.roadStartS);
     },

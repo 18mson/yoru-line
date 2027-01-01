@@ -1,4 +1,5 @@
 import type { RunStatus } from '../physics/protocol';
+import type { TrafficSector } from '../traffic/director';
 import type { ResultData, UiFx } from './uiFx';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -25,6 +26,10 @@ export interface RunHudInput {
   yawRate: number;
   /** Rekor tersimpan sebelum run ini (agar HUD bisa menampilkan rekor berjalan). */
   bestScore: number;
+  /** Sektor rute aktif & sisa jarak ke batas sektor berikutnya. */
+  sector?: TrafficSector;
+  sectorNext?: TrafficSector;
+  sectorRemainingM?: number;
 }
 
 /**
@@ -74,6 +79,9 @@ export class RunHud {
     this.fx.setBestScore(Math.max(input.bestScore, Math.floor(run.score)));
     this.fx.updateCombo(run.multiplier, run.comboRemaining, run.comboDuration, run.crashed);
     this.fx.setDistanceAndPeak(run.distanceM, run.peakSpeedKmh);
+    if (input.sector && input.sectorNext) {
+      this.fx.setSector(input.sector, input.sectorRemainingM ?? 0, input.sectorNext);
+    }
 
     if (run.nearMissSeq !== this.lastNearSeq) {
       this.lastNearSeq = run.nearMissSeq;

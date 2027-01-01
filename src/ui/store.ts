@@ -35,6 +35,8 @@ export interface UiState {
   roadSeed: number;
   roadStraight: boolean;
   roadStartS: number;
+  /** Generator jalan acak ?dev=1; default tabel rute tetap 12 km. */
+  roadRandom: boolean;
   trafficSame: number;
   trafficOpp: number;
   /** true = pemain bisa menembus NPC tanpa tabrakan (default false = solid). */
@@ -70,7 +72,7 @@ export interface UiState {
   setNpcPassThrough: (enabled: boolean) => void;
   setNpcWreck: (enabled: boolean) => void;
   setCollisionDamage: (enabled: boolean) => void;
-  setRoadOpts: (patch: { roadSpline?: boolean; roadSeed?: number; roadStraight?: boolean; roadStartS?: number }) => void;
+  setRoadOpts: (patch: { roadSpline?: boolean; roadSeed?: number; roadStraight?: boolean; roadStartS?: number; roadRandom?: boolean }) => void;
   setTrafficDensity: (patch: { trafficSame?: number; trafficOpp?: number }) => void;
   setExpOpts: (patch: { expCamStreak?: boolean; expCamDist?: number; expCamHeight?: number; expCamFov?: number; expStreakLen?: number; expStreakInt?: number }) => void;
   setAssetInfo: (s: string) => void;
@@ -152,6 +154,7 @@ export const uiStore = createStore<UiState>((set) => {
     roadSeed: 2026,
     roadStraight: false,
     roadStartS: 0,
+    roadRandom: false,
     trafficSame: stored.trafficSame,
     trafficOpp: stored.trafficOpp,
     npcPassThrough: false,

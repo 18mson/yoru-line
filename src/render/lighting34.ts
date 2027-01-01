@@ -79,6 +79,15 @@ function pjuAttenuation(dist: number, cutoff: number, decay: number): number {
   return distanceFalloff * w * w;
 }
 
+export const PJU_LIGHT_TAG = 'rollingStreetLight';
+
+/** Bungkus posisi s ke [0, spacing) agar fase PJU tetap presisi & kontinu (termasuk s negatif). */
+export function wrapPjuPhase(s: number, spacing = PJU_SPACING): number {
+  const m = s % spacing;
+  if (m < 0) return m + spacing;
+  return m === 0 ? 0 : m;
+}
+
 /** Level terang-redup cahaya PJU di bodi mobil pada posisi s tertentu (0..1). */
 function pjuCarLevelAt(s: number, lateral: number, cutoff: number, decay: number): number {
   const base = PJU_LIGHT_Y - CAR_TOP_Y;
@@ -115,6 +124,8 @@ export class RollingStreetLights {
     for (let i = 0; i < 3; i++) {
       const l = new THREE.PointLight(0xffb466, 0, 26, 1.4);
       l.position.set(PJU_LIGHT_LATERAL, PJU_LIGHT_Y, PJU_PHASE + i * POLE_SPACING);
+      // Tandai lampu bergulir agar lighting model bodi bisa melewati specular PJU saja.
+      l.userData[PJU_LIGHT_TAG] = true;
       scene.add(l);
       this.lights.push(l);
     }

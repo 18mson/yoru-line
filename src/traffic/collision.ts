@@ -2,6 +2,7 @@ import { MANIFEST, type AssetId } from '../assets/manifest.data';
 import { DEFAULT_SPEC, clamp, type CarSpec, type CarState } from '../physics/car';
 import type { RoadSpline } from '../road/spline';
 import { HIT_MIN_KMH } from './collisionEvents';
+import { MAX_NPC_DENTS, addDent, makeContactDent } from './dentDamage';
 import { LAMP_BREAK_MIN_KMH, applyLampDamage, worldOffsetToLocal } from './lampDamage';
 import type { TrafficCar } from './traffic';
 
@@ -404,6 +405,10 @@ function resolveHit(
     if (damageEnabled && impactKmh >= LAMP_BREAK_MIN_KMH) {
       const loc = worldOffsetToLocal(rbx, rbz, pose.obb.yaw);
       car.lampBroken = applyLampDamage(car.lampBroken, loc.lx, loc.lz);
+      // Penyok visual: arah dorong h.n masuk ke dalam bodi NPC (menjauhi pemain).
+      const dir = worldOffsetToLocal(nx, nz, pose.obb.yaw);
+      const dent = makeContactDent(loc.lx, loc.lz, dir.lx, dir.lz, impactKmh);
+      if (dent) addDent(car.dents, dent, MAX_NPC_DENTS);
     }
 
     if (applyWreck) {

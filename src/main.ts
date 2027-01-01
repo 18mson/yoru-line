@@ -110,8 +110,20 @@ async function main(): Promise<void> {
   physics.setTuning(uiStore.getState().tuning);
   const initSt = uiStore.getState();
   if (initSt.roadSpline) {
-    world.setSplineRoad(initSt.roadSpline, initSt.roadSeed, initSt.roadStraight, initSt.roadStartS);
-    physics.setRoad(initSt.roadSpline, initSt.roadSeed, initSt.roadStraight, initSt.roadStartS);
+    world.setSplineRoad(
+      initSt.roadSpline,
+      initSt.roadSeed,
+      initSt.roadStraight,
+      initSt.roadStartS,
+      initSt.roadRandom,
+    );
+    physics.setRoad(
+      initSt.roadSpline,
+      initSt.roadSeed,
+      initSt.roadStraight,
+      initSt.roadStartS,
+      initSt.roadRandom,
+    );
     world.sliceGroup.visible = false;
     world.splineGroup.visible = true;
   }
@@ -258,10 +270,13 @@ async function main(): Promise<void> {
   };
 
   let lastPlayerLampMask = 0;
+  let lastDentRevision = collisionFx.dentRevision;
   const resetCollisionFx = (): void => {
     collisionFx.reset(cam.position);
     lastPlayerLampMask = 0;
     rig.setLampBroken(0);
+    lastDentRevision = collisionFx.dentRevision;
+    rig.setDents(collisionFx.playerDents);
   };
 
   uiStore.subscribe((s, prevState) => {
@@ -279,10 +294,23 @@ async function main(): Promise<void> {
       s.roadSpline !== prevState.roadSpline ||
       s.roadSeed !== prevState.roadSeed ||
       s.roadStraight !== prevState.roadStraight ||
-      s.roadStartS !== prevState.roadStartS
+      s.roadStartS !== prevState.roadStartS ||
+      s.roadRandom !== prevState.roadRandom
     ) {
-      world.setSplineRoad(s.roadSpline, s.roadSeed, s.roadStraight, s.roadStartS);
-      physics.setRoad(s.roadSpline, s.roadSeed, s.roadStraight, s.roadStartS);
+      world.setSplineRoad(
+        s.roadSpline,
+        s.roadSeed,
+        s.roadStraight,
+        s.roadStartS,
+        s.roadRandom,
+      );
+      physics.setRoad(
+        s.roadSpline,
+        s.roadSeed,
+        s.roadStraight,
+        s.roadStartS,
+        s.roadRandom,
+      );
       cameraRig.resetLook();
       world.sliceGroup.visible = !s.roadSpline;
       world.splineGroup.visible = s.roadSpline;
@@ -402,6 +430,10 @@ async function main(): Promise<void> {
       lastPlayerLampMask = collisionFx.playerLampBroken;
       rig.setLampBroken(lastPlayerLampMask);
     }
+    if (collisionFx.dentRevision !== lastDentRevision) {
+      lastDentRevision = collisionFx.dentRevision;
+      rig.setDents(collisionFx.playerDents);
+    }
     const feedback = collisionFx.update(el, {
       rpm: S.rpm,
       throttle: physics.run.crashed ? 0 : inp.thr,
@@ -456,6 +488,9 @@ async function main(): Promise<void> {
         totalSpeedKmh: Math.hypot(S.u, S.v) * 3.6,
         yawRate: Math.abs(S.r),
         bestScore: sessionBest,
+        sector: physics.sector,
+        sectorNext: physics.sectorNext,
+        sectorRemainingM: physics.sectorRemainingM,
       });
       if (ended) showResultScreen();
     }
@@ -503,6 +538,7 @@ async function main(): Promise<void> {
       brokenLamps: brokenNpcLamps + brokenLampCount(lastPlayerLampMask),
       collisionShake, lastCollisionKind: collisionFx.activeKind,
       audioStatus: collisionFx.audio.statusText(),
+      trafficPhase: physics.trafficPhase, trafficAhead: physics.trafficAhead,
     });
   }
   requestAnimationFrame(frame);

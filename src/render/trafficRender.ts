@@ -3,10 +3,16 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { loadCar } from '../assets/loader';
 import { MANIFEST, type AssetId } from '../assets/manifest';
 import type { RoadSpline } from '../road/spline';
-import { TRAFFIC_MODEL_IDS, type TrafficCar } from '../traffic/traffic';
+import {
+  TRAFFIC_MODEL_IDS,
+  TRAFFIC_VISIBLE_BACK,
+  TRAFFIC_VISIBLE_FRONT,
+  type TrafficCar,
+} from '../traffic/traffic';
 import {
   LAMP_FRONT_LEFT, LAMP_FRONT_RIGHT, LAMP_REAR_LEFT, LAMP_REAR_RIGHT, lampWorks, workingFrontLamps,
 } from '../traffic/lampDamage';
+import { MAX_NPC_DENTS } from '../traffic/dentDamage';
 import { createContactShadowMesh } from './contactShadow';
 import { CONTACT_SHADOW_RENDER_ORDER } from './contactShadowMath';
 import { NPC_LAMPS, upgradeCarMaterials } from './carMaterials';
@@ -71,6 +77,9 @@ interface PrimitiveInstancer {
   origMaterial: THREE.Material | THREE.Material[];
   /** Fase 6.6: atribut per instance untuk mematikan pendar optics sudut yang rusak. */
   opticsAttr?: THREE.InstancedBufferAttribute;
+  /** Fase 6.6: atribut per instance penyok bodi di ruang world (pasangan center+radius, offset). */
+  dentCenters?: THREE.InstancedBufferAttribute[];
+  dentOffsets?: THREE.InstancedBufferAttribute[];
 }
 
 interface ModelInstancer {
@@ -107,6 +116,7 @@ export class TrafficRenderer {
   private readonly localMat = new THREE.Matrix4();
   private readonly tmpPos = new THREE.Vector3();
   private readonly tmpPos2 = new THREE.Vector3();
+  private readonly tmpDir = new THREE.Vector3();
   private readonly carQuat = new THREE.Quaternion();
   private readonly mirrorQuat = new THREE.Quaternion();
   private readonly wreckQuat = new THREE.Quaternion();
@@ -262,6 +272,25 @@ export class TrafficRenderer {
           const probe = new THREE.Mesh(merged, srcMat);
           upgradeCarMaterials(probe, false);
           const origMat = probe.material;
+          let dentCenters: THREE.InstancedBufferAttribute[] | undefined;
+          let dentOffsets: THREE.InstancedBufferAttribute[] | undefined;
+          if ((origMat as THREE.Material).userData?.dentBody === true) {
+            dentCenters = [];
+            dentOffsets = [];
+            for (let j = 0; j < MAX_NPC_DENTS; j++) {
+              const centerAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_TRAFFIC * 4), 4);
+              const offsetAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_TRAFFIC * 4), 4);
+              centerAttr.setUsage(THREE.DynamicDrawUsage);
+              offsetAttr.setUsage(THREE.DynamicDrawUsage);
+              for (let s = 0; s < MAX_TRAFFIC; s++) {
+                centerAttr.array[s * 4 + 1] = -1000;
+              }
+              merged.setAttribute(`dent${j}Center`, centerAttr);
+              merged.setAttribute(`dent${j}Offset`, offsetAttr);
+              dentCenters.push(centerAttr);
+              dentOffsets.push(offsetAttr);
+            }
+          }
           const activeMat = this.usePbr ? origMat : this.clayMat;
           const inst = new THREE.InstancedMesh(merged, activeMat, MAX_TRAFFIC);
           inst.frustumCulled = false;
@@ -274,6 +303,8 @@ export class TrafficRenderer {
             relMatrix: new THREE.Matrix4(),
             origMaterial: origMat,
             opticsAttr,
+            dentCenters,
+            dentOffsets,
           });
         }
         this.models.set(id, { primitives, count: 0 });
@@ -401,7 +432,7 @@ export class TrafficRenderer {
     for (let i = 0; i < cars.length && i < MAX_TRAFFIC; i++) {
       const c = cars[i];
       const relS = c.s - playerS;
-      if (relS < -60 || relS > 480) continue;
+      if (relS < TRAFFIC_VISIBLE_BACK || relS > TRAFFIC_VISIBLE_FRONT) continue;
 
       const sp = spline ? spline.sampleAt(Math.max(0, c.s)) : null;
       const yawFlat = c.dir === 1 ? 0 : Math.PI;
@@ -428,6 +459,37 @@ export class TrafficRenderer {
           this.instMat.multiplyMatrices(this.carMat, p.relMatrix);
           p.mesh.setMatrixAt(slotIdx, this.instMat);
           if (p.opticsAttr) p.opticsAttr.array[slotIdx] = c.lampBroken;
+          if (p.dentCenters && p.dentOffsets) {
+            const k = slotIdx * 4;
+            for (let j = 0; j < MAX_NPC_DENTS; j++) {
+              const d = c.dents[j];
+              const ca = p.dentCenters[j].array as Float32Array;
+              const da = p.dentOffsets[j].array as Float32Array;
+              if (d && d.depth > 0) {
+                // Atribut disimpan di ruang instans/world agar positionNode bisa memakai
+                // positionLocal yang sudah ditransform instanceMatrix tanpa referensi manual.
+                this.tmpPos.set(d.x, d.y, d.z).applyMatrix4(this.carMat);
+                this.tmpDir.set(d.nx, d.ny, d.nz).transformDirection(this.carMat).multiplyScalar(d.depth);
+                ca[k] = this.tmpPos.x;
+                ca[k + 1] = this.tmpPos.y;
+                ca[k + 2] = this.tmpPos.z;
+                ca[k + 3] = d.radius;
+                da[k] = this.tmpDir.x;
+                da[k + 1] = this.tmpDir.y;
+                da[k + 2] = this.tmpDir.z;
+                da[k + 3] = 0;
+              } else {
+                ca[k] = 0;
+                ca[k + 1] = -1000;
+                ca[k + 2] = 0;
+                ca[k + 3] = 0;
+                da[k] = 0;
+                da[k + 1] = 0;
+                da[k + 2] = 0;
+                da[k + 3] = 0;
+              }
+            }
+          }
         }
       }
 
@@ -524,6 +586,12 @@ export class TrafficRenderer {
         p.mesh.count = model.count;
         if (model.count > 0) p.mesh.instanceMatrix.needsUpdate = true;
         if (p.opticsAttr && model.count > 0) p.opticsAttr.needsUpdate = true;
+        if (p.dentCenters && p.dentOffsets && model.count > 0) {
+          for (let j = 0; j < MAX_NPC_DENTS; j++) {
+            p.dentCenters[j].needsUpdate = true;
+            p.dentOffsets[j].needsUpdate = true;
+          }
+        }
       }
     }
 

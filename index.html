@@ -34,7 +34,7 @@ body[data-screen="result"] #panels,body[data-screen="result"] #help{display:none
 body[data-screen="playing"] #panels,body[data-screen="countdown"] #panels{top:calc(var(--hudTop) + clamp(46px,7.9vh,64px) + 10px + env(safe-area-inset-top,0px))}
 #help{left:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));max-width:300px;z-index:36}
 #debug{right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));font:12px/1.5 ui-monospace,monospace;white-space:pre;min-width:260px;z-index:37;font-style:normal}
-body[data-screen="playing"] #debug,body[data-screen="countdown"] #debug{right:auto;left:12px;bottom:calc(166px + env(safe-area-inset-bottom,0px))}
+body[data-screen="playing"] #debug,body[data-screen="countdown"] #debug{right:auto;left:12px;bottom:calc(166px + env(safe-area-inset-bottom,0px));max-width:calc(100vw - 236px - 36px);overflow:hidden;box-sizing:border-box;text-overflow:ellipsis}
 body[data-screen="result"] #debug{top:calc(12px + env(safe-area-inset-top,0px));right:12px;bottom:auto}
 summary{cursor:pointer}
 
@@ -107,6 +107,9 @@ body[data-screen="boot"] #hudLayer,body[data-screen="menu"] #hudLayer,body[data-
 #scorePanel{position:absolute;left:clamp(12px,2vw,30px);top:var(--hudTop);width:clamp(240px,30vw,440px);height:var(--scoreH);background:var(--panel);padding:clamp(8px,1.5vh,14px) clamp(26px,3vw,40px) 8px clamp(24px,3vw,44px);box-sizing:border-box}
 #score{font-size:clamp(32px,min(4.8vw,7.8vh),58px);line-height:.95;color:var(--yellow);font-weight:900;font-variant-numeric:tabular-nums;transform-origin:left center;display:inline-block;will-change:transform}
 #hudMeta{display:flex;gap:12px;font-size:11px;line-height:1.1;color:rgba(244,246,255,.6);margin-top:3px;font-style:normal;font-weight:500;white-space:nowrap}
+#hudSector{display:flex;gap:8px;font-size:10px;line-height:1.1;letter-spacing:.05em;margin-top:3px;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#sectorName{color:var(--cyan);font-weight:700}
+#sectorDist{color:rgba(244,246,255,.62)}
 #comboFx{position:absolute;left:clamp(12px,2vw,30px);top:calc(var(--hudTop) + var(--scoreH) + clamp(8px,1.2vh,12px));width:clamp(220px,25vw,300px);opacity:0;will-change:opacity}
 #comboMain{position:relative;height:clamp(40px,6.8vh,56px);display:flex;align-items:center;background:var(--pink);clip-path:polygon(24px 0,100% 0,calc(100% - 24px) 100%,0 100%);padding:0 clamp(26px,3vw,42px);box-sizing:border-box;transform-origin:left center;will-change:transform,opacity}
 #comboText{font-size:clamp(21px,2.5vw,34px);font-weight:900;color:var(--ink-dark);line-height:1;white-space:nowrap}
@@ -188,6 +191,7 @@ body[data-screen="boot"] #hudLayer,body[data-screen="menu"] #hudLayer,body[data-
   #scorePanel{width:min(56vw,300px);padding:8px 20px 8px 22px}
   #score{font-size:30px}
   #hudMeta{font-size:9px;gap:6px}
+  #hudSector{font-size:9px;gap:5px}
   #recordPanel{width:min(36vw,170px);height:44px;padding:0 18px;gap:8px}
   #recordPanel .hudLabel{font-size:11px}
   #hudBest{font-size:20px}
@@ -280,6 +284,7 @@ body[data-screen="boot"] #hudLayer,body[data-screen="menu"] #hudLayer,body[data-
       <div class="hudLabel">SKOR</div>
       <div id="score">0</div>
       <div id="hudMeta"><span id="dist">0,00 km</span><span id="peak">0 km/jam</span></div>
+      <div id="hudSector"><span id="sectorName">KOTA</span><span id="sectorDist">3,0 km ke TEROWONGAN</span></div>
     </div>
     <div id="comboFx">
       <div id="comboMain"><span id="comboText">COMBO ×1</span></div>
@@ -359,7 +364,7 @@ Klik layar dulu (menyalakan suara). Menu: panah atas/bawah lalu Enter. Saat main
 <label><input type="checkbox" id="cameraShake" checked> Guncangan kamera</label>
 <label><input type="checkbox" id="soundEnabled" checked> Suara mesin &amp; efek</label>
 <label>Volume suara (<span id="soundVolVal">70</span>) <input type="range" id="soundVol" min="0" max="100" step="5" value="70"></label>
-<label>Traffic searah (<span id="trafficSameVal">14</span>) <input type="range" id="trafficSame" min="0" max="40" step="2" value="14"></label>
+<label>Traffic searah (<span id="trafficSameVal">36</span>) <input type="range" id="trafficSame" min="0" max="36" step="2" value="36"></label>
 <label>Traffic lawan arah (<span id="trafficOppVal">4</span>) <input type="range" id="trafficOpp" min="0" max="16" step="1" value="4"></label>
 <div style="margin-top:8px;font-size:11px;opacity:.8">Kredit: <a href="https://sketchfab.com/3d-models/generic-passenger-car-pack-20f9af9b8a404d5cb022ac6fe87f21f5" target="_blank" rel="noopener" style="color:var(--amber)">Generic passenger car pack</a> oleh Comrade1280 (CC BY 4.0, model diubah) · <a href="https://sketchfab.com/3d-models/car-2f00a5cb6263445cbee828fabd7e0632" target="_blank" rel="noopener" style="color:var(--amber)">Car</a> oleh Tech developers (CC BY 4.0, diubah) · <a href="/audio/CREDITS.md" target="_blank" rel="noopener" style="color:var(--amber)">Audio CC0</a></div>
 </details>
@@ -390,6 +395,7 @@ Klik layar dulu (menyalakan suara). Menu: panah atas/bawah lalu Enter. Saat main
 <b>Jalan</b>
 <label><input type="checkbox" id="roadSpline" checked> Jalan spline</label>
 <div style="padding-left:14px;font-size:12px">
+  <label><input type="checkbox" id="roadRandom"> Generator jalan acak</label>
   <label>Seed jalan <input type="number" id="roadSeed" value="2026" style="width:90px;background:#182635;color:var(--ink);border:1px solid #2b3e52;border-radius:4px;padding:2px 4px"></label>
   <label><input type="checkbox" id="roadStraight"> Lurus saja</label>
   <label>Mulai (m) <input type="number" id="roadStartS" value="0" step="5000" min="0" style="width:76px;background:#182635;color:var(--ink);border:1px solid #2b3e52;border-radius:4px;padding:2px 4px"> <button type="button" id="roadJump20k" style="font-size:11px">20 km</button></label>

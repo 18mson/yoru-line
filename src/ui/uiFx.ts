@@ -1,6 +1,8 @@
 import type { CollisionKind, NearMissEvent } from '../physics/protocol';
+import type { TrafficSector } from '../traffic/director';
 import { NEAR_MISS_TIERS } from '../traffic/runScore';
 import type { Rank } from './rankConfig';
+import { formatSectorHud } from './sectorHud';
 
 /**
  * Satu-satunya sumber durasi/easing animasi UI (game feel).
@@ -204,6 +206,8 @@ export class UiFx {
   private readonly scoreEl = $('score');
   private readonly distEl = $('dist');
   private readonly peakEl = $('peak');
+  private readonly sectorNameEl = $('sectorName');
+  private readonly sectorDistEl = $('sectorDist');
   private readonly hudBestEl = $('hudBest');
   private readonly comboFxEl = $('comboFx');
   private readonly comboMainEl = $('comboMain');
@@ -555,6 +559,12 @@ export class UiFx {
     if (this.distEl.textContent !== dist) this.distEl.textContent = dist;
     const peak = `${Math.round(peakSpeedKmh)} km/jam`;
     if (this.peakEl.textContent !== peak) this.peakEl.textContent = peak;
+  }
+
+  setSector(sector: TrafficSector, remainingM: number, nextSector: TrafficSector): void {
+    const { name, dist } = formatSectorHud(sector, remainingM, nextSector);
+    if (this.sectorNameEl.textContent !== name) this.sectorNameEl.textContent = name;
+    if (this.sectorDistEl.textContent !== dist) this.sectorDistEl.textContent = dist;
   }
 
   private writeScore(value: number): void {
@@ -1193,6 +1203,9 @@ export class UiFx {
     this.hudShakeEl.style.transform = '';
     this.distEl.textContent = formatDistanceKm(0);
     this.peakEl.textContent = '0 km/jam';
+    const initialSector = formatSectorHud('kota', 3000, 'terowongan');
+    this.sectorNameEl.textContent = initialSector.name;
+    this.sectorDistEl.textContent = initialSector.dist;
 
     this.resultGen++;
     this.resultActive = false;

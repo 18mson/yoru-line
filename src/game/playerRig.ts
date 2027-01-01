@@ -4,8 +4,9 @@ import { MANIFEST } from '../assets/manifest';
 import type { CarState } from '../physics/car';
 import { CONTACT_SHADOW_Y, createContactShadowMesh, createDynamicCastShadowMesh } from '../render/contactShadow';
 import { smoothDynamicShadow, type DynamicShadowState } from '../render/dynamicShadowMath';
-import { DEFAULT_BODY_ENV_INTENSITY, setPlayerBodyEnvIntensity, upgradeCarMaterials } from '../render/carMaterials';
+import { DEFAULT_BODY_ENV_INTENSITY, setPlayerBodyEnvIntensity, setPlayerDentUniforms, upgradeCarMaterials } from '../render/carMaterials';
 import { playerHeadlightIntensity, setPlayerLampMask } from '../render/materialUniforms';
+import type { Dent } from '../traffic/dentDamage';
 import { LAMP_FRONT_LEFT, LAMP_FRONT_RIGHT, LAMP_REAR_LEFT, LAMP_REAR_RIGHT, lampWorks } from '../traffic/lampDamage';
 import type { Slice31World } from '../render/slice31';
 import { composeWheelPose } from '../render/wheelPose';
@@ -35,6 +36,10 @@ export class PlayerRig {
   private model: LoadedCar | null = null;
   private bodyEnvIntensity = DEFAULT_BODY_ENV_INTENSITY;
   private lampMask = 0;
+  /** Transformasi balik ruang lokal mobil → ruang geometri mesh bodi (untuk penyok visual). */
+  private dentMeshInverse: THREE.Matrix4 | null = null;
+  private readonly dents: Dent[] = [];
+  private readonly meshDents: Dent[] = [];
   private rearBounceBase = 0;
   private readonly wheelBase: THREE.Quaternion[] = [];
   private readonly spin = [0, 0, 0, 0];
@@ -67,11 +72,56 @@ export class PlayerRig {
     if (this.model) this.body.remove(this.model.root);
     this.model = m;
     upgradeCarMaterials(m.root, true, this.world.taillightIntensity, this.bodyEnvIntensity, this.world.brakeLightIntensity);
+    m.root.updateMatrixWorld(true);
+    this.dentMeshInverse = null;
+    m.root.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh || this.dentMeshInverse) return;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      if (mat?.userData?.playerDentBody === true) {
+        this.dentMeshInverse = mesh.matrixWorld.clone().invert();
+      }
+    });
     this.body.add(m.root);
     this.world.setMaterialsEnabled(true, m.root);
     this.wheelBase.length = 0;
     m.wheels.forEach((w) => this.wheelBase.push(w.quaternion.clone()));
+    this.applyDentUniforms();
     uiStore.getState().setAssetInfo(m.message);
+  }
+
+  /** Fase 6.6: terapkan penyok bodi (ruang lokal mobil, +X kiri, +Z depan). */
+  setDents(dents: readonly Dent[]): void {
+    this.dents.length = 0;
+    for (const d of dents) this.dents.push({ ...d });
+    this.applyDentUniforms();
+  }
+
+  private applyDentUniforms(): void {
+    this.meshDents.length = 0;
+    const inv = this.dentMeshInverse;
+    const invScale = inv ? inv.getMaxScaleOnAxis() : 1;
+    const p = new THREE.Vector3();
+    const dir = new THREE.Vector3();
+    for (const d of this.dents) {
+      if (!inv) {
+        this.meshDents.push({ ...d });
+        continue;
+      }
+      p.set(d.x, d.y, d.z).applyMatrix4(inv);
+      dir.set(d.nx, d.ny, d.nz).transformDirection(inv);
+      this.meshDents.push({
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        nx: dir.x,
+        ny: dir.y,
+        nz: dir.z,
+        radius: d.radius * invScale,
+        depth: d.depth * invScale,
+      });
+    }
+    setPlayerDentUniforms(this.meshDents);
   }
 
   async loadInitialModel(): Promise<void> {

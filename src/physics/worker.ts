@@ -1,7 +1,9 @@
 import { PHYSICS_DT, Simulation } from './sim';
 import { SLICE_START, collideSlice500, emptyWallContact } from '../road/slice500';
-import { RoadSpline, collideSpline } from '../road/spline';
+import { CHUNK_LEN, RoadSpline, collideSpline } from '../road/spline';
+import { routeSectorAtS, routeSectorSpanAtS, type RouteSectorSpan } from '../road/route';
 import { TrafficManager, packTrafficCars, resetWreck } from '../traffic/traffic';
+import { TRAFFIC_CONFIG, type TrafficSector } from '../traffic/director';
 import { collideTraffic } from '../traffic/collision';
 import { collisionKindFor, pushCollisionEvent, snapshotCollisionRing } from '../traffic/collisionEvents';
 import { RunTracker } from '../traffic/runScore';
@@ -65,14 +67,43 @@ function emitCollision(
 const CRASH_INPUT = { thr: 0, brk: 1, steer: 0, hand: 0 };
 let roadEnabled = false;
 let startS = 0;
-let spline = new RoadSpline({ seed: 2026, straightOnly: false, initialChunks: 8 });
+let spline = new RoadSpline({ seed: 2026, straightOnly: false, initialChunks: 8, route: 'fixed' });
 let hintS: number = SLICE_START.z;
-let trafficSame = 14;
-let trafficOpp = 4;
+let trafficSame: number = TRAFFIC_CONFIG.defaultSameDir;
+let trafficOpp: number = TRAFFIC_CONFIG.defaultOppDir;
 let npcPassThrough = false;
 let npcWreck = true;
 let collisionDamage = true;
-let trafficMgr = new TrafficManager({ seed: 2026, sameDirCount: trafficSame, oppDirCount: trafficOpp }, SLICE_START.z);
+
+// Sektor traffic: rute tetap memakai tabel eksplisit; generator acak ?dev=1 memakai
+// siklus sementara lama agar kepadatan sektor tetap terdefinisi saat menguji seed.
+const DEV_SECTOR_CYCLE: readonly TrafficSector[] = ['kota', 'distrik-lama', 'teluk', 'kota'];
+function sectorAtS(s: number): TrafficSector {
+  if (!roadEnabled) return 'kota';
+  if (spline.routeMode === 'fixed') return routeSectorAtS(s);
+  const sClamped = Math.max(0, s);
+  const seg = spline.segments[Math.min(spline.segments.length - 1, Math.floor(sClamped / CHUNK_LEN))];
+  if (seg?.tunnel) return 'terowongan';
+  return DEV_SECTOR_CYCLE[Math.floor(sClamped / (CHUNK_LEN * 3)) % DEV_SECTOR_CYCLE.length];
+}
+
+function sectorSpanAtS(s: number): RouteSectorSpan {
+  if (!roadEnabled) return { sector: 'kota', nextSector: 'kota', remainingM: 0 };
+  if (spline.routeMode === 'fixed') return routeSectorSpanAtS(s);
+  const cur = sectorAtS(s);
+  const sClamped = Math.max(0, s);
+  const chunk = Math.floor(sClamped / CHUNK_LEN);
+  for (let k = 1; k <= 12; k++) {
+    const boundaryS = (chunk + k) * CHUNK_LEN;
+    const next = sectorAtS(boundaryS);
+    if (next !== cur) return { sector: cur, nextSector: next, remainingM: boundaryS - sClamped };
+  }
+  return { sector: cur, nextSector: cur, remainingM: Math.max(0, (chunk + 1) * CHUNK_LEN - sClamped) };
+}
+
+let trafficMgr = new TrafficManager({
+  seed: 2026, sameDirCount: trafficSame, oppDirCount: trafficOpp, sectorAt: sectorAtS,
+}, SLICE_START.z);
 trafficMgr.wreckEnabled = npcWreck;
 let currentPlayerS: number = SLICE_START.z;
 const tracker = new RunTracker();
@@ -80,7 +111,7 @@ const contactCooldown = new Map<number, number>();
 
 function resetTraffic(playerS: number): void {
   trafficMgr = new TrafficManager(
-    { seed: spline.seed, sameDirCount: trafficSame, oppDirCount: trafficOpp },
+    { seed: spline.seed, sameDirCount: trafficSame, oppDirCount: trafficOpp, sectorAt: sectorAtS },
     playerS,
   );
   trafficMgr.wreckEnabled = npcWreck;
@@ -199,7 +230,12 @@ const sim = new Simulation(SLICE_START, (S) => {
 let last = performance.now();
 
 function resetToRoadStart(): void {
-  spline = new RoadSpline({ seed: spline.seed, straightOnly: spline.straightOnly, initialChunks: 8 });
+  spline = new RoadSpline({
+    seed: spline.seed,
+    straightOnly: spline.straightOnly,
+    route: spline.routeMode,
+    initialChunks: 8,
+  });
   if (!roadEnabled || startS <= 0) {
     hintS = SLICE_START.z;
     sim.setStart(SLICE_START);
@@ -237,7 +273,12 @@ ctx.onmessage = (e) => {
   else if (m.type === 'shift') sim.shift(m.d);
   else if (m.type === 'reset') resetToRoadStart();
   else if (m.type === 'road') {
-    spline = new RoadSpline({ seed: m.seed, straightOnly: m.straightOnly, initialChunks: 8 });
+    spline = new RoadSpline({
+      seed: m.seed,
+      straightOnly: m.straightOnly,
+      route: m.random ? 'random' : 'fixed',
+      initialChunks: 8,
+    });
     roadEnabled = m.enabled;
     startS = Math.max(0, m.startS ?? 0);
     resetToRoadStart();
@@ -256,7 +297,10 @@ ctx.onmessage = (e) => {
   } else if (m.type === 'collisionDamage') {
     collisionDamage = m.enabled;
     if (!collisionDamage) {
-      for (const c of trafficMgr.cars) c.lampBroken = 0;
+      for (const c of trafficMgr.cars) {
+        c.lampBroken = 0;
+        c.dents.length = 0;
+      }
     }
   } else if (m.type === 'slowmo') {
     slowmoEnabled = m.enabled;
@@ -291,6 +335,7 @@ setInterval(() => {
   }
   const data = sim.snapshot(performance.timeOrigin + now);
   const traffic = packTrafficCars(trafficMgr.cars);
+  const span = sectorSpanAtS(currentPlayerS);
   const msg: FromWorker = {
     type: 'snapshot',
     data,
@@ -298,6 +343,11 @@ setInterval(() => {
     traffic,
     // State traffic berasal dari akhir langkah terakhir, bukan waktu dinding `now`.
     trafficTimeMs: performance.timeOrigin + now - sim.pendingSeconds * 1000,
+    trafficPhase: trafficMgr.currentPhase(currentPlayerS),
+    trafficAhead: trafficMgr.aheadSameCount(currentPlayerS),
+    sector: span.sector,
+    sectorNext: span.nextSector,
+    sectorRemainingM: span.remainingM,
     run: tracker.snapshot(),
     collisions: snapshotCollisionRing(collisionRing),
   };

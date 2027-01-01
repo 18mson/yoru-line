@@ -118,6 +118,9 @@ describe('TrafficManager (Langkah 5.1)', () => {
     tm.cars[3].wreckYaw = 0.7;
     tm.cars[3].wreckYawRate = 2.1;
     tm.cars[3].lampBroken = 9;
+    tm.cars[3].dents = [
+      { x: 0.82, y: 0.55, z: -1.4, nx: -1, ny: 0, nz: 0.2, radius: 0.62, depth: 0.11 },
+    ];
     const buf = packTrafficCars(tm.cars);
     expect(buf.length).toBe(tm.cars.length * TRAFFIC_PACK_STRIDE);
 
@@ -364,6 +367,33 @@ describe('TrafficManager (Langkah 5.1)', () => {
     expect(minGap).toBeGreaterThanOrEqual(1.9);
     expect(maxGap).toBeGreaterThan(startGap + 3);
     expect(moving.s).toBeLessThan(100);
+  });
+
+  it('NPC tidak memulai pindah lajur ke lajur pemain diam ~20 m di depan walau tertahan leader', () => {
+    const tm = new TrafficManager({ seed: 1, sameDirCount: 2, oppDirCount: 0 }, 0);
+    const [car, leader] = tm.cars;
+    const playerS = 200;
+    const playerD = laneCenterD(1, 1);
+    // Mobil di lajur tepi 0, pemain diam di lajur tengah 1 sekitar 20 m di depan,
+    // leader berhenti di lajur 0 memaksa keinginan menyalip.
+    for (const c of [car, leader]) {
+      c.lane = 0; c.targetLane = 0;
+      c.d = laneCenterD(1, 0); c.fromD = c.d; c.toD = c.d;
+    }
+    car.s = playerS - 20; car.v = 0; car.targetSpeed = 25;
+    leader.s = car.s + car.halfL + leader.halfL + 7; leader.v = 0; leader.targetSpeed = 0;
+
+    let minGap = Infinity;
+    let enteredPlayerLane = false;
+    for (let step = 0; step < 200; step++) {
+      tm.update(0.05, playerS, playerD, 0);
+      minGap = Math.min(minGap, minPlayerGap(tm, playerS, playerD));
+      if (car.lane === 1 || car.targetLane === 1) enteredPlayerLane = true;
+    }
+    expect(enteredPlayerLane).toBe(false);
+    expect(car.lane).toBe(0);
+    expect(car.targetLane).toBe(0);
+    expect(minGap).toBeGreaterThan(1);
   });
 
   it('pemain diam tidak pernah ditabrak NPC di beberapa seed (5 × 60 dtk)', () => {

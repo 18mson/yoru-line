@@ -1,4 +1,5 @@
 import { presetFeatures, type GraphicsPreset } from '../render/presets';
+import { TRAFFIC_CONFIG } from '../traffic/director';
 
 export const SETTINGS_STORAGE_KEY = 'yoru-line.settings.v1';
 
@@ -32,8 +33,8 @@ export const DEFAULT_PLAYER_SETTINGS: PlayerSettings = {
   cameraShake: true,
   soundEnabled: true,
   soundVolume: 0.7,
-  trafficSame: 14,
-  trafficOpp: 4,
+  trafficSame: TRAFFIC_CONFIG.defaultSameDir,
+  trafficOpp: TRAFFIC_CONFIG.defaultOppDir,
   manualOverrides: { motionBlur: false, bloom: false, rain: false },
 };
 
@@ -72,7 +73,7 @@ export function parsePlayerSettings(raw: string | null): PlayerSettings {
     cameraShake: bool(data.cameraShake, d.cameraShake),
     soundEnabled: bool(data.soundEnabled, d.soundEnabled),
     soundVolume: num(data.soundVolume, d.soundVolume, 0, 1),
-    trafficSame: Math.round(num(data.trafficSame, d.trafficSame, 0, 40)),
+    trafficSame: Math.round(num(data.trafficSame, d.trafficSame, 0, TRAFFIC_CONFIG.maxSameDir)),
     trafficOpp: Math.round(num(data.trafficOpp, d.trafficOpp, 0, 16)),
     manualOverrides: {
       motionBlur: bool(manual.motionBlur, false),

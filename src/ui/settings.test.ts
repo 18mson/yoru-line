@@ -21,7 +21,7 @@ describe('render/pengaturan pemain', () => {
       cameraShake: true,
       soundEnabled: true,
       soundVolume: 0.7,
-      trafficSame: 14,
+      trafficSame: 36,
       trafficOpp: 4,
       manualOverrides: { motionBlur: false, bloom: false, rain: false },
     });
@@ -43,7 +43,7 @@ describe('render/pengaturan pemain', () => {
     expect(parsed.bloom).toBe(true);
     expect(parsed.cameraShake).toBe(false);
     expect(parsed.soundVolume).toBe(1);
-    expect(parsed.trafficSame).toBe(40);
+    expect(parsed.trafficSame).toBe(36);
     expect(parsed.trafficOpp).toBe(0);
     expect(parsed.manualOverrides).toEqual({ motionBlur: false, bloom: true, rain: false });
   });

@@ -1,6 +1,7 @@
 import { createState, unpackState, type CarState, type Input, type Tuning } from '../physics/car';
 import { MAX_EXTRAPOLATE, SNAPSHOT_LENGTH, poseAt, type Pose } from '../physics/sim';
 import type { CollisionEvent, FromWorker, RunStatus, ToWorker } from '../physics/protocol';
+import type { TrafficSector } from '../traffic/director';
 import { emptyRunStatus } from '../traffic/runScore';
 import { extrapolateTrafficCars, unpackTrafficCars, type TrafficCar } from '../traffic/traffic';
 
@@ -10,6 +11,13 @@ export class PhysicsClient {
   run: RunStatus = emptyRunStatus();
   /** Ring 8 event tabrakan terakhir dari worker (Fase 6.1). */
   collisions: CollisionEvent[] = [];
+  /** Info dev traffic: fase director & jumlah mobil searah dalam 250 m di depan pemain. */
+  trafficPhase: 'platoon' | 'gap' = 'platoon';
+  trafficAhead = 0;
+  /** Sektor rute aktif & sisa jarak ke sektor berikutnya (HUD). */
+  sector: TrafficSector = 'kota';
+  sectorNext: TrafficSector = 'terowongan';
+  sectorRemainingM = 3000;
   private snap: Float64Array = new Float64Array(SNAPSHOT_LENGTH);
   private readonly latestTraffic: TrafficCar[] = [];
   private readonly renderTraffic: TrafficCar[] = [];
@@ -19,12 +27,17 @@ export class PhysicsClient {
 
   constructor() {
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => {
-      const { data, steps, traffic, trafficTimeMs, run, collisions } = e.data;
+      const { data, steps, traffic, trafficTimeMs, trafficPhase, trafficAhead, sector, sectorNext, sectorRemainingM, run, collisions } = e.data;
       unpackState(data, this.state);
       this.snap = data;
       this.steps = steps;
       unpackTrafficCars(traffic, this.latestTraffic);
       this.trafficTimeMs = trafficTimeMs;
+      this.trafficPhase = trafficPhase;
+      this.trafficAhead = trafficAhead;
+      this.sector = sector;
+      this.sectorNext = sectorNext;
+      this.sectorRemainingM = sectorRemainingM;
       this.run = run;
       this.collisions = collisions ?? [];
     };
@@ -45,8 +58,8 @@ export class PhysicsClient {
   setTuning(tuning: Tuning): void { this.post({ type: 'tuning', tuning }); }
   shift(d: number): void { this.post({ type: 'shift', d }); }
   reset(): void { this.post({ type: 'reset' }); }
-  setRoad(enabled: boolean, seed: number, straightOnly: boolean, startS = 0): void {
-    this.post({ type: 'road', enabled, seed, straightOnly, startS });
+  setRoad(enabled: boolean, seed: number, straightOnly: boolean, startS = 0, random = false): void {
+    this.post({ type: 'road', enabled, seed, straightOnly, startS, random });
   }
   setTrafficDensity(sameDir: number, oppDir: number): void {
     this.post({ type: 'trafficDensity', sameDir, oppDir });

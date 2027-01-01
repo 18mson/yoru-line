@@ -1,4 +1,5 @@
 import type { Input, Tuning } from './car';
+import type { TrafficSector } from '../traffic/director';
 
 export type CollisionType = 'none' | 'scrape' | 'crash';
 
@@ -66,7 +67,7 @@ export type ToWorker =
   | { type: 'tuning'; tuning: Tuning }
   | { type: 'shift'; d: number }
   | { type: 'reset' }
-  | { type: 'road'; enabled: boolean; seed: number; straightOnly: boolean; startS?: number }
+  | { type: 'road'; enabled: boolean; seed: number; straightOnly: boolean; startS?: number; random?: boolean }
   | { type: 'trafficDensity'; sameDir: number; oppDir: number }
   | { type: 'npcPassThrough'; enabled: boolean }
   /** Fase 6.5: reaksi NPC terpental/berputar/hazard saat ditabrak. */
@@ -84,6 +85,14 @@ export type FromWorker = {
   traffic: Float64Array;
   /** Waktu epoch (ms) saat state traffic berada (akhir langkah fisika terakhir). */
   trafficTimeMs: number;
+  /** Fase director (platoon/gap) di posisi pemain saat snapshot diambil. */
+  trafficPhase: 'platoon' | 'gap';
+  /** Jumlah mobil searah dalam 250 m di depan pemain saat snapshot diambil. */
+  trafficAhead: number;
+  /** Sektor rute aktif & sisa jarak ke batas sektor berikutnya (HUD). */
+  sector: TrafficSector;
+  sectorNext: TrafficSector;
+  sectorRemainingM: number;
   run: RunStatus;
   /** Ring 8 event tabrakan terakhir agar burst antar-snapshot tidak hilang. */
   collisions: CollisionEvent[];

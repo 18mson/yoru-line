@@ -129,6 +129,106 @@ describe('model mobil pemain (car_player.glb)', () => {
     expect(Math.min(...widths)).toBeGreaterThan(0.33);
   });
 
+  it('normal dihitung ulang setelah decimation: tanpa seam di permukaan halus, crease hanya di celah panel', async () => {
+    const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
+    const doc = await io.read(new URL('../../public/models/car_player.glb', import.meta.url).pathname);
+    const root = doc.getRoot();
+    const checks: Array<{ mat: string; node: string; prim: Primitive }> = [];
+    for (const node of root.listNodes()) {
+      const mesh = node.getMesh();
+      if (!mesh) continue;
+      for (const prim of mesh.listPrimitives()) {
+        const mat = prim.getMaterial()?.getName() ?? '';
+        if (['Body', 'Detail', 'Trim', 'Chrome', 'Interior', 'Rim'].includes(mat)) {
+          checks.push({ mat, node: node.getName(), prim });
+        }
+      }
+    }
+    expect(checks.length).toBeGreaterThan(5);
+
+    const angleDeg = (a: number[], b: number[]): number => {
+      const d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      return (Math.acos(Math.max(-1, Math.min(1, d))) * 180) / Math.PI;
+    };
+    for (const { mat, node, prim } of checks) {
+      const pos = prim.getAttribute('POSITION')!.getArray()!;
+      const nrm = prim.getAttribute('NORMAL')!.getArray()!;
+      const idx = prim.getIndices()!.getArray()!;
+      const triCount = idx.length / 3;
+      let badCorners60 = 0, badCorners90 = 0;
+      for (let i = 0; i < nrm.length; i += 3) {
+        expect(Number.isFinite(nrm[i]) && Number.isFinite(nrm[i + 1]) && Number.isFinite(nrm[i + 2])).toBe(true);
+        const len = Math.hypot(nrm[i], nrm[i + 1], nrm[i + 2]);
+        expect(Math.abs(len - 1)).toBeLessThan(1e-3);
+      }
+      const weldKey = (v: number): string => {
+        const a = Math.round(pos[v * 3] * 1e5), b = Math.round(pos[v * 3 + 1] * 1e5), c = Math.round(pos[v * 3 + 2] * 1e5);
+        return `${a},${b},${c}`;
+      };
+      const weldMap = new Map<string, number>();
+      const weldId = (v: number): number => {
+        const k = weldKey(v);
+        let id = weldMap.get(k);
+        if (id === undefined) { id = weldMap.size; weldMap.set(k, id); }
+        return id;
+      };
+      const faceN: number[][] = [];
+      const wtri: number[][] = [];
+      for (let t = 0; t < triCount; t++) {
+        const a = idx[t * 3], b = idx[t * 3 + 1], c = idx[t * 3 + 2];
+        const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
+        const bx = pos[b * 3], by = pos[b * 3 + 1], bz = pos[b * 3 + 2];
+        const cx = pos[c * 3], cy = pos[c * 3 + 1], cz = pos[c * 3 + 2];
+        let nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+        let ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+        let nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        const l = Math.hypot(nx, ny, nz) || 1;
+        nx /= l; ny /= l; nz /= l;
+        faceN.push([nx, ny, nz]);
+        wtri.push([weldId(a), weldId(b), weldId(c)]);
+        for (const v of [a, b, c]) {
+          const ang = angleDeg([nx, ny, nz], [nrm[v * 3], nrm[v * 3 + 1], nrm[v * 3 + 2]]);
+          if (ang > 60) badCorners60++;
+          if (ang > 90) badCorners90++;
+        }
+      }
+      const edges = new Map<string, Array<{ t: number; a: number; b: number }>>();
+      for (let t = 0; t < triCount; t++) {
+        for (const [a, b] of [[0, 1], [1, 2], [2, 0]]) {
+          const u = wtri[t][a], v = wtri[t][b];
+          const key = u < v ? `${u}:${v}` : `${v}:${u}`;
+          let l = edges.get(key);
+          if (!l) { l = []; edges.set(key, l); }
+          l.push({ t, a, b });
+        }
+      }
+      let smoothSeams = 0;
+      for (const l of edges.values()) {
+        if (l.length !== 2) continue;
+        const e0 = l[0], e1 = l[1];
+        const dihedral = angleDeg(faceN[e0.t], faceN[e1.t]);
+        if (dihedral >= 25) continue;
+        for (const k0 of [e0.a, e0.b]) {
+          const w0 = wtri[e0.t][k0];
+          const k1 = wtri[e1.t][e1.a] === w0 ? e1.a : (wtri[e1.t][e1.b] === w0 ? e1.b : -1);
+          if (k1 < 0) continue;
+          const v0 = idx[e0.t * 3 + k0], v1 = idx[e1.t * 3 + k1];
+          if (v0 === v1) continue;
+          const jump = angleDeg(
+            [nrm[v0 * 3], nrm[v0 * 3 + 1], nrm[v0 * 3 + 2]],
+            [nrm[v1 * 3], nrm[v1 * 3 + 1], nrm[v1 * 3 + 2]],
+          );
+          if (jump > 15) smoothSeams++;
+        }
+      }
+      expect(smoothSeams, `${node}/${mat} masih punya seam normal di permukaan halus`).toBe(0);
+      if (mat === 'Body') {
+        expect(badCorners60 / (triCount * 3)).toBeLessThan(0.002);
+        expect(badCorners90 / (triCount * 3)).toBeLessThan(0.0005);
+      }
+    }
+  });
+
   it('ukuran OBB manifest mobil pemain tidak berubah', async () => {
     const { MANIFEST } = await import('./manifest');
     expect(MANIFEST['car.player'].size).toEqual([1.77, 1.04, 3.91]);

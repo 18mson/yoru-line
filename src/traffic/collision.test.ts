@@ -38,6 +38,7 @@ function makeCar(over: Partial<TrafficCar> = {}): TrafficCar {
     wreckYaw: 0,
     wreckYawRate: 0,
     lampBroken: 0,
+    dents: [],
     ...over,
   };
 }
@@ -227,6 +228,11 @@ describe('traffic/collision — senggolan vs tabrakan keras', () => {
     // Fase 6.6: benturan >= 8 km/jam memecahkan satu lampu di sisi kontak (pemain di kiri NPC).
     expect(brokenLampCount(car.lampBroken)).toBe(1);
     expect(car.lampBroken & (LAMP_FRONT_LEFT | LAMP_REAR_LEFT)).not.toBe(0);
+    // Penyok bodi NPC tercatat di sisi kontak, mengarah ke dalam bodi (menjauhi pemain).
+    expect(car.dents).toHaveLength(1);
+    expect(car.dents[0].depth).toBeGreaterThan(0);
+    expect(car.dents[0].nx).toBeLessThan(0);
+    expect(car.dents[0].nz).toBeCloseTo(0, 6);
 
     // Toggle wreck dimatikan: NPC tetap solid tetapi tidak terpental/berputar.
     const S2 = createState(6.325, 51.2, 0);
@@ -239,8 +245,9 @@ describe('traffic/collision — senggolan vs tabrakan keras', () => {
     expect(car2.wreckVd).toBe(0);
     expect(car2.wreckYawRate).toBe(0);
     expect(brokenLampCount(car2.lampBroken)).toBe(1);
+    expect(car2.dents).toHaveLength(1);
 
-    // Toggle kerusakan (Fase 6.6) dimatikan: lampu NPC tidak pecah.
+    // Toggle kerusakan (Fase 6.6) dimatikan: lampu & bodi NPC tidak rusak.
     const S3 = createState(6.325, 51.2, 0);
     S3.u = 20;
     S3.v = -4;
@@ -249,6 +256,7 @@ describe('traffic/collision — senggolan vs tabrakan keras', () => {
     collideTraffic(S3, [car3], { playerS: 51.2, damageEnabled: false });
     expect(car3.wrecked).toBe(true);
     expect(car3.lampBroken).toBe(0);
+    expect(car3.dents).toHaveLength(0);
   });
 
   it('senggolan < 8 km/jam tidak membuat NPC terpental', () => {
@@ -263,6 +271,7 @@ describe('traffic/collision — senggolan vs tabrakan keras', () => {
     expect(car.wreckVd).toBe(0);
     expect(car.wreckYawRate).toBe(0);
     expect(car.lampBroken).toBe(0);
+    expect(car.dents).toHaveLength(0);
   });
 
   it('trafficObb memakai yaw wreck untuk searah, lawan arah, dan spline', () => {

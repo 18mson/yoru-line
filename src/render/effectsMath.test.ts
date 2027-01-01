@@ -16,6 +16,7 @@ import {
   splashOffset,
   sprayEmissionRate,
   sprayStrength,
+  wrapRainAxis,
 } from './effectsMath';
 
 describe('render/effectsMath', () => {
@@ -134,5 +135,15 @@ describe('render/effectsMath', () => {
     expect(rainLightFactor(RAIN_LIGHT_RADIUS + 5)).toBe(0);
     expect(rainLightFactor(RAIN_LIGHT_RADIUS / 2)).toBeCloseTo(0.25, 6);
     expect(rainLightFactor(2)).toBeGreaterThan(rainLightFactor(5));
+  });
+
+  it('wrapRainAxis: memetakan nilai negatif/positif ke [min, min+length)', () => {
+    expect(wrapRainAxis(0, -6, 32)).toBe(0);
+    expect(wrapRainAxis(-6, -6, 32)).toBe(-6);
+    expect(wrapRainAxis(-7, -6, 32)).toBeCloseTo(25, 9);
+    expect(wrapRainAxis(26, -6, 32)).toBeCloseTo(-6, 9);
+    expect(wrapRainAxis(1000.5, -14, 28)).toBeCloseTo(-14 + (((1000.5 + 14) % 28)), 9);
+    expect(wrapRainAxis(-3, 0, 14)).toBeCloseTo(11, 9);
+    expect(wrapRainAxis(5, -1, 0)).toBe(-1);
   });
 });

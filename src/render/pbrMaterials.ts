@@ -332,6 +332,8 @@ export interface PbrMaterialSet {
   joint: THREE.MeshStandardMaterial;
   marking: THREE.MeshStandardMaterial;
   concrete: THREE.MeshStandardMaterial;
+  /** Permukaan teluk yang tenang, di bawah dek jembatan. */
+  bayWater: THREE.MeshStandardMaterial;
   /** Reflektor kecil amber di guardrail/median (Fase 2.4). */
   reflector: THREE.MeshStandardMaterial;
   /** Dinding + atap terowongan beton (dua sisi agar terlihat dari dalam maupun luar). */
@@ -339,6 +341,10 @@ export interface PbrMaterialSet {
   /** Strip lampu atap terowongan (emissive). */
   tunnelStrip: THREE.Material;
   metal: THREE.MeshStandardMaterial;
+  /** Baja arsitektural untuk landmark sektor (menara, mercusuar, pagoda). */
+  landmarkSteel: THREE.MeshStandardMaterial;
+  /** Aksen emissive hangat (jendela menara, lentera mercusuar, lampion pagoda). */
+  landmarkGlow: THREE.MeshStandardMaterial;
   sign: THREE.MeshStandardMaterial;
   buildingNear: THREE.Material;
   buildingMid: THREE.Material;
@@ -486,6 +492,10 @@ export function createPbrMaterials(): PbrMaterialSet {
   });
   const concreteTex = setupTex(concreteCanvas, THREE.SRGBColorSpace, 1, 1);
   concreteTex.anisotropy = 8;
+
+  // Normal map air teluk: riak halus memakai field noise prosedural yang sama.
+  const bayWaterNorm = setupTex(normalCanvas, THREE.NoColorSpace, 4, 12);
+  bayWaterNorm.anisotropy = 8;
 
   // 2. Marka jalan sedikit aus
   const markCanvas = makeCanvas(64, 128, (g) => {
@@ -776,6 +786,15 @@ export function createPbrMaterials(): PbrMaterialSet {
     joint: new THREE.MeshStandardMaterial({ color: 0x2a2f38, roughness: 0.55, metalness: 0.35 }),
     marking: new THREE.MeshStandardMaterial({ map: markMap, roughness: 0.78, metalness: 0.02 }),
     concrete: new THREE.MeshStandardMaterial({ map: concreteTex, color: 0x9aa1ab, roughness: 0.9, metalness: 0.04, emissive: new THREE.Color(0x0a0e16) }),
+    bayWater: new THREE.MeshStandardMaterial({
+      color: 0x0f2b3d,
+      normalMap: bayWaterNorm,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.18,
+      metalness: 0.42,
+      emissive: new THREE.Color(0x061320),
+      emissiveIntensity: 0.55,
+    }),
     reflector: new THREE.MeshStandardMaterial({
       color: 0x2a1600,
       emissive: new THREE.Color(0xff9a3c),
@@ -801,6 +820,20 @@ export function createPbrMaterials(): PbrMaterialSet {
       side: THREE.DoubleSide,
     }),
     metal: new THREE.MeshStandardMaterial({ color: 0x7c848f, roughness: 0.38, metalness: 0.82 }),
+    landmarkSteel: new THREE.MeshStandardMaterial({
+      color: 0x252d38,
+      roughness: 0.52,
+      metalness: 0.55,
+      emissive: new THREE.Color(0x05090f),
+      emissiveIntensity: 0.7,
+    }),
+    landmarkGlow: new THREE.MeshStandardMaterial({
+      color: 0x3d2a16,
+      emissive: new THREE.Color(0xffb15c),
+      emissiveIntensity: 2.35,
+      roughness: 0.4,
+      metalness: 0.05,
+    }),
     sign: new THREE.MeshStandardMaterial({
       map: signMap,
       emissiveMap: signMap,

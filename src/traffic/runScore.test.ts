@@ -35,6 +35,7 @@ function makeCar(over: Partial<TrafficCar> = {}): TrafficCar {
     wreckYaw: 0,
     wreckYawRate: 0,
     lampBroken: 0,
+    dents: [],
     ...over,
   };
 }

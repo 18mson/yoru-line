@@ -122,14 +122,16 @@ function createRainLines(): {
   });
   const aSpeed = attribute('aSpeed', 'float');
   const aEnd = attribute('aEnd', 'float');
-  // Posisi dasar tiap tetesan diambil dari atribut position, lalu dijatuhkan berulang di dalam kotak
-  // mengikuti vektor hujan relatif kamera (turun + terdorong ke belakang seiring laju mobil).
+  // Medan tetesan berjangkar dunia di sekitar kamera: posisi dunia = basePos + jatuh, lalu
+  // direlatifkan ke kamera dan di-wrap ke kotak. Saat kamera bergerak, tetesan tertinggal
+  // di dunia (parallax) alih-alih ikut menempel pada kamera.
   const basePos = attribute('position', 'vec3');
-  const fall = basePos.add(uFall.mul(uTime).mul(aSpeed));
+  const worldPos = basePos.add(uFall.mul(uTime).mul(aSpeed));
+  const rel = worldPos.sub(uCamPos);
   // Wrap per sumbu ke ukuran kotak hujan; mod WGSL bisa negatif, jadi dibungkus sekali lagi.
-  const x = mod(mod(fall.x.add(float(RAIN_BOX_X)), float(RAIN_BOX_X * 2)).add(float(RAIN_BOX_X * 2)), float(RAIN_BOX_X * 2)).sub(float(RAIN_BOX_X));
-  const y = mod(mod(fall.y, float(RAIN_BOX_H)).add(float(RAIN_BOX_H)), float(RAIN_BOX_H)).add(float(RAIN_BOX_Y_MIN));
-  const z = mod(mod(fall.z.sub(float(RAIN_BOX_Z_MIN)), float(RAIN_BOX_Z_LEN)).add(float(RAIN_BOX_Z_LEN)), float(RAIN_BOX_Z_LEN)).add(float(RAIN_BOX_Z_MIN));
+  const x = mod(mod(rel.x.add(float(RAIN_BOX_X)), float(RAIN_BOX_X * 2)).add(float(RAIN_BOX_X * 2)), float(RAIN_BOX_X * 2)).sub(float(RAIN_BOX_X));
+  const y = mod(mod(rel.y, float(RAIN_BOX_H)).add(float(RAIN_BOX_H)), float(RAIN_BOX_H)).add(float(RAIN_BOX_Y_MIN));
+  const z = mod(mod(rel.z.sub(float(RAIN_BOX_Z_MIN)), float(RAIN_BOX_Z_LEN)).add(float(RAIN_BOX_Z_LEN)), float(RAIN_BOX_Z_LEN)).add(float(RAIN_BOX_Z_MIN));
   const head = uCamPos.add(vec3(x, y, z));
 
   const lightTerm = (lp: THREE.UniformNode<'vec3', THREE.Vector3>, w: number) => {

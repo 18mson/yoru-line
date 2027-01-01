@@ -1,8 +1,16 @@
 import * as THREE from 'three/webgpu';
 import {
-  abs, attribute, cameraPosition, clamp, dot, float, floor, fract, length, max, min, mix, mod, normalLocal, normalWorld, positionGeometry, positionLocal, positionWorld, pow, smoothstep, sqrt, step, texture, transformNormalToView, uniform, uv, vec3,
+  BRDF_GGX, BRDF_Lambert, F_Schlick, abs, attribute, cameraPosition, clamp, clearcoatNormalView,
+  clearcoatRoughness, cos, diffuseContribution, dot, exp, float, floor, fract, length, luminance, max, min,
+  mix, mod, normalLocal, normalView, normalWorld, normalize, positionGeometry, positionLocal,
+  positionViewDirection, positionWorld, pow, reflect, roughness, smoothstep, specularColor,
+  specularColorBlended, specularF90, sqrt, step, texture, transformNormalToView, uniform, uv, vec3,
 } from 'three/tsl';
-import { PJU_LIGHT_Y, PJU_PHASE, PJU_SPACING } from './pjuConfig';
+import {
+  PJU_HEAD_LATERAL, PJU_HEAD_Y, PJU_LIGHT_Y, PJU_PHASE, PJU_SPACING,
+} from './pjuConfig';
+import { PJU_LIGHT_TAG } from './lighting34';
+import { MAX_NPC_DENTS, MAX_PLAYER_DENTS, type Dent } from '../traffic/dentDamage';
 import { playerCarMaterialRole } from './playerCarMaterials';
 import { buildDropletNormalMap, DROPLET_TEXTURE_SIZE, DROPLET_TILE_METERS } from './rainDroplets';
 import {
@@ -11,11 +19,37 @@ import {
 
 export const DEFAULT_BODY_ENV_INTENSITY = 1.55;
 
+/** Batas minimum roughness agar kilau specular tidak menjadi titik bloom saat malam. */
+export const BODY_MIN_ROUGHNESS = 0.3;
+export const GLASS_MIN_ROUGHNESS = 0.1;
+export const CHROME_MIN_ROUGHNESS = 0.16;
+/** Batas luminansi specular langsung bodi (lokal material, sebelum output/bloom). */
+export const MAX_BODY_SPECULAR_LUMINANCE = 1.0;
+/** Kekuatan strip refleksi analitik pengganti specular PJU pada bodi. */
+export const BODY_PJU_STRIP_INTENSITY = 1.15;
+/** Setengah lebar Gaussian tiap garis lampu di bidang pantul (meter). */
+const BODY_STRIP_SIGMA = 1.4;
+
 /** Posisi s mobil (meter) & offset lateral ke lampu PJU; dipakai kubah IBL bodi per-fragmen. */
 export const bodyPjuPhase = uniform(0);
 export const bodyPjuLateral = uniform(0.525);
 export const bodyPjuCenterZ = uniform(0);
 export const bodyPjuZScale = uniform(1);
+/** 0 di luar terowongan, 1 di dalam (warna strip PJU hangat -> putih dingin). */
+export const bodyPjuTunnel = uniform(0);
+/** 0 saat lampu jalan mati/clay, 1 saat lampu PJU aktif. */
+export const bodyPjuStripStrength = uniform(1);
+
+/** Kerangka jalan dekat mobil untuk menghitung titik potong sinar pantul ke bidang PJU (bebas floating origin). */
+export const bodyRoadCarX = uniform(0);
+export const bodyRoadCarZ = uniform(0);
+export const bodyRoadY = uniform(0);
+export const bodyRoadTx = uniform(0);
+export const bodyRoadTz = uniform(1);
+export const bodyRoadNx = uniform(1);
+export const bodyRoadNz = uniform(0);
+/** Koordinat lateral mobil bertanda pada kerangka jalan (meter; + = kiri). */
+export const bodyPlayerD = uniform(0);
 
 /**
  * Faktor IBL 0.15..1 per titik bodi: setiap fragmen memakai posisi z lokalnya sendiri,
@@ -50,6 +84,146 @@ function createBodyPjuAoNode(): THREE.Node<'float'> {
   const minRaw = attAt(sqrt(base2.add(float(halfSpacing * halfSpacing)))).mul(float(2));
   const level = clamp(raw.sub(minRaw).div(maxRaw.sub(minRaw)), 0, 1);
   return mix(float(0.4), float(1.0), level);
+}
+
+/**
+ * Strip refleksi analitik PJU pada bodi (pengganti specular PointLight PJU yang dihapus).
+ * Untuk tiap fragmen: sinar pantul R = reflect(-V, N) dipotong ke bidang lampu PJU
+ * (y = roadY + PJU_HEAD_Y). Titik potong Q diproyeksikan ke kerangka jalan relatif
+ * terhadap mobil, lalu dicocokkan dengan dua garis lampu memanjang di d = ±2.8 m
+ * (Gaussian lateral + modulasi periodik 35 m di sepanjang jalan). Karena memakai selisih
+ * Q - posisi mobil dan fase s modulo, hasilnya tidak meloncat saat floating origin bergeser.
+ */
+function createBodyPjuStripNode(mask?: THREE.Node<'float'>): THREE.Node<'vec3'> {
+  const n = normalize(normalWorld);
+  const view = normalize(cameraPosition.sub(positionWorld));
+  const r = reflect(view.negate(), n);
+  const planeY = bodyRoadY.add(float(PJU_HEAD_Y));
+  // t = (planeY - P.y) / R.y; R.y <= 0 berarti pantulan ke bawah (tanpa garis lampu).
+  const rayT = planeY.sub(positionWorld.y).div(max(r.y, float(0.05)));
+  const relX = positionWorld.x.add(r.x.mul(rayT)).sub(bodyRoadCarX);
+  const relZ = positionWorld.z.add(r.z.mul(rayT)).sub(bodyRoadCarZ);
+  const sOff = relX.mul(bodyRoadTx).add(relZ.mul(bodyRoadTz));
+  const dOff = relX.mul(bodyRoadNx).add(relZ.mul(bodyRoadNz));
+  const sQ = bodyPjuPhase.add(sOff);
+  const dQ = bodyPlayerD.add(dOff);
+
+  const lineAt = (lateral: number): THREE.Node<'float'> => {
+    const dd = dQ.sub(float(lateral)).div(float(BODY_STRIP_SIGMA));
+    return exp(dd.mul(dd).negate());
+  };
+  const lines = lineAt(PJU_HEAD_LATERAL).add(lineAt(-PJU_HEAD_LATERAL));
+
+  // Modulasi memanjang periodik mengikuti jarak tempuh; baseline > 0 agar garis tak pernah hilang.
+  const phase = sQ.sub(float(PJU_PHASE)).div(float(PJU_SPACING)).mul(float(Math.PI * 2));
+  const along = float(0.42).add(float(0.58).mul(cos(phase).mul(0.5).add(0.5)));
+
+  const gate = smoothstep(0.0, 0.12, r.y);
+  const ndotv = clamp(dot(n, view), 0.0, 1.0);
+  const fresnel = float(0.04).add(float(0.96).mul(pow(float(1).sub(ndotv), 5.0)));
+
+  const warm = vec3(1.0, 0.63, 0.30);
+  const cool = vec3(0.80, 0.88, 1.0);
+  const color = mix(warm, cool, bodyPjuTunnel);
+
+  let result = color
+    .mul(lines)
+    .mul(along)
+    .mul(gate)
+    .mul(fresnel)
+    .mul(BODY_PJU_STRIP_INTENSITY)
+    .mul(bodyPjuStripStrength);
+  if (mask) result = result.mul(mask);
+  return result;
+}
+
+/** Clamp luminansi kontribusi specular langsung (lokal material bodi, sebelum output/bloom). */
+function clampSpecularLuminance(spec: THREE.Node<'vec3'>): THREE.Node<'vec3'> {
+  const lum = max(luminance(spec), float(1e-4));
+  const scale = min(float(1.0), float(MAX_BODY_SPECULAR_LUMINANCE).div(lum));
+  return spec.mul(scale);
+}
+
+/**
+ * Lighting model physical khusus material bodi:
+ * - lampu ber-tag `PJU_LIGHT_TAG` hanya memberi difusi (specular langsung & clearcoat dilewati);
+ * - specular langsung dari lampu lain (key/fill/spot/rem) dibatasi luminansinya.
+ * Material lain (aspal, lampu belakang, kaca, krom) tetap memakai model physical standar.
+ */
+class BodyPhysicalLightingModel extends THREE.PhysicalLightingModel {
+  constructor() {
+    super(true);
+  }
+
+  override direct(lightData: THREE.LightingModelDirectInput, _builder: THREE.NodeBuilder): void {
+    type V3 = THREE.Node<'vec3'>;
+    type F = THREE.Node<'float'>;
+    const lightDirection = lightData.lightDirection as V3;
+    const lightColor = lightData.lightColor as V3;
+    const directDiffuse = lightData.reflectedLight.directDiffuse as V3;
+    const directSpecular = lightData.reflectedLight.directSpecular as V3;
+    const light = (lightData.lightNode as unknown as {
+      light?: { userData?: Record<string, unknown> } | null;
+    }).light;
+    const isPju = light?.userData?.[PJU_LIGHT_TAG] === true;
+
+    const dotNL = normalView.dot(lightDirection).clamp() as F;
+    const irradiance = dotNL.mul(lightColor) as V3;
+    const halfDir = lightDirection.add(positionViewDirection).normalize() as V3;
+    const dotVH = positionViewDirection.dot(halfDir).clamp() as F;
+    const fresnel = F_Schlick({ f0: specularColor, f90: specularF90, dotVH }) as unknown as V3;
+    const diffuseBRDF = BRDF_Lambert({ diffuseColor: diffuseContribution }) as unknown as V3;
+    directDiffuse.addAssign(irradiance.mul(diffuseBRDF).mul(float(1.0).sub(fresnel)) as V3);
+
+    if (isPju) return;
+
+    if (this.clearcoatSpecularDirect !== null) {
+      const dotNLcc = clearcoatNormalView.dot(lightDirection).clamp() as F;
+      const ccIrradiance = dotNLcc.mul(lightColor) as V3;
+      // normalView pada clearcoat perlu diteruskan; tipe deklarasi three belum memuatnya.
+      const ccBRDF = BRDF_GGX({
+        lightDirection,
+        f0: vec3(0.04),
+        f90: float(1.0),
+        roughness: clearcoatRoughness,
+        normalView: clearcoatNormalView,
+      } as Parameters<typeof BRDF_GGX>[0]) as unknown as V3;
+      const ccSpec = ccIrradiance.mul(ccBRDF) as V3;
+      (this.clearcoatSpecularDirect as V3).addAssign(clampSpecularLuminance(ccSpec));
+    }
+
+    const specularBRDF = BRDF_GGX({
+      lightDirection,
+      f0: specularColorBlended,
+      f90: specularF90,
+      roughness,
+    }) as unknown as V3;
+    const specular = irradiance
+      .mul(specularBRDF)
+      .mul((this.multiScatteringCompensation ?? float(1.0)) as V3) as V3;
+    directSpecular.addAssign(clampSpecularLuminance(specular));
+  }
+
+  override finish(builder: THREE.NodeBuilder): void {
+    const { outgoingLight, reflectedLight } = builder.context as {
+      outgoingLight: THREE.Node<'vec3'>;
+      reflectedLight: { directSpecular: THREE.Node<'vec3'>; indirectSpecular: THREE.Node<'vec3'> };
+    };
+    const specular = reflectedLight.directSpecular.add(reflectedLight.indirectSpecular);
+    outgoingLight.assign(outgoingLight.sub(specular).add(clampSpecularLuminance(specular)));
+    if (this.clearcoatSpecularDirect && this.clearcoatSpecularIndirect) {
+      const direct = this.clearcoatSpecularDirect as THREE.Node<'vec3'>;
+      const indirect = this.clearcoatSpecularIndirect as THREE.Node<'vec3'>;
+      direct.assign(clampSpecularLuminance(direct.add(indirect)));
+      indirect.assign(vec3(0));
+    }
+    super.finish(builder);
+  }
+}
+
+function applyPlayerBodyLighting(mat: THREE.MeshPhysicalNodeMaterial): void {
+  mat.setupLightingModel = () => new BodyPhysicalLightingModel();
+  mat.emissiveNode = createBodyPjuStripNode();
 }
 
 /**
@@ -169,13 +343,112 @@ function getDropletNormalTexture(): THREE.DataTexture {
 }
 
 /**
+ * Fase 6.6: penyok bodi visual. Medan perpindahan dihitung di ruang geometri mesh;
+ * konstanta & falloff disamakan dengan src/traffic/dentDamage.ts (diuji di sana).
+ */
+export const playerDentCenters = Array.from({ length: MAX_PLAYER_DENTS }, () => uniform(new THREE.Vector3(0, 0, 0)));
+export const playerDentDirs = Array.from({ length: MAX_PLAYER_DENTS }, () => uniform(new THREE.Vector3(0, 0, 1)));
+export const playerDentRadii = Array.from({ length: MAX_PLAYER_DENTS }, () => uniform(0));
+export const playerDentDepths = Array.from({ length: MAX_PLAYER_DENTS }, () => uniform(0));
+
+/** Isi uniform penyok pemain; koordinat sudah ditransform ke ruang geometri mesh bodi. */
+export function setPlayerDentUniforms(dents: readonly Dent[]): void {
+  for (let i = 0; i < MAX_PLAYER_DENTS; i++) {
+    const d = dents[i];
+    if (d && d.depth > 0) {
+      playerDentCenters[i].value.set(d.x, d.y, d.z);
+      playerDentDirs[i].value.set(d.nx, d.ny, d.nz);
+      playerDentRadii[i].value = d.radius;
+      playerDentDepths[i].value = d.depth;
+    } else {
+      playerDentCenters[i].value.set(0, 0, 0);
+      playerDentDirs[i].value.set(0, 0, 1);
+      playerDentRadii[i].value = 0;
+      playerDentDepths[i].value = 0;
+    }
+  }
+}
+
+function dentWeightAt(
+  pos: THREE.Node<'vec3'>,
+  center: THREE.Node<'vec3'>,
+  radius: THREE.Node<'float'>,
+): THREE.Node<'float'> {
+  const dist = length(pos.sub(center));
+  const t = clamp(float(1).sub(dist.div(max(radius, float(1e-4)))), 0, 1);
+  const active = step(float(1e-5), radius);
+  return t.mul(t).mul(float(3).sub(t.mul(2))).mul(active);
+}
+
+function dentOffsetAt(
+  pos: THREE.Node<'vec3'>,
+  center: THREE.Node<'vec3'>,
+  dir: THREE.Node<'vec3'>,
+  radius: THREE.Node<'float'>,
+  depth: THREE.Node<'float'>,
+): THREE.Node<'vec3'> {
+  return dir.mul(depth).mul(dentWeightAt(pos, center, radius));
+}
+
+function playerDentOffsetNode(pos: THREE.Node<'vec3'>): THREE.Node<'vec3'> {
+  let total: THREE.Node<'vec3'> = vec3(0);
+  for (let i = 0; i < MAX_PLAYER_DENTS; i++) {
+    total = total.add(dentOffsetAt(pos, playerDentCenters[i], playerDentDirs[i], playerDentRadii[i], playerDentDepths[i]));
+  }
+  return total;
+}
+
+function playerDentWeightNode(pos: THREE.Node<'vec3'>): THREE.Node<'float'> {
+  let weight: THREE.Node<'float'> = float(0);
+  for (let i = 0; i < MAX_PLAYER_DENTS; i++) {
+    weight = max(weight, dentWeightAt(pos, playerDentCenters[i], playerDentRadii[i]));
+  }
+  return weight;
+}
+
+function playerDentNormalNode(pos: THREE.Node<'vec3'>, nLocal: THREE.Node<'vec3'>): THREE.Node<'vec3'> {
+  let g: THREE.Node<'vec3'> = vec3(0);
+  for (let i = 0; i < MAX_PLAYER_DENTS; i++) {
+    const r = max(playerDentRadii[i], float(1e-4));
+    const delta = pos.sub(playerDentCenters[i]);
+    const dist = max(length(delta), float(1e-4));
+    const t = clamp(float(1).sub(dist.div(r)), 0, 1);
+    const deriv = float(-6).mul(t).mul(float(1).sub(t)).div(r);
+    const radial = delta.div(dist);
+    const along = dot(nLocal, playerDentDirs[i]);
+    g = g.add(radial.mul(playerDentDepths[i].mul(deriv).mul(along)));
+  }
+  const tangential = g.sub(nLocal.mul(dot(nLocal, g)));
+  return normalize(nLocal.sub(tangential));
+}
+
+function npcDentOffsetNode(pos: THREE.Node<'vec3'>): THREE.Node<'vec3'> {
+  let total: THREE.Node<'vec3'> = vec3(0);
+  for (let i = 0; i < MAX_NPC_DENTS; i++) {
+    const center = attribute(`dent${i}Center`, 'vec4');
+    const offset = attribute(`dent${i}Offset`, 'vec4');
+    total = total.add(offset.xyz.mul(dentWeightAt(pos, center.xyz, center.w)));
+  }
+  return total;
+}
+
+function npcDentWeightNode(pos: THREE.Node<'vec3'>): THREE.Node<'float'> {
+  let weight: THREE.Node<'float'> = float(0);
+  for (let i = 0; i < MAX_NPC_DENTS; i++) {
+    const center = attribute(`dent${i}Center`, 'vec4');
+    weight = max(weight, dentWeightAt(pos, center.xyz, center.w));
+  }
+  return weight;
+}
+
+/**
  * Perturbasi normal view-space dari normal map tetesan air, diproyeksikan triplanar
  * di ruang lokal mobil sehingga tidak butuh atribut UV pada bodi/kaca.
  */
-function createDropletNormalNode(strengthScale: number): THREE.Node<'vec3'> {
+function createDropletNormalNode(strengthScale: number, baseNormal?: THREE.Node<'vec3'>): THREE.Node<'vec3'> {
   const tex = getDropletNormalTexture();
   const p = positionLocal.div(DROPLET_TILE_METERS);
-  const n = normalLocal;
+  const n = baseNormal ?? normalLocal;
   const wx = pow(abs(n.x), float(4));
   const wy = pow(abs(n.y), float(4));
   const wz = pow(abs(n.z), float(4));
@@ -212,13 +485,19 @@ export function upgradeCarMaterials(
         clearcoatRoughness: 0.06,
         envMapIntensity: bodyEnvIntensity,
       });
-      bodyMat.colorNode = vec3(0.016, 0.058, 0.24);
+      const dentedNormal = playerDentNormalNode(positionGeometry, normalLocal);
+      const dentWeight = playerDentWeightNode(positionGeometry);
+      bodyMat.colorNode = vec3(0.016, 0.058, 0.24).mul(float(1).sub(dentWeight.mul(0.35)));
       bodyMat.metalness = 0.72;
-      bodyMat.roughness = 0.27;
+      bodyMat.roughnessNode = clamp(float(Math.max(0.27, BODY_MIN_ROUGHNESS)).add(dentWeight.mul(0.25)), 0, 1);
       bodyMat.clearcoat = 1.0;
       bodyMat.userData.playerBodyEnv = true;
+      bodyMat.userData.playerDentBody = true;
       bodyMat.aoNode = createBodyPjuAoNode().mul(createNpcIblBoostNode());
-      bodyMat.clearcoatNormalNode = createDropletNormalNode(DROPLET_PAINT_SCALE);
+      bodyMat.positionNode = positionGeometry.add(playerDentOffsetNode(positionGeometry));
+      bodyMat.normalNode = transformNormalToView(dentedNormal);
+      bodyMat.clearcoatNormalNode = createDropletNormalNode(DROPLET_PAINT_SCALE, dentedNormal);
+      applyPlayerBodyLighting(bodyMat);
       mesh.geometry.computeBoundingBox();
       const bb = mesh.geometry.boundingBox;
       if (bb) {
@@ -254,7 +533,7 @@ export function upgradeCarMaterials(
       });
       glassMat.color.setHex(0x05080d);
       glassMat.metalness = 0.05;
-      glassMat.roughness = 0.08;
+      glassMat.roughness = Math.max(0.08, GLASS_MIN_ROUGHNESS);
       glassMat.clearcoat = 0.0;
       glassMat.transparent = true;
       glassMat.opacity = 0.62;
@@ -285,7 +564,7 @@ export function upgradeCarMaterials(
     } else if (role === 'chrome') {
       // Lis krom, cermin spion, aksen logam: pantulan lingkungan tajam.
       mesh.material = new THREE.MeshPhysicalMaterial({
-        color: 0xd7dde6, metalness: 1.0, roughness: 0.1,
+        color: 0xd7dde6, metalness: 1.0, roughness: Math.max(0.1, CHROME_MIN_ROUGHNESS),
         clearcoat: 0.55, clearcoatRoughness: 0.05, envMapIntensity: 1.35,
       });
     } else if (role === 'interior') {
@@ -383,7 +662,7 @@ export function upgradeCarMaterials(
       mesh.material = new THREE.MeshPhysicalMaterial({
         color: 0x05080d,
         metalness: 0.05,
-        roughness: 0.08,
+        roughness: Math.max(0.08, GLASS_MIN_ROUGHNESS),
         transparent: true,
         opacity: 0.65,
         ior: 1.5,
@@ -434,6 +713,7 @@ export function upgradeCarMaterials(
       });
       bodyMat.userData.playerBodyEnv = true;
       bodyMat.aoNode = createBodyPjuAoNode().mul(createNpcIblBoostNode());
+      applyPlayerBodyLighting(bodyMat);
       mesh.geometry.computeBoundingBox();
       const bb = mesh.geometry.boundingBox;
       if (bb) {
@@ -472,20 +752,54 @@ export function upgradeCarMaterials(
         const albedoChromeMix = mix(mix(paintColor, matteColor, isDarkMatte), chromeColor, effChrome);
         const albedo = mix(albedoChromeMix, plateColor, isPlate);
         bodyMat.colorNode = albedo;
-        bodyMat.emissiveNode = createNpcLampNode(albedo);
+        const bodyStrip = createBodyPjuStripNode(
+          float(1.0).sub(isDarkMatte).mul(float(1.0).sub(effChrome)).mul(float(1.0).sub(isPlate)),
+        );
+        bodyMat.emissiveNode = createNpcLampNode(albedo).add(bodyStrip);
         const metalBase = mix(mix(float(0.80), float(0.0), isDarkMatte), float(0.95), effChrome);
-        const roughBase = mix(mix(float(0.28), float(0.78), isDarkMatte), float(0.18), effChrome);
+        const roughBase = max(mix(mix(float(0.28), float(0.78), isDarkMatte), float(0.18), effChrome), float(BODY_MIN_ROUGHNESS));
         const clearBase = mix(mix(float(1.0), float(0.0), isDarkMatte), float(0.3), effChrome);
         bodyMat.metalnessNode = mix(metalBase, float(0.0), isPlate);
         bodyMat.roughnessNode = mix(roughBase, float(0.85), isPlate);
         bodyMat.clearcoatNode = mix(clearBase, float(0.0), isPlate);
       } else {
         bodyMat.color.setHex(0x0c2e82);
-        bodyMat.emissiveNode = createNpcLampNode(vec3(0.004, 0.027, 0.223));
+        bodyMat.emissiveNode = createNpcLampNode(vec3(0.004, 0.027, 0.223)).add(createBodyPjuStripNode());
         bodyMat.metalness = 0.80;
-        bodyMat.roughness = 0.28;
+        bodyMat.roughness = Math.max(0.28, BODY_MIN_ROUGHNESS);
         bodyMat.clearcoat = 1.0;
       }
+      const dentedNormal = playerDentNormalNode(positionGeometry, normalLocal);
+      bodyMat.positionNode = positionGeometry.add(playerDentOffsetNode(positionGeometry));
+      bodyMat.normalNode = transformNormalToView(dentedNormal);
+      bodyMat.userData.playerDentBody = true;
+      mesh.material = bodyMat;
+    } else if (!isPlayer && name.includes('body')) {
+      // NPC: pertahankan warna/rough/metal dari material GLB, tambah penyok per instance.
+      const bodyMat = new THREE.MeshPhysicalNodeMaterial({
+        envMapIntensity: 1.0,
+        side: mat.side,
+        transparent: mat.transparent,
+        opacity: mat.opacity,
+        alphaTest: mat.alphaTest,
+        depthWrite: mat.depthWrite,
+        depthTest: mat.depthTest,
+      });
+      const albedo = mat.map
+        ? texture(mat.map, uv()).rgb.mul(vec3(mat.color.r, mat.color.g, mat.color.b))
+        : vec3(mat.color.r, mat.color.g, mat.color.b);
+      const roughBase = mat.roughnessMap
+        ? texture(mat.roughnessMap, uv()).g.mul(mat.roughness)
+        : float(mat.roughness);
+      const metalBase = mat.metalnessMap
+        ? texture(mat.metalnessMap, uv()).b.mul(mat.metalness)
+        : float(mat.metalness);
+      const dentWeight = npcDentWeightNode(positionLocal);
+      bodyMat.positionNode = positionLocal.add(npcDentOffsetNode(positionLocal));
+      bodyMat.colorNode = albedo.mul(float(1).sub(dentWeight.mul(0.35)));
+      bodyMat.metalnessNode = metalBase.mul(float(1).sub(dentWeight.mul(0.25)));
+      bodyMat.roughnessNode = clamp(roughBase.add(dentWeight.mul(0.22)), 0, 1);
+      bodyMat.userData.dentBody = true;
       mesh.material = bodyMat;
     }
   });

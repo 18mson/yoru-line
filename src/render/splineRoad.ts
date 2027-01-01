@@ -9,8 +9,10 @@ import {
   TUNNEL_LIGHT_LATERAL,
   TUNNEL_WALL_HEIGHT,
   tunnelCeilingHeight,
+  type RoadRouteMode,
   type SplineSample,
 } from '../road/spline';
+import { ROUTE_CHUNK_COUNT } from '../road/route';
 import { MIRROR_STRETCH_Y, type PbrMaterialSet } from './pbrMaterials';
 import { CLAY_MATERIALS } from './slice31';
 import { ROAD_MASK_LAYER } from './pipeline';
@@ -21,6 +23,10 @@ const EXTRUDE_STEPS = 50; // 5 m per segmen di dalam chunk 250 m
 const TUNNEL_ARCH_SEGS = 10;
 const TUNNEL_PORTAL_THICK = 0.9;
 const TUNNEL_LIGHT_HALF_W = 0.18;
+const BAY_WATER_DEPTH = 9.5;
+const BAY_WATER_HALF_WIDTH = 650;
+/** Rentang UV melintang agar ubin normal air ±40 m x 42 m (repeat tekstur 4 x 12). */
+const BAY_WATER_UV_SPAN = (BAY_WATER_HALF_WIDTH * 2) / 160;
 
 const TUNNEL_PROFILE: { d: number; y: number }[] = (() => {
   const pts: { d: number; y: number }[] = [];
@@ -141,7 +147,11 @@ function buildExtrudedBoxes(
 }
 
 /** Cangkang terowongan: dinding vertikal + atap lengkung + ring mulut portal (satu mesh). */
-function buildTunnelShell(samples: SplineSample[]): THREE.BufferGeometry {
+function buildTunnelShell(
+  samples: SplineSample[],
+  portalStart = true,
+  portalEnd = true,
+): THREE.BufferGeometry {
   const P = TUNNEL_PROFILE.length;
   const pos: number[] = [];
   const uvs: number[] = [];
@@ -163,8 +173,11 @@ function buildTunnelShell(samples: SplineSample[]): THREE.BufferGeometry {
       idx.push(a, b, c, c, b, d);
     }
   }
-  // Ring portal tebal di kedua ujung agar mulut terowongan tidak tampak setipis kertas.
-  for (const i of [0, samples.length - 1]) {
+  // Ring portal tebal hanya di mulut awal/akhir rangkaian terowongan (bukan tiap 250 m).
+  const portalEnds: number[] = [];
+  if (portalStart) portalEnds.push(0);
+  if (portalEnd) portalEnds.push(samples.length - 1);
+  for (const i of portalEnds) {
     const sp = samples[i];
     const base = pos.length / 3;
     for (let j = 0; j < P; j++) {
@@ -324,6 +337,401 @@ function disposeGroupGeometries(group: THREE.Group): void {
   });
 }
 
+interface SplinePart {
+  geo: THREE.BufferGeometry;
+  transforms: SplineTransform[];
+}
+
+interface LandmarkBuckets {
+  concrete: SplinePart[];
+  metal: SplinePart[];
+  steel: SplinePart[];
+  glow: SplinePart[];
+  coolGlow: SplinePart[];
+  reflectors: SplineTransform[];
+}
+
+/** Transform lokal di sekitar satu titik spline: lx = lateral (+N), lz = depan (+T), ly = tinggi dari permukaan jalan. */
+function splineTransform(
+  sp: SplineSample,
+  dCenter: number,
+  lx: number,
+  ly: number,
+  lz: number,
+  opts: { yawOffset?: number; sx?: number; sy?: number; sz?: number } = {},
+): SplineTransform {
+  const d = dCenter + lx;
+  return {
+    x: sp.x + d * sp.nx + lz * sp.tx,
+    y: sp.y + ly,
+    z: sp.z + d * sp.nz + lz * sp.tz,
+    yaw: sp.yaw + (opts.yawOffset ?? 0),
+    sx: opts.sx,
+    sy: opts.sy,
+    sz: opts.sz,
+  };
+}
+
+/** Permukaan air teluk tenang: satu strip lebar mengikuti spline, 2 segitiga per langkah sampel. */
+function buildBayWaterStrip(samples: SplineSample[]): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const uvs: number[] = [];
+  const idx: number[] = [];
+  for (let i = 0; i < samples.length; i++) {
+    const sp = samples[i];
+    const xL = sp.x + BAY_WATER_HALF_WIDTH * sp.nx;
+    const zL = sp.z + BAY_WATER_HALF_WIDTH * sp.nz;
+    const xR = sp.x - BAY_WATER_HALF_WIDTH * sp.nx;
+    const zR = sp.z - BAY_WATER_HALF_WIDTH * sp.nz;
+    const yW = sp.y - BAY_WATER_DEPTH;
+    pos.push(xL, yW, zL, xR, yW, zR);
+    norm.push(0, 1, 0, 0, 1, 0);
+    const v = sp.s / HIGHWAY.sliceLen;
+    uvs.push(0, v, BAY_WATER_UV_SPAN, v);
+  }
+  for (let i = 0; i < samples.length - 1; i++) {
+    const a = i * 2;
+    const b = a + 2;
+    idx.push(a, a + 1, b + 1, a, b + 1, b);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(idx);
+  g.computeBoundingSphere();
+  return g;
+}
+
+interface CableSpec {
+  ax: number; ay: number; az: number;
+  bx: number; by: number; bz: number;
+}
+
+/** Kabel jembatan sebagai prisma segi empat tipis (satu BufferGeometry untuk satu menara). */
+function buildCableGeometry(cables: readonly CableSpec[], radius: number): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const uvs: number[] = [];
+  const idx: number[] = [];
+  const sides = 4;
+  const step = (Math.PI * 2) / sides;
+  for (const c of cables) {
+    const dx = c.bx - c.ax;
+    const dy = c.by - c.ay;
+    const dz = c.bz - c.az;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-4) continue;
+    const ux = dx / len;
+    const uy = dy / len;
+    const uz = dz / len;
+    const refX = Math.abs(uy) > 0.9 ? 1 : 0;
+    const refY = Math.abs(uy) > 0.9 ? 0 : 1;
+    let p1x = uy * 0 - uz * refY;
+    let p1y = uz * refX - ux * 0;
+    let p1z = ux * refY - uy * refX;
+    const p1l = Math.hypot(p1x, p1y, p1z) || 1;
+    p1x /= p1l;
+    p1y /= p1l;
+    p1z /= p1l;
+    const p2x = uy * p1z - uz * p1y;
+    const p2y = uz * p1x - ux * p1z;
+    const p2z = ux * p1y - uy * p1x;
+    for (let j = 0; j < sides; j++) {
+      const a0 = j * step;
+      const a1 = (j + 1) * step;
+      const am = (a0 + a1) * 0.5;
+      const c0 = Math.cos(a0);
+      const s0 = Math.sin(a0);
+      const c1 = Math.cos(a1);
+      const s1 = Math.sin(a1);
+      const n0x = c0 * p1x + s0 * p2x;
+      const n0y = c0 * p1y + s0 * p2y;
+      const n0z = c0 * p1z + s0 * p2z;
+      const n1x = c1 * p1x + s1 * p2x;
+      const n1y = c1 * p1y + s1 * p2y;
+      const n1z = c1 * p1z + s1 * p2z;
+      const nx = Math.cos(am) * p1x + Math.sin(am) * p2x;
+      const ny = Math.cos(am) * p1y + Math.sin(am) * p2y;
+      const nz = Math.cos(am) * p1z + Math.sin(am) * p2z;
+      const base = pos.length / 3;
+      pos.push(
+        c.ax + n0x * radius, c.ay + n0y * radius, c.az + n0z * radius,
+        c.ax + n1x * radius, c.ay + n1y * radius, c.az + n1z * radius,
+        c.bx + n1x * radius, c.by + n1y * radius, c.bz + n1z * radius,
+        c.bx + n0x * radius, c.by + n0y * radius, c.bz + n0z * radius,
+      );
+      norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
+      uvs.push(0, 0, 1, 0, 1, 1, 0, 1);
+      idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(idx);
+  g.computeBoundingSphere();
+  return g;
+}
+
+/** Menara observasi kota: poros meruncing, pod berkaca, cincin glow, dan suar malam. */
+function addCityLandmark(sp: SplineSample, side: number, b: LandmarkBuckets): void {
+  const cD = side * 104;
+  b.concrete.push({
+    geo: new THREE.BoxGeometry(1, 1, 1),
+    transforms: [splineTransform(sp, cD, 0, -6, 0, { sx: 20, sy: 8, sz: 20 })],
+  });
+  b.steel.push({
+    geo: new THREE.CylinderGeometry(3.2, 5.4, 82, 8),
+    transforms: [splineTransform(sp, cD, 0, 35, 0)],
+  });
+  b.steel.push({
+    geo: new THREE.CylinderGeometry(8.5, 9.6, 10, 16),
+    transforms: [splineTransform(sp, cD, 0, 78, 0)],
+  });
+  b.steel.push({
+    geo: new THREE.CylinderGeometry(2.2, 9.0, 8, 16),
+    transforms: [splineTransform(sp, cD, 0, 87, 0)],
+  });
+  b.steel.push({
+    geo: new THREE.CylinderGeometry(0.22, 1.1, 32, 6),
+    transforms: [splineTransform(sp, cD, 0, 107, 0)],
+  });
+  b.steel.push({
+    geo: new THREE.CylinderGeometry(0.08, 0.22, 12, 5),
+    transforms: [splineTransform(sp, cD, 0, 129, 0)],
+  });
+  const ring = (radius: number, y: number, h: number) => {
+    b.glow.push({
+      geo: new THREE.CylinderGeometry(radius, radius, h, 16),
+      transforms: [splineTransform(sp, cD, 0, y, 0)],
+    });
+  };
+  ring(9.28, 78, 2.2);
+  ring(8.9, 82, 1.1);
+  ring(4.86, 18, 1.4);
+  ring(3.95, 52, 1.3);
+  b.reflectors.push(splineTransform(sp, cD, 0, 135.6, 0, { sx: 16, sy: 10, sz: 8 }));
+}
+
+/** Pagoda distrik lama di atas bukit batu: lima tingkat atap, jendela hangat, dan spire. */
+function addPagodaLandmark(sp: SplineSample, side: number, b: LandmarkBuckets): void {
+  const cD = side * 68;
+  b.steel.push({
+    geo: new THREE.ConeGeometry(1, 1, 7),
+    transforms: [
+      splineTransform(sp, cD, 0, -5, 0, { sx: 34, sy: 18, sz: 30 }),
+      splineTransform(sp, cD, 12, -8, -7, { sx: 17, sy: 12, sz: 15 }),
+    ],
+  });
+  b.concrete.push({
+    geo: new THREE.BoxGeometry(1, 1, 1),
+    transforms: [splineTransform(sp, cD, 0, 5.5, 0, { sx: 22, sy: 3, sz: 22 })],
+  });
+  const tiers = 5;
+  const bodyTransforms: SplineTransform[] = [];
+  const roofTransforms: SplineTransform[] = [];
+  const windowTransforms: SplineTransform[] = [];
+  let y = 7;
+  let topY = y;
+  for (let i = 0; i < tiers; i++) {
+    const bodyW = 15 - i * 2.0;
+    const bodyH = 7.4 - i * 0.6;
+    const roofR = bodyW * 0.82;
+    const roofH = 2.9 - i * 0.2;
+    bodyTransforms.push(splineTransform(sp, cD, 0, y + bodyH / 2, 0, { sx: bodyW, sy: bodyH, sz: bodyW }));
+    const wy = y + bodyH * 0.48;
+    const winW = bodyW * 0.34;
+    const winH = bodyH * 0.42;
+    const face = bodyW / 2 + 0.12;
+    windowTransforms.push(
+      splineTransform(sp, cD, 0, wy, face, { sx: winW, sy: winH, sz: 0.18 }),
+      splineTransform(sp, cD, 0, wy, -face, { sx: winW, sy: winH, sz: 0.18 }),
+      splineTransform(sp, cD, face, wy, 0, { sx: 0.18, sy: winH, sz: winW }),
+      splineTransform(sp, cD, -face, wy, 0, { sx: 0.18, sy: winH, sz: winW }),
+    );
+    const roofBase = y + bodyH - 0.4;
+    roofTransforms.push(
+      splineTransform(sp, cD, 0, roofBase + roofH / 2, 0, { sx: roofR, sy: roofH, sz: roofR }),
+    );
+    topY = roofBase + roofH;
+    y += bodyH + roofH - 1.8;
+  }
+  b.steel.push({ geo: new THREE.BoxGeometry(1, 1, 1), transforms: bodyTransforms });
+  b.steel.push({ geo: new THREE.ConeGeometry(1, 1, 8), transforms: roofTransforms });
+  b.glow.push({ geo: new THREE.BoxGeometry(1, 1, 1), transforms: windowTransforms });
+  b.steel.push({
+    geo: new THREE.CylinderGeometry(0.12, 0.55, 15, 6),
+    transforms: [splineTransform(sp, cD, 0, topY + 6.5, 0)],
+  });
+  b.steel.push({
+    geo: new THREE.CylinderGeometry(1, 1, 1, 8),
+    transforms: [
+      splineTransform(sp, cD, 0, topY + 3.0, 0, { sx: 1.1, sy: 0.24, sz: 1.1 }),
+      splineTransform(sp, cD, 0, topY + 5.4, 0, { sx: 0.85, sy: 0.22, sz: 0.85 }),
+      splineTransform(sp, cD, 0, topY + 7.6, 0, { sx: 0.6, sy: 0.2, sz: 0.6 }),
+    ],
+  });
+  b.reflectors.push(splineTransform(sp, cD, 0, topY + 14.5, 0, { sx: 12, sy: 8, sz: 6 }));
+}
+
+/** Mercusuar di pulau kecil teluk: batu, menara beton bergelang, lentera hangat, dan suar. */
+function addLighthouseLandmark(sp: SplineSample, side: number, b: LandmarkBuckets): void {
+  const cD = side * 96;
+  b.steel.push({
+    geo: new THREE.ConeGeometry(1, 1, 7),
+    transforms: [
+      splineTransform(sp, cD, 0, -10.5, 0, { sx: 20, sy: 15, sz: 18 }),
+      splineTransform(sp, cD, 13, -9, -5, { sx: 10, sy: 9, sz: 9 }),
+    ],
+  });
+  b.concrete.push({
+    geo: new THREE.CylinderGeometry(1.8, 3.6, 36, 10),
+    transforms: [splineTransform(sp, cD, 0, 5, 0)],
+  });
+  b.steel.push({
+    geo: new THREE.CylinderGeometry(1, 1, 1, 10),
+    transforms: [
+      splineTransform(sp, cD, 0, 4, 0, { sx: 2.96, sy: 3.2, sz: 2.96 }),
+      splineTransform(sp, cD, 0, 13, 0, { sx: 2.5, sy: 3.2, sz: 2.5 }),
+      splineTransform(sp, cD, 0, 23.45, 0, { sx: 3.1, sy: 0.9, sz: 3.1 }),
+    ],
+  });
+  b.glow.push({
+    geo: new THREE.CylinderGeometry(1, 1, 1, 10),
+    transforms: [splineTransform(sp, cD, 0, 25.6, 0, { sx: 1.75, sy: 3.4, sz: 1.75 })],
+  });
+  b.steel.push({
+    geo: new THREE.ConeGeometry(1, 1, 8),
+    transforms: [splineTransform(sp, cD, 0, 28.6, 0, { sx: 2.5, sy: 2.6, sz: 2.5 })],
+  });
+  b.steel.push({
+    geo: new THREE.CylinderGeometry(0.08, 0.16, 3.2, 5),
+    transforms: [splineTransform(sp, cD, 0, 31.5, 0)],
+  });
+  b.reflectors.push(splineTransform(sp, cD, 0, 33.4, 0, { sx: 8, sy: 8, sz: 6 }));
+}
+
+/** Siluet pulau/headland jauh di teluk; murni bentuk gelap berlapis untuk kedalaman kabut. */
+function addBayIslandsLandmark(sp: SplineSample, routeChunk: number, b: LandmarkBuckets): void {
+  const cones: SplineTransform[] = [];
+  if (routeChunk === 22) {
+    cones.push(
+      splineTransform(sp, 210, 0, -5, -40, { sx: 70, sy: 26, sz: 55 }),
+      splineTransform(sp, 250, 0, 0, 60, { sx: 45, sy: 34, sz: 40 }),
+      splineTransform(sp, -230, 0, -8, 20, { sx: 80, sy: 20, sz: 60 }),
+    );
+  } else {
+    cones.push(
+      splineTransform(sp, 190, 0, -9, 10, { sx: 60, sy: 18, sz: 50 }),
+      splineTransform(sp, -210, 0, -5, -30, { sx: 90, sy: 28, sz: 65 }),
+      splineTransform(sp, -255, 0, -11, 55, { sx: 46, sy: 22, sz: 42 }),
+    );
+  }
+  b.steel.push({ geo: new THREE.ConeGeometry(1, 1, 7), transforms: cones });
+}
+
+/** Dua menara cable-stayed di teluk; pijakan & balok tajuk beton, kabel baja, lampu hangat, suar. */
+function addBridgeLandmark(sp: SplineSample, b: LandmarkBuckets): void {
+  const legD = OUTER_BARRIER_X + 2.9;
+  // Pijakan dan kaki menara (beton) mencapai bawah permukaan air.
+  b.concrete.push({
+    geo: new THREE.CylinderGeometry(1.0, 1.55, 70, 8),
+    transforms: [
+      splineTransform(sp, 0, legD, 21, 0),
+      splineTransform(sp, 0, -legD, 21, 0),
+    ],
+  });
+  b.concrete.push({
+    geo: new THREE.CylinderGeometry(1, 1, 1, 8),
+    transforms: [
+      splineTransform(sp, 0, legD, -9.5, 0, { sx: 4.6, sy: 9, sz: 4.6 }),
+      splineTransform(sp, 0, -legD, -9.5, 0, { sx: 4.6, sy: 9, sz: 4.6 }),
+    ],
+  });
+  b.concrete.push({
+    geo: new THREE.BoxGeometry(1, 1, 1),
+    transforms: [
+      splineTransform(sp, 0, 0, -5, 0, { sx: 2 * legD + 2.2, sy: 2.2, sz: 2.4 }),
+      splineTransform(sp, 0, 0, 39, 0, { sx: 2 * legD + 2.4, sy: 2.2, sz: 2.4 }),
+      splineTransform(sp, 0, 0, 50.8, 0, { sx: 2 * legD + 2.0, sy: 1.8, sz: 2.0 }),
+    ],
+  });
+  // Kipas kabel dua arah sepanjang chunk (menara berada di tengah chunk).
+  const dists = [14, 28, 42, 56, 70, 84, 98, 112];
+  const cables: CableSpec[] = [];
+  for (const sgn of [1, -1]) {
+    const deckX = sgn * (OUTER_BARRIER_X + 0.15);
+    const towerX = sgn * (legD - 1.2);
+    for (let k = 0; k < dists.length; k++) {
+      const topY = 28 + k * 3.25;
+      for (const dir of [1, -1]) {
+        cables.push({ ax: towerX, ay: topY, az: 0, bx: deckX, by: 0.9, bz: dir * dists[k] });
+      }
+    }
+  }
+  b.metal.push({
+    geo: buildCableGeometry(cables, 0.11),
+    transforms: [splineTransform(sp, 0, 0, 0, 0)],
+  });
+  // Lampu hangat di sisi tajuk dan sepanjang kaki menara.
+  const lights: SplineTransform[] = [];
+  for (const zFace of [1.28, -1.28]) {
+    for (const lx of [-8, 0, 8]) {
+      lights.push(splineTransform(sp, 0, lx, 39, zFace, { sx: 1.4, sy: 0.5, sz: 0.14 }));
+    }
+  }
+  for (const sgn of [1, -1]) {
+    for (const ly of [10, 22, 34, 46]) {
+      // Tempelkan strip lampu ke muka dalam kaki menara yang meruncing (radius 1,55 -> 1,0).
+      const legR = 1.55 + (1.0 - 1.55) * ((ly + 14) / 70);
+      const lx = sgn * (legD - legR - 0.04);
+      lights.push(splineTransform(sp, 0, lx, ly, 0, { sx: 0.28, sy: 0.9, sz: 0.28 }));
+    }
+  }
+  b.glow.push({ geo: new THREE.BoxGeometry(1, 1, 1), transforms: lights });
+  for (const lx of [legD, -legD]) {
+    b.reflectors.push(splineTransform(sp, 0, lx, 56.2, 0, { sx: 14, sy: 10, sz: 8 }));
+  }
+}
+
+/** Gerbang mulut terowongan: dua pilar baja, balok atas, strip cahaya dingin, dan suar. */
+function addTunnelPortalLandmark(sp: SplineSample, b: LandmarkBuckets): void {
+  const pylonD = TUNNEL_HALF_WIDTH + 2.5;
+  const beamW = pylonD * 2 + 2.6;
+  b.steel.push({
+    geo: new THREE.BoxGeometry(1, 1, 1),
+    transforms: [
+      splineTransform(sp, 0, pylonD, 4, 0, { sx: 1.6, sy: 20, sz: 1.6 }),
+      splineTransform(sp, 0, -pylonD, 4, 0, { sx: 1.6, sy: 20, sz: 1.6 }),
+      splineTransform(sp, 0, 0, 12, 0, { sx: beamW, sy: 2.0, sz: 1.8 }),
+    ],
+  });
+  // Kaki beton di bawah tiang.
+  b.concrete.push({
+    geo: new THREE.BoxGeometry(1, 1, 1),
+    transforms: [
+      splineTransform(sp, 0, pylonD, -4.5, 0, { sx: 3.2, sy: 3.6, sz: 3.2 }),
+      splineTransform(sp, 0, -pylonD, -4.5, 0, { sx: 3.2, sy: 3.6, sz: 3.2 }),
+    ],
+  });
+  const strips: SplineTransform[] = [];
+  for (const zFace of [0.96, -0.96]) {
+    strips.push(splineTransform(sp, 0, 0, 12, zFace, { sx: beamW * 0.58, sy: 0.55, sz: 0.16 }));
+  }
+  for (const sgn of [1, -1]) {
+    for (const zFace of [0.86, -0.86]) {
+      strips.push(splineTransform(sp, 0, sgn * pylonD, 7, zFace, { sx: 0.34, sy: 11.5, sz: 0.14 }));
+    }
+  }
+  b.coolGlow.push({ geo: new THREE.BoxGeometry(1, 1, 1), transforms: strips });
+  for (const sgn of [1, -1]) {
+    b.reflectors.push(splineTransform(sp, 0, sgn * pylonD, 14.35, 0, { sx: 10, sy: 8, sz: 8 }));
+  }
+}
+
 function buildSplineChunkGroup(
   spline: RoadSpline,
   chunkIdx: number,
@@ -335,7 +743,19 @@ function buildSplineChunkGroup(
   const g = new THREE.Group();
   const s0 = chunkIdx * CHUNK_LEN;
   const s1 = s0 + CHUNK_LEN;
-  const isTunnel = spline.segments[chunkIdx]?.tunnel ?? false;
+  const segment = spline.segments[chunkIdx];
+  const isTunnel = segment?.tunnel ?? false;
+  const prevTunnel = spline.segments[chunkIdx - 1]?.tunnel ?? false;
+  const nextTunnel = spline.segments[chunkIdx + 1]?.tunnel ?? false;
+  const sector = segment?.sector ?? 'kota';
+  const isFixedRoute = spline.routeMode === 'fixed';
+  const routeChunk = chunkIdx % ROUTE_CHUNK_COUNT;
+  const cityLandmark = isFixedRoute && sector === 'kota' && routeChunk === 10;
+  const pagodaLandmark = isFixedRoute && sector === 'distrik-lama' && routeChunk === 43;
+  const lighthouseLandmark = isFixedRoute && sector === 'teluk' && routeChunk === 24;
+  const bridgeLandmark = isFixedRoute && sector === 'teluk' && (routeChunk === 27 || routeChunk === 28);
+  const islandsLandmark = isFixedRoute && sector === 'teluk' && (routeChunk === 22 || routeChunk === 30);
+  const hasBayWater = sector === 'teluk' && !isTunnel;
   const ds = CHUNK_LEN / EXTRUDE_STEPS;
   const samples: SplineSample[] = [];
   for (let i = 0; i <= EXTRUDE_STEPS; i++) {
@@ -358,7 +778,10 @@ function buildSplineChunkGroup(
   g.add(deck);
 
   if (isTunnel) {
-    const shell = new THREE.Mesh(buildTunnelShell(samples), usePbr ? pbr.tunnel : CLAY_MATERIALS.tunnel);
+    const shell = new THREE.Mesh(
+      buildTunnelShell(samples, !prevTunnel, !nextTunnel),
+      usePbr ? pbr.tunnel : CLAY_MATERIALS.tunnel,
+    );
     shell.userData.matPair = { clay: CLAY_MATERIALS.tunnel, pbr: pbr.tunnel };
     shell.userData.isTunnelShell = true;
     g.add(shell);
@@ -370,6 +793,59 @@ function buildSplineChunkGroup(
     strip.userData.isTunnelStrip = true;
     g.add(strip);
   }
+
+  // 1b. Permukaan air teluk (satu strip lebar mengikuti spline, 1 draw call per chunk teluk).
+  if (hasBayWater) {
+    const water = new THREE.Mesh(
+      buildBayWaterStrip(samples),
+      usePbr ? pbr.bayWater : CLAY_MATERIALS.bayWater,
+    );
+    water.userData.matPair = { clay: CLAY_MATERIALS.bayWater, pbr: pbr.bayWater };
+    water.userData.isBayWater = true;
+    g.add(water);
+  }
+
+  // 1c. Landmark sektor rute tetap + gerbang portal terowongan. Semua bagian digabung per material
+  // (baja, beton, kaca hangat) agar chunk biasa tetap tanpa draw call tambahan.
+  const concreteParts: SplinePart[] = [];
+  const metalParts: SplinePart[] = [];
+  const steelParts: SplinePart[] = [];
+  const glowParts: SplinePart[] = [];
+  const coolGlowParts: SplinePart[] = [];
+  const reflItems: SplineTransform[] = [];
+  const landmarkBuckets: LandmarkBuckets = {
+    concrete: concreteParts,
+    metal: metalParts,
+    steel: steelParts,
+    glow: glowParts,
+    coolGlow: coolGlowParts,
+    reflectors: reflItems,
+  };
+  let landmarkCenter: { x: number; z: number; radius: number } | null = null;
+  const centerSp = spline.sampleAt(s0 + CHUNK_LEN / 2);
+  if (cityLandmark) {
+    addCityLandmark(centerSp, 1, landmarkBuckets);
+    landmarkCenter = {
+      x: centerSp.x + 104 * centerSp.nx,
+      z: centerSp.z + 104 * centerSp.nz,
+      radius: 26,
+    };
+  } else if (pagodaLandmark) {
+    addPagodaLandmark(centerSp, -1, landmarkBuckets);
+    landmarkCenter = {
+      x: centerSp.x - 68 * centerSp.nx,
+      z: centerSp.z - 68 * centerSp.nz,
+      radius: 34,
+    };
+  } else if (lighthouseLandmark) {
+    addLighthouseLandmark(centerSp, 1, landmarkBuckets);
+  } else if (bridgeLandmark) {
+    addBridgeLandmark(centerSp, landmarkBuckets);
+  } else if (islandsLandmark) {
+    addBayIslandsLandmark(centerSp, routeChunk, landmarkBuckets);
+  }
+  if (isTunnel && !prevTunnel) addTunnelPortalLandmark(samples[0], landmarkBuckets);
+  if (isTunnel && !nextTunnel) addTunnelPortalLandmark(samples[samples.length - 1], landmarkBuckets);
 
   // 2. Marka lajur: tepi solid + garis putus-putus mengikuti kurva (1 draw call)
   const mPos: number[] = [];
@@ -426,25 +902,33 @@ function buildSplineChunkGroup(
     { dMin: -HIGHWAY.medianHalfW, dMax: HIGHWAY.medianHalfW, yMin: 0, yMax: 0.25 },
     { dMin: -0.14, dMax: 0.14, yMin: 0.25, yMax: HIGHWAY.medianH },
   ];
-  const hasSoundWall = !isTunnel && chunkIdx % 2 === 1;
+  // Teluk terbuka (jembatan) tanpa peredam suara agar panorama pesisir terlihat.
+  const hasSoundWall = !isTunnel && sector !== 'teluk' && chunkIdx % 2 === 1;
   if (hasSoundWall) {
     concreteRects.push(
       { dMin: OUTER_BARRIER_X + 0.07, dMax: OUTER_BARRIER_X + 0.25, yMin: 0, yMax: HIGHWAY.soundBarrierH },
       { dMin: -(OUTER_BARRIER_X + 0.25), dMax: -(OUTER_BARRIER_X + 0.07), yMin: 0, yMax: HIGHWAY.soundBarrierH },
     );
   }
+  // Teluk: gelagar tepi beton di bawah dek mempertegas siluet jembatan di atas air.
+  if (hasBayWater) {
+    concreteRects.push(
+      { dMin: OUTER_BARRIER_X + 0.02, dMax: OUTER_BARRIER_X + 1.25, yMin: -2.8, yMax: -0.55 },
+      { dMin: -(OUTER_BARRIER_X + 1.25), dMax: -(OUTER_BARRIER_X + 0.02), yMin: -2.8, yMax: -0.55 },
+    );
+  }
   const concreteMesh = new THREE.Mesh(
     mergeSplineParts([
       { geo: buildExtrudedBoxes(samples, concreteRects, 0.2, 0.1), transforms: [{ x: 0, y: 0, z: 0, yaw: 0 }] },
       { geo: new THREE.BoxGeometry(2.2, 18, 2.2), transforms: piers },
+      ...concreteParts,
     ]),
     usePbr ? pbr.concrete : CLAY_MATERIALS.concrete,
   );
   concreteMesh.userData.matPair = { clay: CLAY_MATERIALS.concrete, pbr: pbr.concrete };
   g.add(concreteMesh);
 
-  // 5-7. Semua elemen logam (guardrail/tiang, tiang+arm lampu, gantry) digabung jadi satu mesh per chunk
-  const metalParts: { geo: THREE.BufferGeometry; transforms: SplineTransform[] }[] = [];
+  // 5-7. Semua elemen logam (guardrail/tiang, tiang+arm lampu, gantry, kabel jembatan) digabung satu mesh per chunk
   const metalPosts: SplineTransform[] = [];
   if (!hasSoundWall) {
     metalParts.push({
@@ -471,6 +955,26 @@ function buildSplineChunkGroup(
     }
   }
   metalParts.push({ geo: new THREE.BoxGeometry(0.14, 1, 0.18), transforms: metalPosts });
+
+  // Teluk: pagar baja khas jembatan (rel atas + baluster rapat) di atas guardrail standar.
+  if (hasBayWater) {
+    steelParts.push({
+      geo: buildExtrudedBoxes(samples, [
+        { dMin: OUTER_BARRIER_X - 0.02, dMax: OUTER_BARRIER_X + 0.16, yMin: 0.94, yMax: 1.04 },
+        { dMin: -(OUTER_BARRIER_X + 0.16), dMax: -OUTER_BARRIER_X + 0.02, yMin: 0.94, yMax: 1.04 },
+      ], 0.2, 0.1),
+      transforms: [{ x: 0, y: 0, z: 0, yaw: 0 }],
+    });
+    const balusters: SplineTransform[] = [];
+    for (let s = s0 + 0.625; s < s1; s += 1.25) {
+      const sp = spline.sampleAt(s);
+      for (const side of [1, -1]) {
+        const d = side * (OUTER_BARRIER_X + 0.07);
+        balusters.push({ x: sp.x + d * sp.nx, y: sp.y + 0.83, z: sp.z + d * sp.nz, yaw: sp.yaw });
+      }
+    }
+    steelParts.push({ geo: new THREE.BoxGeometry(0.07, 0.26, 0.07), transforms: balusters });
+  }
 
   // 6. Lampu jalan di median tiap 35 m (tidak ada di dalam terowongan; pakai strip atap)
   const lampPoles: SplineTransform[] = [];
@@ -526,6 +1030,33 @@ function buildSplineChunkGroup(
   );
   metalMesh.userData.matPair = { clay: CLAY_MATERIALS.metal, pbr: pbr.metal };
   g.add(metalMesh);
+
+  if (steelParts.length) {
+    const steelMesh = new THREE.Mesh(
+      mergeSplineParts(steelParts),
+      usePbr ? pbr.landmarkSteel : CLAY_MATERIALS.landmarkSteel,
+    );
+    steelMesh.userData.matPair = { clay: CLAY_MATERIALS.landmarkSteel, pbr: pbr.landmarkSteel };
+    g.add(steelMesh);
+  }
+  if (glowParts.length) {
+    const glowMesh = new THREE.Mesh(
+      mergeSplineParts(glowParts),
+      usePbr ? (isNight ? pbr.landmarkGlow : pbr.landmarkSteel) : CLAY_MATERIALS.landmarkGlow,
+    );
+    glowMesh.userData.matPair = { clay: CLAY_MATERIALS.landmarkGlow, pbr: pbr.landmarkGlow };
+    glowMesh.userData.isLandmarkGlow = true;
+    g.add(glowMesh);
+  }
+  if (coolGlowParts.length) {
+    const coolMesh = new THREE.Mesh(
+      mergeSplineParts(coolGlowParts),
+      usePbr ? (isNight ? pbr.tunnelStrip : pbr.metal) : CLAY_MATERIALS.tunnelStrip,
+    );
+    coolMesh.userData.matPair = { clay: CLAY_MATERIALS.tunnelStrip, pbr: pbr.tunnelStrip };
+    coolMesh.userData.isTunnelStrip = true;
+    g.add(coolMesh);
+  }
   if (!isTunnel) {
     const gSp = spline.sampleAt(s0 + 160);
     addSplineInstanced(g, new THREE.BoxGeometry(1, 1, 0.12), CLAY_MATERIALS.concrete, pbr.sign, usePbr, [
@@ -548,7 +1079,8 @@ function buildSplineChunkGroup(
     ]);
   }
 
-  // 8. Gedung kota 3 lapis jarak: cek proyeksi terhadap spline agar tidak masuk badan jalan di sisi dalam tikungan
+  // 8. Bangunan per sektor: kota rapat + neon, distrik lama lebih rendah tanpa neon,
+  // terowongan & teluk terbuka tanpa gedung. 3 lapis jarak + skyline.
   const rnd = mulberry32((spline.seed ^ Math.imul(chunkIdx + 1, 0x85ebca6b)) >>> 0);
   const nearB: { x: number; y: number; z: number; yaw: number; sx: number; sy: number; sz: number }[] = [];
   const midB: typeof nearB = [];
@@ -556,16 +1088,31 @@ function buildSplineChunkGroup(
   const neonItems: NeonSignItem[] = [];
   let neonSignCount = 0;
   let boardCount = 0;
+  const buildingLayout = isTunnel || sector === 'teluk'
+    ? null
+    : sector === 'kota'
+      ? { nearStep: 22, midStep: 28, farStep: 38, skylineStep: 44, minHeightScale: 1.0, maxHeightScale: 1.0 }
+      : { nearStep: 28, midStep: 36, farStep: 48, skylineStep: 56, minHeightScale: 0.55, maxHeightScale: 0.7 };
+  const allowNeon = sector === 'kota';
   const pushBuilding = (
     arr: typeof nearB, side: number, minX: number, maxX: number, minH: number, maxH: number, sBase: number,
   ) => {
     const w = 12 + rnd() * 14;
     const d = 14 + rnd() * 18;
-    const h = minH + rnd() * (maxH - minH);
+    const hScale = buildingLayout
+      ? buildingLayout.minHeightScale + rnd() * (buildingLayout.maxHeightScale - buildingLayout.minHeightScale)
+      : 1;
+    const h = (minH + rnd() * (maxH - minH)) * hScale;
     const dist = minX + rnd() * (maxX - minX) + w * 0.5;
     const sp = spline.sampleAt(Math.min(s1 - 1, sBase));
     const bx = sp.x + side * dist * sp.nx;
     const bz = sp.z + side * dist * sp.nz;
+    // Jangan menghalangi / menembus landmark sektor pada chunk yang sama.
+    if (
+      landmarkCenter
+      && Math.hypot(bx - landmarkCenter.x, bz - landmarkCenter.z)
+        < landmarkCenter.radius + 0.5 * Math.hypot(w, d)
+    ) return;
     const minClear = OUTER_BARRIER_X + 0.5 * Math.hypot(w, d) + 3.0;
     // Pastikan gedung tidak menyentuh jalan di sekitar tikungan (cek lokal & tetangga)
     const projLocal = spline.project(bx, bz, sp.s);
@@ -576,8 +1123,8 @@ function buildSplineChunkGroup(
       if (Math.abs(pProbe.d) < minClear) return;
     }
     arr.push({ x: bx, y: sp.y + h / 2 - 10, z: bz, yaw: sp.yaw, sx: w, sy: h, sz: d });
-    // Fase 2.2: signage di fasad gedung dekat yang menghadap jalan.
-    if (arr === nearB && !isTunnel) {
+    // Fase 2.2: signage di fasad gedung dekat yang menghadap jalan (kota).
+    if (arr === nearB && allowNeon) {
       const faceD = dist - w / 2 - 0.15;
       const fx = sp.x + side * faceD * sp.nx;
       const fz = sp.z + side * faceD * sp.nz;
@@ -599,22 +1146,25 @@ function buildSplineChunkGroup(
     }
   };
 
-  for (const side of [1, -1]) {
-    for (let s = s0 + 15; s < s1; s += 25) pushBuilding(nearB, side, 22, 34, 20, 48, s + rnd() * 6);
-    for (let s = s0 + 20; s < s1; s += 31.25) pushBuilding(midB, side, 48, 88, 38, 88, s + rnd() * 8);
-    for (let s = s0 + 25; s < s1; s += 41.6) pushBuilding(farB, side, 108, 185, 65, 145, s + rnd() * 12);
-    // Fase 2.3: lapis skyline jauh (material sama dengan farB, digabung ke farB).
-    for (let s = s0 + 10; s < s1; s += 47) pushBuilding(farB, side, 250, 370, 45, 130, s + rnd() * 10);
+  if (buildingLayout) {
+    const layout = buildingLayout;
+    for (const side of [1, -1]) {
+      for (let s = s0 + 15; s < s1; s += layout.nearStep) pushBuilding(nearB, side, 22, 34, 20, 48, s + rnd() * 6);
+      for (let s = s0 + 20; s < s1; s += layout.midStep) pushBuilding(midB, side, 48, 88, 38, 88, s + rnd() * 8);
+      for (let s = s0 + 25; s < s1; s += layout.farStep) pushBuilding(farB, side, 108, 185, 65, 145, s + rnd() * 12);
+      // Fase 2.3: lapis skyline jauh (material sama dengan farB, digabung ke farB).
+      for (let s = s0 + 10; s < s1; s += layout.skylineStep) pushBuilding(farB, side, 250, 370, 45, 130, s + rnd() * 10);
+    }
+    const unitBox = new THREE.BoxGeometry(1, 1, 1);
+    addSplineInstanced(g, unitBox, CLAY_MATERIALS.buildingNear, pbr.buildingNear, usePbr, nearB);
+    addSplineInstanced(g, unitBox, CLAY_MATERIALS.buildingMid, pbr.buildingMid, usePbr, midB);
+    addSplineInstanced(g, unitBox, CLAY_MATERIALS.buildingFar, pbr.buildingFar, usePbr, farB);
   }
-  const unitBox = new THREE.BoxGeometry(1, 1, 1);
-  addSplineInstanced(g, unitBox, CLAY_MATERIALS.buildingNear, pbr.buildingNear, usePbr, nearB);
-  addSplineInstanced(g, unitBox, CLAY_MATERIALS.buildingMid, pbr.buildingMid, usePbr, midB);
-  addSplineInstanced(g, unitBox, CLAY_MATERIALS.buildingFar, pbr.buildingFar, usePbr, farB);
 
   if (neonItems.length) g.add(buildNeonSigns(neonItems));
 
   // Fase 2.4: reflektor amber di median (selalu ada) & guardrail luar (chunk tanpa peredam suara).
-  const reflItems: SplineTransform[] = [];
+  // reflItems juga menampung suar malam landmark yang ditambahkan lebih awal.
   for (let s = s0 + 5; s < s1; s += 10) {
     const sp = spline.sampleAt(s);
     for (const side of [1, -1]) {
@@ -653,8 +1203,9 @@ export class SplineRoadManager {
     private usePbr: boolean,
     private isNight: boolean,
     private mirrorStencil: boolean,
+    route: RoadRouteMode = 'fixed',
   ) {
-    this.spline = new RoadSpline({ seed, straightOnly, initialChunks: 6, elevation: true });
+    this.spline = new RoadSpline({ seed, straightOnly, initialChunks: 6, elevation: true, route });
     this.update(0, 0);
   }
 
@@ -688,7 +1239,7 @@ export class SplineRoadManager {
     }
   }
 
-  rebuild(seed: number, straightOnly: boolean, startS = 0): void {
+  rebuild(seed: number, straightOnly: boolean, startS = 0, route: RoadRouteMode = 'fixed'): void {
     for (const grp of this.slots.values()) {
       this.group.remove(grp);
       disposeGroupGeometries(grp);
@@ -702,7 +1253,7 @@ export class SplineRoadManager {
     this.originX = 0;
     this.originZ = 0;
     this.hintS = startS;
-    this.spline = new RoadSpline({ seed, straightOnly, initialChunks: 6, elevation: true });
+    this.spline = new RoadSpline({ seed, straightOnly, initialChunks: 6, elevation: true, route });
     while (startS + 750 > this.spline.totalLength) this.spline.appendChunk();
     if (startS <= 0) this.update(0, 0);
   }
@@ -720,6 +1271,10 @@ export class SplineRoadManager {
       }
       if (m.userData.isTunnelStrip) {
         m.material = usePbr ? (isNight ? this.pbr.tunnelStrip : this.pbr.metal) : CLAY_MATERIALS.tunnelStrip;
+        return;
+      }
+      if (m.userData.isLandmarkGlow) {
+        m.material = usePbr ? (isNight ? this.pbr.landmarkGlow : this.pbr.landmarkSteel) : CLAY_MATERIALS.landmarkGlow;
         return;
       }
       if (m.userData.isNeonSign || m.userData.isReflector) {
@@ -776,7 +1331,8 @@ export class SplineRoadManager {
         const samples: SplineSample[] = [];
         for (let i = 0; i <= EXTRUDE_STEPS; i++) samples.push(this.spline.sampleAt(s0 + i * ds));
         const tunnel = this.spline.segments[idx]?.tunnel ?? false;
-        const hasSoundWall = !tunnel && idx % 2 === 1;
+        const sector = this.spline.segments[idx]?.sector ?? 'kota';
+        const hasSoundWall = !tunnel && sector !== 'teluk' && idx % 2 === 1;
         const occRects: ProfileRect[] = [
           { dMin: -HIGHWAY.medianHalfW, dMax: HIGHWAY.medianHalfW, yMin: 0, yMax: HIGHWAY.medianH },
           ...(hasSoundWall

@@ -2,8 +2,12 @@ import * as THREE from 'three/webgpu';
 import { MANIFEST } from '../assets/manifest';
 import { HIGHWAY, OUTER_BARRIER_X, leftLaneCenterX, rightLaneCenterX } from '../road/slice500';
 import type { TrafficCar } from '../traffic/traffic';
-import { createNightBackgroundNode, createNightIBL, RollingStreetLights } from './lighting34';
-import { bodyPjuLateral, bodyPjuPhase, setPlayerBodyEnvMap } from './carMaterials';
+import { createNightBackgroundNode, createNightIBL, RollingStreetLights, wrapPjuPhase } from './lighting34';
+import {
+  bodyPlayerD, bodyPjuLateral, bodyPjuPhase, bodyPjuStripStrength, bodyPjuTunnel,
+  bodyRoadCarX, bodyRoadCarZ, bodyRoadNx, bodyRoadNz, bodyRoadTx, bodyRoadTz, bodyRoadY,
+  setPlayerBodyEnvMap,
+} from './carMaterials';
 import { playerLampRL, playerLampRR, trafficHeadlightIntensity } from './materialUniforms';
 import { createPbrMaterials, createQuadTaillightMirrorGeometry, MIRROR_STRETCH_Y, type PbrMaterialSet } from './pbrMaterials';
 import { mirrorSideQuad, mirrorSideTarget, mirrorSideTransform, smoothMirrorSide, type MirrorSideState } from './mirrorSideMath';
@@ -40,6 +44,9 @@ export const CLAY_MATERIALS = {
   tunnel: new THREE.MeshStandardMaterial({ color: 0x8a9098, roughness: 0.88, metalness: 0.05, side: THREE.DoubleSide }),
   tunnelStrip: new THREE.MeshStandardMaterial({ color: 0xd0d8e2, roughness: 0.4, metalness: 0.1, side: THREE.DoubleSide }),
   metal: new THREE.MeshStandardMaterial({ color: 0x9aa1aa, roughness: 0.65, metalness: 0.2 }),
+  bayWater: new THREE.MeshStandardMaterial({ color: 0x7e8e9e, roughness: 0.35, metalness: 0.15 }),
+  landmarkSteel: new THREE.MeshStandardMaterial({ color: 0x6a737e, roughness: 0.82, metalness: 0.12 }),
+  landmarkGlow: new THREE.MeshStandardMaterial({ color: 0xc9beaa, roughness: 0.6, metalness: 0.05 }),
   buildingNear: new THREE.MeshStandardMaterial({ color: 0x5c636c, roughness: 0.92, metalness: 0.05 }),
   buildingMid: new THREE.MeshStandardMaterial({ color: 0x4b525a, roughness: 0.94, metalness: 0.04 }),
   buildingFar: new THREE.MeshStandardMaterial({ color: 0x3b4148, roughness: 0.95, metalness: 0.02 }),
@@ -419,7 +426,13 @@ export interface Slice31World {
   updateLampStreaks: (cam: THREE.Vector3) => void;
   updateLampHalos: (cam: THREE.Vector3) => void;
   setReflectionMode: (mode: ReflectionMode) => void;
-  setSplineRoad: (enabled: boolean, seed: number, straightOnly: boolean, startS?: number) => void;
+  setSplineRoad: (
+    enabled: boolean,
+    seed: number,
+    straightOnly: boolean,
+    startS?: number,
+    random?: boolean,
+  ) => void;
   /** State traffic terbaru dari worker (dipakai render instancing). */
   setTrafficCars: (cars: readonly TrafficCar[]) => void;
   setExpStreak: (enabled: boolean, lengthM: number, intensity: number) => void;
@@ -498,6 +511,7 @@ export function buildSlice31World(
   let splineSeed = 2026;
   let splineStraight = false;
   let splineStartS = 0;
+  let splineRandom = false;
   let currentTraffic: readonly TrafficCar[] = [];
   let curOriginX = 0;
   let curOriginZ = 0;
@@ -624,6 +638,7 @@ export function buildSlice31World(
     for (const occMat of [
       pbr.concrete, pbr.tunnel, pbr.tunnelStrip, pbr.metal, pbr.buildingNear, pbr.buildingMid, pbr.buildingFar,
       pbr.sign, pbr.lampHead, pbr.trafficTaillight, pbr.taillight,
+      pbr.bayWater, pbr.landmarkSteel, pbr.landmarkGlow,
     ]) {
       setStencil(occMat, mirrorStencil, 0);
     }
@@ -685,8 +700,18 @@ export function buildSlice31World(
         const sx = smp.slope * smp.tx;
         const sz = smp.slope * smp.tz;
         pbr.roadPlane.value.set(sx, sz, smp.y - sx * smp.x - sz * smp.z, smp.y);
+        bodyRoadY.value = smp.y;
+        bodyRoadTx.value = smp.tx;
+        bodyRoadTz.value = smp.tz;
+        bodyRoadNx.value = smp.nx;
+        bodyRoadNz.value = smp.nz;
       } else {
         pbr.roadPlane.value.set(0, 0, 0, 0);
+        bodyRoadY.value = 0;
+        bodyRoadTx.value = 0;
+        bodyRoadTz.value = 1;
+        bodyRoadNx.value = 1;
+        bodyRoadNz.value = 0;
       }
       tunnelBlend = splineEnabled ? splineRoad.currentSpline.tunnelBlendAt(playerS) : 0;
       lastPlayerZ = z;
@@ -718,8 +743,14 @@ export function buildSlice31World(
         playerD,
         tunnelBlend,
       );
-      bodyPjuPhase.value = playerS;
+      // Fase modulo agar presisi tetap baik di s besar; playerS spline tidak terpengaruh floating origin.
+      bodyPjuPhase.value = wrapPjuPhase(playerS);
       bodyPjuLateral.value = Math.abs(playerD - PJU_LIGHT_LATERAL);
+      bodyPjuTunnel.value = tunnelBlend;
+      bodyPjuStripStrength.value = lightingStage === 'full' ? 1 : 0;
+      bodyRoadCarX.value = x;
+      bodyRoadCarZ.value = z;
+      bodyPlayerD.value = playerD;
       // IBL malam untuk material lain mengikuti terang-redup cahaya PJU di mobil
       const pjuDriven = lightingStage === 'full';
       const baseIblLevel = pjuDriven ? PJU_IBL_MIN + (1 - PJU_IBL_MIN) * rollingLights.level : 1;
@@ -823,19 +854,25 @@ export function buildSlice31World(
       reflMode = mode;
       applyLightingState();
     },
-    setSplineRoad(enabled: boolean, seed: number, straightOnly: boolean, startS = 0) {
+    setSplineRoad(enabled: boolean, seed: number, straightOnly: boolean, startS = 0, random = false) {
       splineEnabled = enabled;
       pbr.isSplineRoad.value = enabled ? 1.0 : 0.0;
-      if (seed !== splineSeed || straightOnly !== splineStraight || startS !== splineStartS) {
+      if (
+        seed !== splineSeed ||
+        straightOnly !== splineStraight ||
+        startS !== splineStartS ||
+        random !== splineRandom
+      ) {
         splineSeed = seed;
         splineStraight = straightOnly;
         splineStartS = startS;
+        splineRandom = random;
         curOriginX = 0;
         curOriginZ = 0;
         pbr.worldOriginWin.value = 0;
         pbr.worldOriginNoise.value.set(0, 0);
         pbr.worldOriginPuddleNoise.value.set(0, 0);
-        splineRoad.rebuild(seed, straightOnly, startS);
+        splineRoad.rebuild(seed, straightOnly, startS, random ? 'random' : 'fixed');
         trafficRenderer.update([], 0, 0, 0, 0, splineEnabled ? splineRoad.currentSpline : undefined);
       }
       sliceGroup.visible = !enabled;

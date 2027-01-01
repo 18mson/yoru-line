@@ -5,6 +5,7 @@ import type { SplineProjection } from '../road/spline';
 import { CollisionDebris } from '../render/collisionDebris';
 import { CollisionSparks } from '../render/collisionSparks';
 import { CollisionScratches } from '../render/scratchDecals';
+import { MAX_PLAYER_DENTS, addDent, makeContactDent, type Dent } from '../traffic/dentDamage';
 import { applyLampDamage, worldOffsetToLocal } from '../traffic/lampDamage';
 import { CollisionFeedback, rumbleFor, type CollisionFeedbackSample, type RumblePulse } from './collisionFeedback';
 
@@ -36,6 +37,8 @@ export class CollisionFx {
   private readonly impactFlashEl = $<HTMLElement>('impactFlash');
   private damageEnabled = true;
   private playerLampBrokenMask = 0;
+  private readonly playerDentList: Dent[] = [];
+  private playerDentRevision = 0;
   private lastCollisionSeq = 0;
   private lastCollisionKind: CollisionKind | '-' = '-';
   private lastFlashOpacity = -1;
@@ -56,11 +59,27 @@ export class CollisionFx {
     return this.scratches.activeCount;
   }
 
+  /** Penyok bodi pemain (ruang lokal mobil); kosong setelah reset/toggle off. */
+  get playerDents(): readonly Dent[] {
+    return this.playerDentList;
+  }
+
+  /** Naik setiap daftar penyok berubah (termasuk clear) agar main bisa sinkron ke rig. */
+  get dentRevision(): number {
+    return this.playerDentRevision;
+  }
+
   /** Fase 6.6: toggle lampu pecah & decal gores. */
   setDamageEnabled(enabled: boolean): void {
     this.damageEnabled = enabled;
     this.scratches.setEnabled(enabled);
-    if (!enabled) this.playerLampBrokenMask = 0;
+    if (!enabled) {
+      this.playerLampBrokenMask = 0;
+      if (this.playerDentList.length > 0) {
+        this.playerDentList.length = 0;
+        this.playerDentRevision++;
+      }
+    }
   }
 
   get activeKind(): CollisionKind | '-' {
@@ -118,6 +137,14 @@ export class CollisionFx {
       if (this.damageEnabled && ev.kind !== 'scrape') {
         const loc = worldOffsetToLocal(evx - ctx.playerX, evz - ctx.playerZ, ctx.playerPsi);
         this.playerLampBrokenMask = applyLampDamage(this.playerLampBrokenMask, loc.lx, loc.lz);
+        // Normal event mendorong pemain menjauh dari tabrakan, yaitu dari permukaan
+        // kontak masuk ke dalam bodi; jadi arah penyok = +normal event.
+        const dir = worldOffsetToLocal(ev.nx, ev.nz, ctx.playerPsi);
+        const dent = makeContactDent(loc.lx, loc.lz, dir.lx, dir.lz, ev.impactKmh);
+        if (dent) {
+          addDent(this.playerDentList, dent, MAX_PLAYER_DENTS);
+          this.playerDentRevision++;
+        }
       }
       this.feedback.trigger(ev.kind, ev.impactKmh, ev.slideKmh);
       this.audio.onCollision(ev.kind, ev.impactKmh, ev.slideKmh);
@@ -149,6 +176,10 @@ export class CollisionFx {
     this.debris.reset();
     this.scratches.reset();
     this.playerLampBrokenMask = 0;
+    if (this.playerDentList.length > 0) {
+      this.playerDentList.length = 0;
+      this.playerDentRevision++;
+    }
     this.audio.reset();
     this.lastFlashOpacity = 0;
     this.impactFlashEl.style.opacity = '0';

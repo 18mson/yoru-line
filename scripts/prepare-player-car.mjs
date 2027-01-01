@@ -258,6 +258,127 @@ function componentsOf(item) {
   return comps;
 }
 
+/**
+ * Hitung ulang normal per bucket setelah decimation (dan transformasi akhir) agar selaras
+ * dengan geometri sederhana: vertex yang berbagi posisi disatukan, segitiga yang berbagi
+ * sisi dengan sudut dihedral <= `thresholdDeg` digabung menjadi satu smoothing group,
+ * lalu normal tiap corner = rata-rata normal muka berbobot sudut pada group tersebut.
+ * Celah panel (edge batas) dan crease tajam tetap terpisah sehingga tidak ada seam palsu
+ * pada permukaan halus, sementara tepi panel keras tetap tajam.
+ */
+function recomputeCreaseNormals(g, thresholdDeg = 35) {
+  const triCount = g.idx.length / 3;
+  const vertCount = g.pos.length / 3;
+  if (triCount === 0) return;
+  const WELD_TOL = 1e-5;
+  const weldMap = new Map();
+  const weldOf = new Int32Array(vertCount);
+  for (let i = 0; i < vertCount; i++) {
+    const key = `${Math.round(g.pos[i * 3] / WELD_TOL)},${Math.round(g.pos[i * 3 + 1] / WELD_TOL)},${Math.round(g.pos[i * 3 + 2] / WELD_TOL)}`;
+    let id = weldMap.get(key);
+    if (id === undefined) { id = weldMap.size; weldMap.set(key, id); }
+    weldOf[i] = id;
+  }
+  const weldCount = weldMap.size;
+  const wtri = new Uint32Array(g.idx.length);
+  for (let i = 0; i < g.idx.length; i++) wtri[i] = weldOf[g.idx[i]];
+
+  const faceN = new Float64Array(triCount * 3);
+  const cornerAngle = new Float64Array(triCount * 3);
+  const pos = g.pos;
+  const angleBetween = (ux, uy, uz, vx, vy, vz) => {
+    const l1 = Math.hypot(ux, uy, uz) || 1;
+    const l2 = Math.hypot(vx, vy, vz) || 1;
+    return Math.acos(Math.max(-1, Math.min(1, (ux * vx + uy * vy + uz * vz) / (l1 * l2))));
+  };
+  for (let t = 0; t < triCount; t++) {
+    const a = g.idx[t * 3], b = g.idx[t * 3 + 1], c = g.idx[t * 3 + 2];
+    const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
+    const bx = pos[b * 3], by = pos[b * 3 + 1], bz = pos[b * 3 + 2];
+    const cx = pos[c * 3], cy = pos[c * 3 + 1], cz = pos[c * 3 + 2];
+    const abx = bx - ax, aby = by - ay, abz = bz - az;
+    const acx = cx - ax, acy = cy - ay, acz = cz - az;
+    const bcx = cx - bx, bcy = cy - by, bcz = cz - bz;
+    let nx = aby * acz - abz * acy, ny = abz * acx - abx * acz, nz = abx * acy - aby * acx;
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    faceN[t * 3] = nx / nl; faceN[t * 3 + 1] = ny / nl; faceN[t * 3 + 2] = nz / nl;
+    cornerAngle[t * 3] = angleBetween(abx, aby, abz, acx, acy, acz);
+    cornerAngle[t * 3 + 1] = angleBetween(-abx, -aby, -abz, bcx, bcy, bcz);
+    cornerAngle[t * 3 + 2] = angleBetween(-acx, -acy, -acz, -bcx, -bcy, -bcz);
+  }
+
+  const edges = new Map();
+  const addEdge = (u, v, t) => {
+    if (u > v) { const s = u; u = v; v = s; }
+    const k = u * weldCount + v;
+    let l = edges.get(k);
+    if (!l) { l = []; edges.set(k, l); }
+    l.push(t);
+  };
+  for (let t = 0; t < triCount; t++) {
+    addEdge(wtri[t * 3], wtri[t * 3 + 1], t);
+    addEdge(wtri[t * 3 + 1], wtri[t * 3 + 2], t);
+    addEdge(wtri[t * 3 + 2], wtri[t * 3], t);
+  }
+  const cosTh = Math.cos((thresholdDeg * Math.PI) / 180);
+  const parent = new Int32Array(triCount);
+  for (let i = 0; i < triCount; i++) parent[i] = i;
+  const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+  const union = (a, b) => { a = find(a); b = find(b); if (a !== b) parent[a] = b; };
+  for (const l of edges.values()) {
+    for (let i = 0; i < l.length; i++) {
+      for (let j = i + 1; j < l.length; j++) {
+        const a = l[i], b = l[j];
+        if (faceN[a * 3] * faceN[b * 3] + faceN[a * 3 + 1] * faceN[b * 3 + 1] + faceN[a * 3 + 2] * faceN[b * 3 + 2] >= cosTh) {
+          union(a, b);
+        }
+      }
+    }
+  }
+  const roots = new Int32Array(triCount);
+  for (let i = 0; i < triCount; i++) roots[i] = find(i);
+
+  const acc = new Map();
+  for (let t = 0; t < triCount; t++) {
+    const r = roots[t];
+    for (let k = 0; k < 3; k++) {
+      const key = r * weldCount + wtri[t * 3 + k];
+      let a = acc.get(key);
+      if (!a) { a = [0, 0, 0]; acc.set(key, a); }
+      const w = cornerAngle[t * 3 + k];
+      a[0] += faceN[t * 3] * w; a[1] += faceN[t * 3 + 1] * w; a[2] += faceN[t * 3 + 2] * w;
+    }
+  }
+
+  const newPos = [], newNrm = [], newUv = [], newIdx = new Uint32Array(g.idx.length);
+  const vertMap = new Map();
+  for (let t = 0; t < triCount; t++) {
+    const r = roots[t];
+    for (let k = 0; k < 3; k++) {
+      const ov = g.idx[t * 3 + k];
+      const a = acc.get(r * weldCount + wtri[t * 3 + k]);
+      let nx = a[0], ny = a[1], nz = a[2];
+      const nl = Math.hypot(nx, ny, nz);
+      if (nl > 1e-12) { nx /= nl; ny /= nl; nz /= nl; } else { nx = faceN[t * 3]; ny = faceN[t * 3 + 1]; nz = faceN[t * 3 + 2]; }
+      const key = `${ov}|${Math.round(nx * 1e5)},${Math.round(ny * 1e5)},${Math.round(nz * 1e5)}`;
+      let nv = vertMap.get(key);
+      if (nv === undefined) {
+        nv = newPos.length / 3;
+        vertMap.set(key, nv);
+        newPos.push(pos[ov * 3], pos[ov * 3 + 1], pos[ov * 3 + 2]);
+        newNrm.push(nx, ny, nz);
+        newUv.push(g.uv[ov * 2], g.uv[ov * 2 + 1]);
+      }
+      newIdx[t * 3 + k] = nv;
+    }
+  }
+  g.pos = newPos;
+  g.nrm = newNrm;
+  g.uv = newUv;
+  g.idx = newIdx;
+  g.verts = null;
+}
+
 /** Ambil subset segitiga menjadi item baru (vertex dikompaksi ulang). */
 function subsetItem(item, triList) {
   const map = new Int32Array(item.pos.length / 3).fill(-1);
@@ -621,6 +742,10 @@ async function main() {
       for (let t = 0; t < triCount; t++) addTri(`body:${target}`, item, t);
     }
   }
+
+  // Normal semua bucket dihitung ulang setelah decimation + transformasi akhir:
+  // normal hasil simplifikasi tidak lagi cocok dengan geometri yang bergeser.
+  for (const g of buckets.values()) recomputeCreaseNormals(g, 35);
 
   // Pivot roda = pusat lingkaran ban yang sudah diluruskan.
   const wheelPivot = new Map();

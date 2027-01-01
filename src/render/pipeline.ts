@@ -7,6 +7,7 @@ import { ssao } from 'three/examples/jsm/tsl/display/SSAONode.js';
 import { bloom } from 'three/examples/jsm/tsl/display/BloomNode.js';
 import { motionBlur } from 'three/examples/jsm/tsl/display/MotionBlur.js';
 import { traa } from 'three/examples/jsm/tsl/display/TRAANode.js';
+import { TAA_JITTER_LENGTH, taaJitterTranslation } from './taaJitter';
 
 export type { GraphicsPreset } from './presets';
 
@@ -58,6 +59,8 @@ export function createScenePipeline(
   let active: CacheEntry | null = null;
   const cache = new Map<string, CacheEntry>();
   const MAX_CACHE = 4;
+  const drawSize = new THREE.Vector2();
+  const jitterMatrix = new THREE.Matrix4();
 
   interface CacheEntry {
     key: string;
@@ -68,6 +71,8 @@ export function createScenePipeline(
     mirrorWeight: THREE.UniformNode<'float', number>;
     blurStrength: THREE.UniformNode<'float', number> | null;
     maskCamera: THREE.PerspectiveCamera | null;
+    /** Indeks jitter TAA per entri; disinkronkan dengan `TRAANode._jitterIndex`. */
+    jitterIndex: number;
     applyMask: () => void;
     dispose: () => void;
   }
@@ -204,6 +209,7 @@ export function createScenePipeline(
       mirrorWeight,
       blurStrength,
       maskCamera,
+      jitterIndex: 0,
       applyMask,
       dispose: () => {
         for (const fn of disposeList) fn();
@@ -259,9 +265,18 @@ export function createScenePipeline(
         entry.maskCamera.far = camera.far;
         entry.maskCamera.projectionMatrix.copy(camera.projectionMatrix);
         entry.maskCamera.projectionMatrixInverse.copy(camera.projectionMatrixInverse);
+        if (entry.taaNode) {
+          // TRAANode menjitter kamera utama lewat OnBeforeRenderPipeline; maskPass
+          // memakai kamera terpisah sehingga harus menerima jitter yang sama persis.
+          renderer.getDrawingBufferSize(drawSize);
+          const [jx, jy] = taaJitterTranslation(entry.jitterIndex, drawSize.x, drawSize.y);
+          entry.maskCamera.projectionMatrix.premultiply(jitterMatrix.makeTranslation(jx, jy, 0));
+          entry.maskCamera.projectionMatrixInverse.copy(entry.maskCamera.projectionMatrix).invert();
+        }
         entry.maskCamera.updateMatrixWorld();
       }
       entry.pipeline.render();
+      if (entry.taaNode) entry.jitterIndex = (entry.jitterIndex + 1) % TAA_JITTER_LENGTH;
     },
     setBloom(strength: number, threshold: number) {
       bloomStrength = strength;

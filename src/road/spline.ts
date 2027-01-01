@@ -1,4 +1,6 @@
 import { DEFAULT_SPEC, clamp, type CarSpec, type CarState } from '../physics/car';
+import type { TrafficSector } from '../traffic/director';
+import { ROUTE_CHUNK_COUNT, ROUTE_TABLE } from './route';
 import { HIGHWAY, OUTER_BARRIER_X, carCornerXs, resetWallContact, type WallContact } from './slice500';
 
 /**
@@ -37,6 +39,9 @@ export const TUNNEL_BLEND_FADE = 20;
 
 export type SegmentKind = 'straight' | 'curve';
 
+/** Siklus sektor dev untuk generator acak (hanya ?dev=1); rute tetap memakai tabel eksplisit. */
+const DEV_SECTOR_CYCLE: readonly TrafficSector[] = ['kota', 'distrik-lama', 'teluk', 'kota'];
+
 export interface SplineSegment {
   index: number;
   kind: SegmentKind;
@@ -48,6 +53,8 @@ export interface SplineSegment {
   peakGrade: number;
   /** True bila chunk ini dibungkus dinding + atap terowongan. */
   tunnel: boolean;
+  /** Sektor rute tetap (atau sektor siklus dev untuk generator acak). */
+  sector: TrafficSector;
 }
 
 /** Tinggi langit-langit melengkung terowongan pada offset lateral d (m di atas permukaan jalan). */
@@ -117,6 +124,8 @@ export function segmentGradeAt(seg: SplineSegment, s: number): number {
   return seg.peakGrade * 0.5 * (1 - Math.cos(2 * Math.PI * t));
 }
 
+export type RoadRouteMode = 'fixed' | 'random';
+
 export interface RoadSplineOptions {
   seed?: number;
   /** Jika true, seluruh segmen memiliki kelengkungan 0 (ekuivalen jalan lurus slice500). */
@@ -125,6 +134,8 @@ export interface RoadSplineOptions {
   elevation?: boolean;
   /** Jumlah chunk awal yang di-generate (masing-masing CHUNK_LEN = 250 m). */
   initialChunks?: number;
+  /** 'fixed' (default) = tabel rute 12 km berulang; 'random' = generator acak ?dev=1. */
+  route?: RoadRouteMode;
 }
 
 /**
@@ -135,6 +146,7 @@ export class RoadSpline {
   readonly seed: number;
   readonly straightOnly: boolean;
   readonly elevation: boolean;
+  readonly routeMode: RoadRouteMode;
   readonly segments: SplineSegment[] = [];
   private readonly samples: SplineSample[] = [];
   private curX = 0;
@@ -150,6 +162,7 @@ export class RoadSpline {
     this.seed = opts.seed ?? 2026;
     this.straightOnly = opts.straightOnly ?? false;
     this.elevation = opts.elevation ?? true;
+    this.routeMode = opts.route ?? 'fixed';
     this.samples.push({
       s: 0, x: 0, z: 0, y: 0, slope: 0, pitch: 0, yaw: 0, tx: 0, tz: 1, nx: 1, nz: 0, curvature: 0,
     });
@@ -181,17 +194,42 @@ export class RoadSpline {
   /** Tambah satu segmen/chunk sepanjang CHUNK_LEN dari ujung spline saat ini. */
   appendChunk(): SplineSegment {
     const index = this.segments.length;
-    const rnd = mulberry32((this.seed ^ Math.imul(index + 1, 0x9e3779b1)) >>> 0);
 
     let kind: SegmentKind = 'straight';
     let peakCurvature = 0;
-    // Chunk pertama (s = 0..250) selalu lurus agar spawn pemain bersih, setelahnya acak lurus/tikungan
-    if (!this.straightOnly && index > 0 && rnd() < 0.65) {
-      kind = 'curve';
-      const radius = MIN_CURVE_RADIUS + rnd() * (MAX_CURVE_RADIUS - MIN_CURVE_RADIUS);
-      const dir = rnd() < 0.7 ? -this.lastDir : this.lastDir;
-      this.lastDir = dir;
-      peakCurvature = dir / radius;
+    let peakGrade = 0;
+    let tunnel = false;
+    let sector: TrafficSector;
+
+    if (this.routeMode === 'fixed') {
+      const chunk = ROUTE_TABLE[index % ROUTE_CHUNK_COUNT];
+      sector = chunk.sector;
+      if (!this.straightOnly && chunk.direction !== 0 && chunk.radius > 0) {
+        kind = 'curve';
+        peakCurvature = chunk.direction / chunk.radius;
+      }
+      if (this.elevation && !this.straightOnly) peakGrade = chunk.grade;
+      tunnel = !this.straightOnly && chunk.tunnel;
+    } else {
+      const rnd = mulberry32((this.seed ^ Math.imul(index + 1, 0x9e3779b1)) >>> 0);
+      // Chunk pertama (s = 0..250) selalu lurus agar spawn pemain bersih, setelahnya acak lurus/tikungan
+      if (!this.straightOnly && index > 0 && rnd() < 0.65) {
+        kind = 'curve';
+        const radius = MIN_CURVE_RADIUS + rnd() * (MAX_CURVE_RADIUS - MIN_CURVE_RADIUS);
+        const dir = rnd() < 0.7 ? -this.lastDir : this.lastDir;
+        this.lastDir = dir;
+        peakCurvature = dir / radius;
+      }
+      // Profil elevasi: chunk 0 datar (spawn bersih); setelahnya acak naik/turun landai.
+      // Cenderung kembali ke 0 agar elevasi tidak melayang jauh setelah puluhan km.
+      tunnel = isTunnelChunk(index, this.straightOnly);
+      // Terowongan selalu datar agar tidak berada di transisi elevasi curam.
+      if (this.elevation && !this.straightOnly && !tunnel && index > 0 && rnd() < 0.75) {
+        const mag = MIN_GRADE + rnd() * (MAX_GRADE - MIN_GRADE);
+        const sign = this.curY > 6 ? -1 : this.curY < -6 ? 1 : rnd() < 0.5 ? -1 : 1;
+        peakGrade = sign * mag;
+      }
+      sector = tunnel ? 'terowongan' : DEV_SECTOR_CYCLE[Math.floor(index / 3) % DEV_SECTOR_CYCLE.length];
     }
 
     const seg: SplineSegment = {
@@ -200,19 +238,10 @@ export class RoadSpline {
       s0: this.curS,
       s1: this.curS + CHUNK_LEN,
       peakCurvature,
-      peakGrade: 0,
-      tunnel: false,
+      peakGrade,
+      tunnel,
+      sector,
     };
-    // Profil elevasi: chunk 0 datar (spawn bersih); setelahnya acak naik/turun landai.
-    // Cenderung kembali ke 0 agar elevasi tidak melayang jauh setelah puluhan km.
-    const tunnel = isTunnelChunk(index, this.straightOnly);
-    // Terowongan selalu datar agar tidak berada di transisi elevasi curam.
-    if (this.elevation && !this.straightOnly && !tunnel && index > 0 && rnd() < 0.75) {
-      const mag = MIN_GRADE + rnd() * (MAX_GRADE - MIN_GRADE);
-      const sign = this.curY > 6 ? -1 : this.curY < -6 ? 1 : rnd() < 0.5 ? -1 : 1;
-      seg.peakGrade = sign * mag;
-    }
-    seg.tunnel = tunnel;
     this.segments.push(seg);
 
     // Integrasi RK4 tiap SAMPLE_STEP (2 m) supaya drift posisi/sudut sangat kecil

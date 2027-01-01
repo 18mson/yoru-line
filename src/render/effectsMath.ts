@@ -55,6 +55,13 @@ export function splashFade(t: number, rainVis = 1): number {
   return inv * inv * inv * 0.34 * clamp01(rainVis);
 }
 
+/** Bungkus nilai ke rentang [min, min + length) untuk medan hujan berulang. */
+export function wrapRainAxis(value: number, min: number, length: number): number {
+  if (!(length > 0)) return min;
+  const wrapped = (((value - min) % length) + length) % length;
+  return min + wrapped;
+}
+
 /** Laju jatuh hujan (satuan dunia per detik) sebelum dikali variasi kecepatan tiap tetes. */
 export const RAIN_FALL_SPEED = 18;
 

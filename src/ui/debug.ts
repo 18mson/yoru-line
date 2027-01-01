@@ -33,6 +33,8 @@ export interface Metrics {
   collisionShake?: number;
   lastCollisionKind?: string;
   audioStatus?: string;
+  trafficPhase?: 'platoon' | 'gap';
+  trafficAhead?: number;
 }
 
 const DEG = 180 / Math.PI;
@@ -118,6 +120,7 @@ export class DebugOverlay {
         `5.4 jarak    ${((c.runDistanceM ?? 0) / 1000).toFixed(2)} km, puncak ${(c.runPeakSpeedKmh ?? 0).toFixed(0)} km/j`,
         `6.2 efek     shake ${(c.collisionShake ?? 0).toFixed(2)} | kontak ${c.lastCollisionKind ?? '-'} | percikan ${c.sparksAlive ?? 0} | serpihan ${c.debrisAlive ?? 0} | asap ${c.smokeAlive ?? 0} | terpental ${c.npcWrecked ?? 0} | gores ${c.scratchesAlive ?? 0} | lampu pecah ${c.brokenLamps ?? 0}`,
         `6.7 suara    ${c.audioStatus ?? '-'}`,
+        `traffic      ${c.trafficPhase ?? '-'} | ${c.trafficAhead ?? 0} searah / 250 m`,
         `origin m     ${Math.round(c.originX ?? 0)}, ${Math.round(c.originZ ?? 0)}`,
         `                 kini  puncak`,
         `yaw rate °/s ${f(c.yawRate * DEG)} ${f(p.yawRate * DEG)}`,

@@ -36,7 +36,7 @@ describe('RoadSpline terowongan (Langkah 4.6)', () => {
   });
 
   it('segmen terowongan berkala 250 m dan selalu datar', () => {
-    const spline = new RoadSpline({ seed: 2026, initialChunks: 18 });
+    const spline = new RoadSpline({ seed: 2026, initialChunks: 18, route: 'random' });
     const tunnelSegs = spline.segments.filter((seg) => seg.tunnel);
     expect(tunnelSegs.map((seg) => seg.index)).toEqual([4, 10, 16]);
     for (const seg of tunnelSegs) {
@@ -51,7 +51,7 @@ describe('RoadSpline terowongan (Langkah 4.6)', () => {
   });
 
   it('tunnelBlendAt halus dari 0 di luar ke 1 di dalam dengan 0,5 di bidang portal', () => {
-    const spline = new RoadSpline({ seed: 2026, initialChunks: 8 });
+    const spline = new RoadSpline({ seed: 2026, initialChunks: 8, route: 'random' });
     const seg = spline.segments[4];
     expect(seg.tunnel).toBe(true);
     const mid = (seg.s0 + seg.s1) / 2;
@@ -111,7 +111,7 @@ describe('RoadSpline elevasi (Langkah 4.5)', () => {
   });
 
   it('profil elevasi ber-seed memiliki gradien <= MAX_GRADE dan kontinu C1 antar chunk', () => {
-    const spline = new RoadSpline({ seed: 2026, initialChunks: 8 });
+    const spline = new RoadSpline({ seed: 2026, initialChunks: 8, route: 'random' });
     expect(spline.elevation).toBe(true);
     expect(spline.segments.some((seg) => seg.peakGrade !== 0)).toBe(true);
     for (const seg of spline.segments) {
@@ -220,8 +220,8 @@ describe('RoadSpline (Langkah 4.1)', () => {
   });
 
   it('kontinuitas C2 kelengkungan dan sambungan posisi/yaw antar chunk berbasis seed', () => {
-    const s1 = new RoadSpline({ seed: 2026, initialChunks: 8 });
-    const s2 = new RoadSpline({ seed: 2026, initialChunks: 8 });
+    const s1 = new RoadSpline({ seed: 2026, initialChunks: 8, route: 'random' });
+    const s2 = new RoadSpline({ seed: 2026, initialChunks: 8, route: 'random' });
     expect(s1.segments.length).toBe(8);
     expect(s1.segments.some((seg) => seg.kind === 'curve')).toBe(true);
 
