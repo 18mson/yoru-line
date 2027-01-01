@@ -39,6 +39,8 @@ export interface Metrics {
   debrisAlive?: number;
   smokeAlive?: number;
   npcWrecked?: number;
+  scratchesAlive?: number;
+  brokenLamps?: number;
   collisionShake?: number;
   lastCollisionKind?: string;
   audioStatus?: string;
@@ -174,7 +176,7 @@ export class DebugOverlay {
       `5.3 tabrak   ${c.runCrashed ? 'AKHIR RUN (crash)' : c.runLastType === 'scrape' ? 'senggol' : 'aman'} (${(c.runLastImpactKmh ?? 0).toFixed(1)} km/j, ${c.runCollisions ?? 0}x)`,
       `5.4 skor     ${Math.floor(c.runScore ?? 0).toLocaleString('id-ID')} (×${(c.runMultiplier ?? 1).toFixed(1)}, ${c.runNearMisses ?? 0} nm, min ${c.runClosestNearMissCm ?? '-'} cm)`,
       `5.4 jarak    ${((c.runDistanceM ?? 0) / 1000).toFixed(2)} km, puncak ${(c.runPeakSpeedKmh ?? 0).toFixed(0)} km/j`,
-      `6.2 efek     shake ${(c.collisionShake ?? 0).toFixed(2)} | kontak ${c.lastCollisionKind ?? '-'} | percikan ${c.sparksAlive ?? 0} | serpihan ${c.debrisAlive ?? 0} | asap ${c.smokeAlive ?? 0} | terpental ${c.npcWrecked ?? 0}`,
+      `6.2 efek     shake ${(c.collisionShake ?? 0).toFixed(2)} | kontak ${c.lastCollisionKind ?? '-'} | percikan ${c.sparksAlive ?? 0} | serpihan ${c.debrisAlive ?? 0} | asap ${c.smokeAlive ?? 0} | terpental ${c.npcWrecked ?? 0} | gores ${c.scratchesAlive ?? 0} | lampu pecah ${c.brokenLamps ?? 0}`,
       `6.7 suara    ${c.audioStatus ?? '-'}`,
       `origin m     ${Math.round(c.originX ?? 0)}, ${Math.round(c.originZ ?? 0)}`,
       `                 kini  puncak`,

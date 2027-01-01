@@ -43,6 +43,8 @@ export interface UiState {
   npcPassThrough: boolean;
   /** Fase 6.5: NPC terpental, berputar, mengerem & menyalakan hazard saat ditabrak. */
   npcWreck: boolean;
+  /** Fase 6.6: lampu pecah per sudut & decal goresan di titik kontak. */
+  collisionDamage: boolean;
   trafficHeadlights: boolean;
   /** Fase 6.4: serpihan kaca/plastik + asap/uap tabrakan (asap mati di preset Low). */
   collisionDebris: boolean;
@@ -77,6 +79,7 @@ export interface UiState {
   toggleCollisionDebris: () => void;
   setNpcPassThrough: (enabled: boolean) => void;
   setNpcWreck: (enabled: boolean) => void;
+  setCollisionDamage: (enabled: boolean) => void;
   setRoadOpts: (patch: { roadSpline?: boolean; roadSeed?: number; roadStraight?: boolean; roadStartS?: number }) => void;
   setTrafficDensity: (patch: { trafficSame?: number; trafficOpp?: number }) => void;
   setExpOpts: (patch: { expCamStreak?: boolean; expCamDist?: number; expCamHeight?: number; expCamFov?: number; expStreakLen?: number; expStreakInt?: number }) => void;
@@ -121,6 +124,7 @@ export const uiStore = createStore<UiState>((set) => {
     trafficOpp: 4,
     npcPassThrough: false,
     npcWreck: true,
+    collisionDamage: true,
     trafficHeadlights: true,
     collisionDebris: true,
     expCamStreak: true,
@@ -164,6 +168,7 @@ export const uiStore = createStore<UiState>((set) => {
     toggleCollisionDebris: toggle('collisionDebris'),
     setNpcPassThrough: (npcPassThrough) => set({ npcPassThrough }),
     setNpcWreck: (npcWreck) => set({ npcWreck }),
+    setCollisionDamage: (collisionDamage) => set({ collisionDamage }),
     setRoadOpts: (patch) => set(patch),
     setTrafficDensity: (patch) => set(patch),
     setExpOpts: (patch) => set(patch),

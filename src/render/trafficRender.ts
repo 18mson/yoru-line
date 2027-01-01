@@ -4,6 +4,9 @@ import { loadCar } from '../assets/loader';
 import { MANIFEST, type AssetId } from '../assets/manifest';
 import type { RoadSpline } from '../road/spline';
 import { TRAFFIC_MODEL_IDS, type TrafficCar } from '../traffic/traffic';
+import {
+  LAMP_FRONT_LEFT, LAMP_FRONT_RIGHT, LAMP_REAR_LEFT, LAMP_REAR_RIGHT, lampWorks, workingFrontLamps,
+} from '../traffic/lampDamage';
 import { createContactShadowMesh } from './contactShadow';
 import { CONTACT_SHADOW_RENDER_ORDER } from './contactShadowMath';
 import { NPC_LAMPS, upgradeCarMaterials } from './carMaterials';
@@ -54,10 +57,20 @@ export const HEADLIGHT_OFFSETS: Record<AssetId, { x: number; y: number; z: numbe
 const BEAM_NEAR = NPC_BEAM_NEAR;
 const BEAM_FAR = NPC_BEAM_FAR;
 
+/** Fase 6.6: lampu depan/kanan hidup? side +1 = kiri (+X lokal), -1 = kanan. */
+function frontLampWorks(mask: number, side: number): boolean {
+  return lampWorks(mask, side > 0 ? LAMP_FRONT_LEFT : LAMP_FRONT_RIGHT);
+}
+function rearLampWorks(mask: number, side: number): boolean {
+  return lampWorks(mask, side > 0 ? LAMP_REAR_LEFT : LAMP_REAR_RIGHT);
+}
+
 interface PrimitiveInstancer {
   mesh: THREE.InstancedMesh;
   relMatrix: THREE.Matrix4;
   origMaterial: THREE.Material | THREE.Material[];
+  /** Fase 6.6: atribut per instance untuk mematikan pendar optics sudut yang rusak. */
+  opticsAttr?: THREE.InstancedBufferAttribute;
 }
 
 interface ModelInstancer {
@@ -227,6 +240,8 @@ export class TrafficRenderer {
 
         const primitives: PrimitiveInstancer[] = [];
         for (const [srcMat, entries] of rawByMat) {
+          const srcName = (srcMat.name ?? '').toLowerCase();
+          const isOptics = srcName.includes('optics');
           const transformed = entries.map(({ geo, matrix }) => {
             const g = geo.clone();
             g.applyMatrix4(matrix);
@@ -237,6 +252,12 @@ export class TrafficRenderer {
             for (const g of transformed) g.dispose();
           }
           if (!merged) continue;
+          let opticsAttr: THREE.InstancedBufferAttribute | undefined;
+          if (isOptics) {
+            opticsAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_TRAFFIC), 1);
+            opticsAttr.setUsage(THREE.DynamicDrawUsage);
+            merged.setAttribute('lampBroken', opticsAttr);
+          }
 
           const probe = new THREE.Mesh(merged, srcMat);
           upgradeCarMaterials(probe, false);
@@ -252,6 +273,7 @@ export class TrafficRenderer {
             mesh: inst,
             relMatrix: new THREE.Matrix4(),
             origMaterial: origMat,
+            opticsAttr,
           });
         }
         this.models.set(id, { primitives, count: 0 });
@@ -271,7 +293,9 @@ export class TrafficRenderer {
   }
 
   /** Simpan 3 NPC terdekat (relS terbesar) sebagai sumber cahaya pada bodi pemain. */
-  private addPlayerLamp(relS: number, hl: { y: number; z: number }): void {
+  private addPlayerLamp(relS: number, hl: { y: number; z: number }, lampMask: number): void {
+    const active = workingFrontLamps(lampMask) / 2;
+    if (active <= 0) return;
     let slot = 0;
     for (let i = 1; i < this.lampRelS.length; i++) {
       if (this.lampRelS[i] < this.lampRelS[slot]) slot = i;
@@ -282,7 +306,7 @@ export class TrafficRenderer {
     lamp.position.value.set(0, hl.y, hl.z).applyMatrix4(this.carMat);
     // Sedikit menunduk, seperti lampu dekat.
     lamp.direction.value.set(0, -0.04, 1).normalize().applyQuaternion(this.carQuat);
-    lamp.active.value = 1;
+    lamp.active.value = active;
   }
 
   /**
@@ -403,19 +427,26 @@ export class TrafficRenderer {
         for (const p of model.primitives) {
           this.instMat.multiplyMatrices(this.carMat, p.relMatrix);
           p.mesh.setMatrixAt(slotIdx, this.instMat);
+          if (p.opticsAttr) p.opticsAttr.array[slotIdx] = c.lampBroken;
         }
       }
 
       const [w, h, l] = MANIFEST[c.modelId].size;
       const hl = HEADLIGHT_OFFSETS[c.modelId];
       // Hanya NPC searah di belakang/sejajar pemain yang sorotnya bisa mengenai mobil pemain.
-      if (c.dir === 1 && relS > -35 && relS < 2) this.addPlayerLamp(relS, hl);
+      if (c.dir === 1 && relS > -35 && relS < 2) this.addPlayerLamp(relS, hl, c.lampBroken);
 
-      // Glow 2 lampu depan (terlihat dari samping) + kolam cahaya di aspal depan mobil
+      // Glow 2 lampu depan (terlihat dari samping) + kolam cahaya di aspal depan mobil;
+      // Fase 6.6: sudut lampu yang pecah tidak lagi memancar/ menyorot.
+      let frontWorking = 0;
       for (const side of [-1, 1]) {
+        if (!frontLampWorks(c.lampBroken, side)) continue;
+        frontWorking++;
         this.setLocalInstance(this.hlGlowMesh, hlGlowCount++, this.carMat, side * hl.x, hl.y, hl.z);
       }
-      if (!c.wrecked) this.writeBeam(hlBeamCount++, c, hl.z, w * 7, spline);
+      if (!c.wrecked && frontWorking > 0) {
+        this.writeBeam(hlBeamCount++, c, hl.z, w * 7 * (frontWorking / 2), spline);
+      }
 
       if (this.contactShadowVisible) {
         this.setLocalInstance(this.shadowMesh, shdCount++, this.carMat, 0, 0.022, 0, w, 1, l);
@@ -432,6 +463,7 @@ export class TrafficRenderer {
       this.mirrorMat.compose(this.tmpPos, this.mirrorQuat, this.one);
 
       for (const side of [-1, 1]) {
+        if (!rearLampWorks(c.lampBroken, side)) continue;
         const lx = side * tl.x;
         const lz = tl.z;
         if (c.braking) {
@@ -457,17 +489,20 @@ export class TrafficRenderer {
         }
       }
 
-      // Sein berkedip; NPC terpental menyalakan hazard dua sisi
+      // Sein berkedip; NPC terpental menyalakan hazard dua sisi (sisi lampu pecah tidak ikut)
       if (c.wrecked) {
         if (hazardOn) {
           for (const side of [-1, 1]) {
             if (blCount >= MAX_TRAFFIC * 2) break;
+            if (!rearLampWorks(c.lampBroken, side)) continue;
             this.setLocalInstance(this.blinkerMesh, blCount++, this.carMat, side * (tl.x + 0.19), tl.y, tl.z + 0.01);
           }
         }
       } else if (c.blinker !== 0 && blinkOn) {
-        const lx = c.blinker * (tl.x + 0.19);
-        this.setLocalInstance(this.blinkerMesh, blCount++, this.carMat, lx, tl.y, tl.z + 0.01);
+        if (rearLampWorks(c.lampBroken, c.blinker)) {
+          const lx = c.blinker * (tl.x + 0.19);
+          this.setLocalInstance(this.blinkerMesh, blCount++, this.carMat, lx, tl.y, tl.z + 0.01);
+        }
       }
 
       // Okluder bodi cermin
@@ -488,6 +523,7 @@ export class TrafficRenderer {
       for (const p of model.primitives) {
         p.mesh.count = model.count;
         if (model.count > 0) p.mesh.instanceMatrix.needsUpdate = true;
+        if (p.opticsAttr && model.count > 0) p.opticsAttr.needsUpdate = true;
       }
     }
 

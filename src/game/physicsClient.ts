@@ -57,6 +57,9 @@ export class PhysicsClient {
   setNpcWreck(enabled: boolean): void {
     this.post({ type: 'npcWreck', enabled });
   }
+  setCollisionDamage(enabled: boolean): void {
+    this.post({ type: 'collisionDamage', enabled });
+  }
   setSlowmo(enabled: boolean): void {
     this.post({ type: 'slowmo', enabled });
   }

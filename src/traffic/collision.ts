@@ -2,6 +2,7 @@ import { MANIFEST, type AssetId } from '../assets/manifest.data';
 import { DEFAULT_SPEC, clamp, type CarSpec, type CarState } from '../physics/car';
 import type { RoadSpline } from '../road/spline';
 import { HIT_MIN_KMH } from './collisionEvents';
+import { LAMP_BREAK_MIN_KMH, applyLampDamage, worldOffsetToLocal } from './lampDamage';
 import type { TrafficCar } from './traffic';
 
 /** Ambang benturan keras: kecepatan relatif normal >= 35 km/jam memicu akhir run. */
@@ -54,6 +55,8 @@ export interface TrafficCollisionContext {
   hardCrashKmh?: number;
   /** Fase 6.5: aktifkan reaksi wreck NPC (default true). */
   wreckEnabled?: boolean;
+  /** Fase 6.6: aktifkan lampu NPC pecah saat benturan (default true). */
+  damageEnabled?: boolean;
 }
 
 export interface TrafficContact {
@@ -332,6 +335,7 @@ function resolveHit(
   spline: RoadSpline | undefined,
   hardCrashKmh: number,
   wreckEnabled: boolean,
+  damageEnabled: boolean,
 ): { impactKmh: number; slideKmh: number } {
   const massA = spec.mass;
   const massB = TRAFFIC_MASS_KG[car.modelId] ?? 1400;
@@ -397,6 +401,11 @@ function resolveHit(
     if (car.dir === 1) car.v = Math.max(0, car.v + dvAlongS);
     else car.v = Math.min(0, car.v + dvAlongS);
 
+    if (damageEnabled && impactKmh >= LAMP_BREAK_MIN_KMH) {
+      const loc = worldOffsetToLocal(rbx, rbz, pose.obb.yaw);
+      car.lampBroken = applyLampDamage(car.lampBroken, loc.lx, loc.lz);
+    }
+
     if (applyWreck) {
       if (!car.wrecked) {
         car.wrecked = true;
@@ -457,6 +466,7 @@ export function collideTraffic(
   const hardCrashKmh = ctx.hardCrashKmh ?? HARD_CRASH_KMH;
   const spline = ctx.spline;
   const wreckEnabled = ctx.wreckEnabled ?? true;
+  const damageEnabled = ctx.damageEnabled ?? true;
 
   let hit = false;
   let hard = false;
@@ -473,7 +483,7 @@ export function collideTraffic(
     if (!h) continue;
 
     hit = true;
-    const { impactKmh: impact, slideKmh } = resolveHit(S, car, pose, h, spec, spline, hardCrashKmh, wreckEnabled);
+    const { impactKmh: impact, slideKmh } = resolveHit(S, car, pose, h, spec, spline, hardCrashKmh, wreckEnabled, damageEnabled);
     if (impact >= hardCrashKmh) {
       hard = true;
       hardCarId = car.id;

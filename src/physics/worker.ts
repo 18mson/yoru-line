@@ -60,6 +60,7 @@ let trafficSame = 14;
 let trafficOpp = 4;
 let npcPassThrough = false;
 let npcWreck = true;
+let collisionDamage = true;
 let trafficMgr = new TrafficManager({ seed: 2026, sameDirCount: trafficSame, oppDirCount: trafficOpp }, SLICE_START.z);
 trafficMgr.wreckEnabled = npcWreck;
 let currentPlayerS: number = SLICE_START.z;
@@ -148,6 +149,7 @@ const sim = new Simulation(SLICE_START, (S) => {
       playerS,
       spline: roadEnabled ? spline : undefined,
       wreckEnabled: trafficMgr.wreckEnabled,
+      damageEnabled: collisionDamage,
     });
     if (res.hit) tracker.markContact(res.carId);
     const crashedBefore = tracker.crashed;
@@ -237,6 +239,11 @@ ctx.onmessage = (e) => {
     trafficMgr.wreckEnabled = npcWreck;
     if (!npcWreck) {
       for (const c of trafficMgr.cars) resetWreck(c);
+    }
+  } else if (m.type === 'collisionDamage') {
+    collisionDamage = m.enabled;
+    if (!collisionDamage) {
+      for (const c of trafficMgr.cars) c.lampBroken = 0;
     }
   } else if (m.type === 'slowmo') {
     slowmoEnabled = m.enabled;

@@ -7,6 +7,7 @@ import {
   type Obb2D,
 } from './collision';
 import { collisionKindFor } from './collisionEvents';
+import { LAMP_FRONT_LEFT, LAMP_REAR_LEFT, brokenLampCount } from './lampDamage';
 import type { TrafficCar } from './traffic';
 
 const DT = 1 / 240;
@@ -36,6 +37,7 @@ function makeCar(over: Partial<TrafficCar> = {}): TrafficCar {
     wreckVd: 0,
     wreckYaw: 0,
     wreckYawRate: 0,
+    lampBroken: 0,
     ...over,
   };
 }
@@ -222,6 +224,9 @@ describe('traffic/collision — senggolan vs tabrakan keras', () => {
     expect(Math.abs(car.wreckYawRate)).toBeGreaterThan(0);
     expect(Number.isFinite(car.wreckYaw)).toBe(true);
     expect(trafficObb(car).yaw).toBeCloseTo(car.wreckYaw, 9);
+    // Fase 6.6: benturan >= 8 km/jam memecahkan satu lampu di sisi kontak (pemain di kiri NPC).
+    expect(brokenLampCount(car.lampBroken)).toBe(1);
+    expect(car.lampBroken & (LAMP_FRONT_LEFT | LAMP_REAR_LEFT)).not.toBe(0);
 
     // Toggle wreck dimatikan: NPC tetap solid tetapi tidak terpental/berputar.
     const S2 = createState(6.325, 51.2, 0);
@@ -233,6 +238,17 @@ describe('traffic/collision — senggolan vs tabrakan keras', () => {
     expect(car2.wrecked).toBe(false);
     expect(car2.wreckVd).toBe(0);
     expect(car2.wreckYawRate).toBe(0);
+    expect(brokenLampCount(car2.lampBroken)).toBe(1);
+
+    // Toggle kerusakan (Fase 6.6) dimatikan: lampu NPC tidak pecah.
+    const S3 = createState(6.325, 51.2, 0);
+    S3.u = 20;
+    S3.v = -4;
+    S3.gear = 4;
+    const car3 = makeCar({ id: 24, d: 5.0, s: 50.5, v: 22 });
+    collideTraffic(S3, [car3], { playerS: 51.2, damageEnabled: false });
+    expect(car3.wrecked).toBe(true);
+    expect(car3.lampBroken).toBe(0);
   });
 
   it('senggolan < 8 km/jam tidak membuat NPC terpental', () => {
@@ -246,6 +262,7 @@ describe('traffic/collision — senggolan vs tabrakan keras', () => {
     expect(car.wrecked).toBe(false);
     expect(car.wreckVd).toBe(0);
     expect(car.wreckYawRate).toBe(0);
+    expect(car.lampBroken).toBe(0);
   });
 
   it('trafficObb memakai yaw wreck untuk searah, lawan arah, dan spline', () => {

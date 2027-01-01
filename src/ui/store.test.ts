@@ -59,6 +59,16 @@ describe('toggle reaksi NPC terpental (Fase 6.5)', () => {
   });
 });
 
+describe('toggle kerusakan visual (Fase 6.6)', () => {
+  it('default nyala dan bisa diubah lewat store', () => {
+    expect(uiStore.getState().collisionDamage).toBe(true);
+    uiStore.getState().setCollisionDamage(false);
+    expect(uiStore.getState().collisionDamage).toBe(false);
+    uiStore.getState().setCollisionDamage(true);
+    expect(uiStore.getState().collisionDamage).toBe(true);
+  });
+});
+
 describe('toggle feedback tabrakan (Fase 6.2)', () => {
   it('shake dan flash default nyala dan bisa dimatikan terpisah', () => {
     expect(uiStore.getState().cameraShake).toBe(true);

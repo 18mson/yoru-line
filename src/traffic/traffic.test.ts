@@ -117,6 +117,7 @@ describe('TrafficManager (Langkah 5.1)', () => {
     tm.cars[3].wreckVd = -1.5;
     tm.cars[3].wreckYaw = 0.7;
     tm.cars[3].wreckYawRate = 2.1;
+    tm.cars[3].lampBroken = 9;
     const buf = packTrafficCars(tm.cars);
     expect(buf.length).toBe(tm.cars.length * TRAFFIC_PACK_STRIDE);
 
@@ -177,6 +178,7 @@ describe('TrafficManager (Langkah 5.1)', () => {
     expect(out[0].wreckVd).toBe(2);
     expect(out[0].wreckYaw).toBeCloseTo(0.375, 9);
     expect(out[0].wreckYawRate).toBe(1.5);
+    expect(out[0].lampBroken).toBe(0);
   });
 
   it('stepWreckCar: meluncur lateral, berputar, mengerem lalu berhenti; yaw/offset & batas jalan', () => {

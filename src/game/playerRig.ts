@@ -5,7 +5,8 @@ import type { CarState } from '../physics/car';
 import { CONTACT_SHADOW_Y, createContactShadowMesh, createDynamicCastShadowMesh } from '../render/contactShadow';
 import { smoothDynamicShadow, type DynamicShadowState } from '../render/dynamicShadowMath';
 import { DEFAULT_BODY_ENV_INTENSITY, setPlayerBodyEnvIntensity, upgradeCarMaterials } from '../render/carMaterials';
-import { playerHeadlightIntensity } from '../render/materialUniforms';
+import { playerHeadlightIntensity, setPlayerLampMask } from '../render/materialUniforms';
+import { LAMP_FRONT_LEFT, LAMP_FRONT_RIGHT, LAMP_REAR_LEFT, LAMP_REAR_RIGHT, lampWorks } from '../traffic/lampDamage';
 import { applyClayOverride, type Slice31World } from '../render/slice31';
 import { composeWheelPose } from '../render/wheelPose';
 import { uiStore } from '../ui/store';
@@ -33,6 +34,9 @@ export class PlayerRig {
   private dynShadowState: DynamicShadowState = { localX: 0, localZ: 0, scaleX: 1, scaleZ: 1, opacity: 0 };
   private model: LoadedCar | null = null;
   private bodyEnvIntensity = DEFAULT_BODY_ENV_INTENSITY;
+  private lightsOn = true;
+  private lampMask = 0;
+  private rearBounceBase = 0;
   private readonly wheelBase: THREE.Quaternion[] = [];
   private readonly spin = [0, 0, 0, 0];
 
@@ -50,6 +54,7 @@ export class PlayerRig {
     scene.add(this.car);
 
     const initialLighting = uiStore.getState().layer34Lighting;
+    this.lightsOn = initialLighting;
     this.head = new THREE.SpotLight(0xfff2dc, initialLighting ? PLAYER_HEADLIGHT_INTENSITY : 0, 95, 0.34, 0.5, 1.3);
     this.head.position.set(0, 0.5, 1.72);
     this.head.target.position.set(0, -1.25, 14);
@@ -133,8 +138,25 @@ export class PlayerRig {
   }
 
   setLightingEnabled(enabled: boolean): void {
-    this.head.intensity = enabled ? PLAYER_HEADLIGHT_INTENSITY : 0;
+    this.lightsOn = enabled;
     playerHeadlightIntensity.value = enabled ? 1 : 0;
+    this.applyLampState();
+  }
+
+  /** Fase 6.6: matikan lampu per sudut yang pecah (bitmask sama dengan lampDamage.ts). */
+  setLampBroken(mask: number): void {
+    this.lampMask = mask;
+    setPlayerLampMask(mask);
+    this.applyLampState();
+  }
+
+  private applyLampState(): void {
+    const front = (lampWorks(this.lampMask, LAMP_FRONT_LEFT) ? 1 : 0)
+      + (lampWorks(this.lampMask, LAMP_FRONT_RIGHT) ? 1 : 0);
+    this.head.intensity = this.lightsOn ? PLAYER_HEADLIGHT_INTENSITY * (front / 2) : 0;
+    // rearBounceL berada di x = -0.60 (sisi kanan lokal), rearBounceR di +0.60 (kiri).
+    this.rearBounceL.intensity = this.rearBounceBase * (lampWorks(this.lampMask, LAMP_REAR_RIGHT) ? 1 : 0);
+    this.rearBounceR.intensity = this.rearBounceBase * (lampWorks(this.lampMask, LAMP_REAR_LEFT) ? 1 : 0);
   }
 
   setMaterialsEnabled(usePbr: boolean): void {
@@ -147,7 +169,7 @@ export class PlayerRig {
   }
 
   setRearBounceIntensity(intensity: number): void {
-    this.rearBounceL.intensity = intensity;
-    this.rearBounceR.intensity = intensity;
+    this.rearBounceBase = intensity;
+    this.applyLampState();
   }
 }

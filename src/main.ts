@@ -9,6 +9,7 @@ import { PLAYER_HEADLIGHT_INTENSITY, PlayerRig } from './game/playerRig';
 import { PhysicsClient } from './game/physicsClient';
 import { DEFAULT_BODY_ENV_INTENSITY, playerDropsStrength } from './render/carMaterials';
 import { smokeDensityForPreset } from './render/debrisMath';
+import { brokenLampCount } from './traffic/lampDamage';
 import { playerHeadlightIntensity } from './render/materialUniforms';
 import { createScenePipeline } from './render/pipeline';
 import { playerDropletStrength } from './render/rainDroplets';
@@ -130,12 +131,14 @@ async function main(): Promise<void> {
   physics.setTrafficDensity(initSt.trafficSame, initSt.trafficOpp);
   physics.setNpcPassThrough(initSt.npcPassThrough);
   physics.setNpcWreck(initSt.npcWreck);
+  physics.setCollisionDamage(initSt.collisionDamage);
   physics.setSlowmo(initSt.preset !== 'low');
   collisionFx.audio.setVolume(initSt.soundVolume);
   if (!initSt.soundEnabled) collisionFx.audio.setEnabled(false);
   collisionFx.sparks.setDensity(initSt.preset === 'low' ? 0.5 : 1);
   collisionFx.debris.setEnabled(initSt.collisionDebris);
   collisionFx.debris.setSmokeEnabled(smokeDensityForPreset(initSt.preset) > 0);
+  collisionFx.setDamageEnabled(initSt.collisionDamage);
   const S = physics.state;
   world.setExpStreak(initSt.expCamStreak, initSt.expStreakLen, initSt.expStreakInt);
   const cameraRig = new CameraRig();
@@ -149,8 +152,11 @@ async function main(): Promise<void> {
   };
   hud = new RunHud(restartRun);
 
+  let lastPlayerLampMask = 0;
   const resetCollisionFx = (): void => {
     collisionFx.reset(cam.position);
+    lastPlayerLampMask = 0;
+    rig.setLampBroken(0);
   };
 
   uiStore.subscribe((s, prevState) => {
@@ -203,6 +209,10 @@ async function main(): Promise<void> {
     }
     if (s.npcWreck !== prevState.npcWreck) {
       physics.setNpcWreck(s.npcWreck);
+    }
+    if (s.collisionDamage !== prevState.collisionDamage) {
+      physics.setCollisionDamage(s.collisionDamage);
+      collisionFx.setDamageEnabled(s.collisionDamage);
     }
     if (
       s.expCamStreak !== prevState.expCamStreak ||
@@ -282,9 +292,16 @@ async function main(): Promise<void> {
       roadY,
       carVx,
       carVz,
+      playerX: x,
+      playerZ: z,
+      playerPsi: psi,
       cameraShake: camState.cameraShake,
       projectSpline: world.projectSpline,
     });
+    if (collisionFx.playerLampBroken !== lastPlayerLampMask) {
+      lastPlayerLampMask = collisionFx.playerLampBroken;
+      rig.setLampBroken(lastPlayerLampMask);
+    }
     const feedback = collisionFx.update(el, {
       rpm: S.rpm,
       throttle: physics.run.crashed ? 0 : inp.thr,
@@ -315,7 +332,11 @@ async function main(): Promise<void> {
     const trafficNow = physics.trafficAt(renderMs);
     world.setTrafficCars(trafficNow);
     let wreckedCount = 0;
-    for (const c of trafficNow) if (c.wrecked) wreckedCount++;
+    let brokenNpcLamps = 0;
+    for (const c of trafficNow) {
+      if (c.wrecked) wreckedCount++;
+      brokenNpcLamps += brokenLampCount(c.lampBroken);
+    }
     world.updateLoop(z, x, bench.worldDt(el), S.u, t, camX, camZ);
     rig.updateDynamicShadow(
       el,
@@ -397,6 +418,8 @@ async function main(): Promise<void> {
       runDistanceM: physics.run.distanceM, runPeakSpeedKmh: physics.run.peakSpeedKmh,
       sparksAlive: collisionFx.activeSparks, debrisAlive: collisionFx.activeDebris,
       smokeAlive: collisionFx.activeSmoke, npcWrecked: wreckedCount,
+      scratchesAlive: collisionFx.activeScratches,
+      brokenLamps: brokenNpcLamps + brokenLampCount(lastPlayerLampMask),
       collisionShake, lastCollisionKind: collisionFx.activeKind,
       audioStatus: collisionFx.audio.statusText(),
     });

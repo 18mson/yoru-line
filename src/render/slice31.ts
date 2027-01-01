@@ -4,7 +4,7 @@ import { HIGHWAY, OUTER_BARRIER_X, leftLaneCenterX, rightLaneCenterX } from '../
 import type { TrafficCar } from '../traffic/traffic';
 import { createNightBackgroundNode, createNightIBL, RollingStreetLights } from './lighting34';
 import { bodyPjuLateral, bodyPjuPhase, setPlayerBodyEnvMap } from './carMaterials';
-import { trafficHeadlightIntensity } from './materialUniforms';
+import { playerLampRL, playerLampRR, trafficHeadlightIntensity } from './materialUniforms';
 import { createPbrMaterials, createQuadTaillightMirrorGeometry, MIRROR_STRETCH_Y, type PbrMaterialSet } from './pbrMaterials';
 import { mirrorSideQuad, mirrorSideTarget, mirrorSideTransform, smoothMirrorSide, type MirrorSideState } from './mirrorSideMath';
 import { computeDynamicShadowTarget, type DynamicShadowState, type ShadowNpcSource } from './dynamicShadowMath';
@@ -759,6 +759,7 @@ export function buildSlice31World(
       const cs = Math.cos(psi);
       const lz = -1.84;
       for (const s of mirrorPlayerStreaks) {
+        const lampOn = s.lx > 0 ? playerLampRL.value > 0.5 : playerLampRR.value > 0.5;
         const isNear = (s.lx < 0 ? -1 : 1) === sideState.nearSign;
         const widthScale = isNear ? sideState.widthScale : sideState.widthScale * sideState.farKeep;
         const shiftX = isNear ? sideState.shiftX : 0;
@@ -785,14 +786,15 @@ export function buildSlice31World(
         s.mesh.position.set(sx, (sY - 0.02) / MIRROR_STRETCH_Y, sz);
         s.mesh.quaternion.copy(streakQuat);
         s.mesh.scale.set(Math.max(0.0001, widthScale), 1, effLen);
-        s.mesh.visible = expPlayerStreakOn && widthScale > 0.002;
+        s.mesh.visible = lampOn && expPlayerStreakOn && widthScale > 0.002;
       }
       for (const q of mirrorPlayerQuads) {
+        const lampOn = q.lx > 0 ? playerLampRL.value > 0.5 : playerLampRR.value > 0.5;
         const isNear = (q.lx < 0 ? -1 : 1) === quadState.nearSign;
         const widthScale = isNear ? quadState.widthScale : quadState.widthScale * quadState.farKeep;
         q.mesh.position.x = q.lx + (isNear ? quadState.shiftX : 0);
         q.mesh.scale.set(Math.max(0.0001, widthScale), -2.2, 1);
-        q.mesh.visible = !expPlayerStreakOn && widthScale > 0.002;
+        q.mesh.visible = lampOn && !expPlayerStreakOn && widthScale > 0.002;
       }
       return sideState;
     },

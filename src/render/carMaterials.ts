@@ -1,11 +1,13 @@
 import * as THREE from 'three/webgpu';
 import {
-  abs, cameraPosition, clamp, dot, float, fract, length, max, min, mix, normalLocal, normalWorld, positionGeometry, positionLocal, positionWorld, pow, smoothstep, sqrt, step, texture, transformNormalToView, uniform, uv, vec3,
+  abs, attribute, cameraPosition, clamp, dot, float, floor, fract, length, max, min, mix, mod, normalLocal, normalWorld, positionGeometry, positionLocal, positionWorld, pow, smoothstep, sqrt, step, texture, transformNormalToView, uniform, uv, vec3,
 } from 'three/tsl';
 import { PJU_LIGHT_Y, PJU_PHASE, PJU_SPACING } from './pjuConfig';
 import { playerCarMaterialRole } from './playerCarMaterials';
 import { buildDropletNormalMap, DROPLET_TEXTURE_SIZE, DROPLET_TILE_METERS } from './rainDroplets';
-import { playerHeadlightIntensity, trafficHeadlightIntensity } from './materialUniforms';
+import {
+  playerHeadlightIntensity, playerLampFL, playerLampFR, playerLampRL, playerLampRR, trafficHeadlightIntensity,
+} from './materialUniforms';
 
 export const DEFAULT_BODY_ENV_INTENSITY = 1.55;
 
@@ -60,6 +62,14 @@ export const NPC_LAMPS = Array.from({ length: 3 }, () => ({
   active: uniform(0),
 }));
 const NPC_LAMP_STRENGTH = 2.2;
+
+/** Fase 6.6: sisi lampu pemain di kerangka lokal (+X = kiri). */
+function playerFrontLampMask(): THREE.Node<'float'> {
+  return mix(playerLampFR, playerLampFL, step(0.0, positionLocal.x));
+}
+function playerRearLampMask(): THREE.Node<'float'> {
+  return mix(playerLampRR, playerLampRL, step(0.0, positionLocal.x));
+}
 
 function createNpcLampNode(albedo: THREE.Node<'vec3'>): THREE.Node<'vec3'> {
   const view = cameraPosition.sub(positionWorld).normalize();
@@ -292,7 +302,7 @@ export function upgradeCarMaterials(
       });
       if (mat.map) hlMat.colorNode = texture(mat.map, uv()).rgb;
       else hlMat.color.setHex(0xd8d8d8);
-      hlMat.emissiveNode = vec3(1.0, 0.86, 0.62).mul(2.4).mul(playerHeadlightIntensity);
+      hlMat.emissiveNode = vec3(1.0, 0.86, 0.62).mul(2.4).mul(playerHeadlightIntensity).mul(playerFrontLampMask());
       mesh.material = hlMat;
     } else if (role === 'taillight' || role === 'brakelight') {
       // Lampu belakang (Taillight LED) & lampu rem ke-3 (BrakeLight): hanya piksel merah LED pada tekstur yang berpendar.
@@ -307,6 +317,7 @@ export function upgradeCarMaterials(
       const tlInt = role === 'brakelight'
         ? (brakeLightIntensity ?? float(0.0))
         : (taillightIntensity ?? float(2.4));
+      const rearMask = role === 'brakelight' ? max(playerLampRL, playerLampRR) : playerRearLampMask();
       if (mat.map) {
         const texRgb = texture(mat.map, uv()).rgb;
         tlMat.colorNode = texRgb;
@@ -315,10 +326,10 @@ export function upgradeCarMaterials(
         const ledMask = role === 'brakelight'
           ? smoothstep(0.14, 0.42, texRgb.r)
           : smoothstep(0.18, 0.55, texRgb.r.sub(texRgb.g.mul(0.55)));
-        tlMat.emissiveNode = vec3(1.0, 0.035, 0.02).mul(tlInt).mul(ledMask);
+        tlMat.emissiveNode = vec3(1.0, 0.035, 0.02).mul(tlInt).mul(ledMask).mul(rearMask);
       } else {
         tlMat.color.setHex(0x3a0404);
-        tlMat.emissiveNode = vec3(1.0, 0.035, 0.02).mul(tlInt).mul(0.5);
+        tlMat.emissiveNode = vec3(1.0, 0.035, 0.02).mul(tlInt).mul(0.5).mul(rearMask);
       }
       tlMat.clearcoatNormalNode = createDropletNormalNode(DROPLET_GLASS_SCALE * 0.8);
       mesh.material = tlMat;
@@ -337,7 +348,7 @@ export function upgradeCarMaterials(
         envMapIntensity: 1.2,
         side: THREE.DoubleSide,
       });
-      lensMat.emissiveNode = vec3(1.0, 0.03, 0.015).mul(tlInt).mul(0.08);
+      lensMat.emissiveNode = vec3(1.0, 0.03, 0.015).mul(tlInt).mul(0.08).mul(playerRearLampMask());
       lensMat.clearcoatNormalNode = createDropletNormalNode(DROPLET_GLASS_SCALE * 0.8);
       mesh.material = lensMat;
     } else if (role === 'reflector' || role === 'reverselight') {
@@ -398,14 +409,21 @@ export function upgradeCarMaterials(
       const isRear = step(positionGeometry.z, float(0.0));
       if (isPlayer) {
         const tlInt = taillightIntensity ?? float(2.4);
-        opticsMat.emissiveNode = vec3(1.0, 0.004, 0.0).mul(tlInt).mul(0.28).mul(isRear);
+        opticsMat.emissiveNode = vec3(1.0, 0.004, 0.0).mul(tlInt).mul(0.28).mul(isRear).mul(playerRearLampMask());
       } else {
         // NPC: lampu depan menyala hangat, lampu belakang merah; double-side agar lensa
         // sudut depan tetap terlihat saat mobil se arah dilihat dari samping.
+        // Fase 6.6: bitmask lampu rusak per instance mematikan pendar sudut yang pecah.
         opticsMat.side = THREE.DoubleSide;
         const isFront = float(1.0).sub(isRear);
-        const frontGlow = vec3(1.0, 0.88, 0.68).mul(2.4).mul(isFront).mul(trafficHeadlightIntensity);
-        const rearGlow = vec3(1.0, 0.004, 0.0).mul(0.65).mul(isRear);
+        const lampMask = attribute('lampBroken', 'float');
+        const isLeftSide = step(0.0, positionGeometry.x);
+        const frontBit = mix(float(2.0), float(1.0), isLeftSide);
+        const rearBit = mix(float(8.0), float(4.0), isLeftSide);
+        const frontWorks = float(1.0).sub(mod(floor(lampMask.div(frontBit)), 2.0));
+        const rearWorks = float(1.0).sub(mod(floor(lampMask.div(rearBit)), 2.0));
+        const frontGlow = vec3(1.0, 0.88, 0.68).mul(2.4).mul(isFront).mul(frontWorks).mul(trafficHeadlightIntensity);
+        const rearGlow = vec3(1.0, 0.004, 0.0).mul(0.65).mul(isRear).mul(rearWorks);
         opticsMat.emissiveNode = frontGlow.add(rearGlow);
       }
       mesh.material = opticsMat;

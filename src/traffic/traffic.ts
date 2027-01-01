@@ -104,6 +104,8 @@ export interface TrafficCar {
   wreckYaw: number;
   /** Kecepatan sudut yaw tambahan (rad/s). */
   wreckYawRate: number;
+  /** Fase 6.6: bitmask lampu rusak per sudut (lihat lampDamage.ts). */
+  lampBroken: number;
 }
 
 /** Setengah bentang lateral OBB NPC setelah memperhitungkan yaw wreck (m). */
@@ -192,7 +194,7 @@ export function laneCenterD(dir: 1 | -1, lane: 0 | 1 | 2): number {
   return dir === 1 ? leftLaneCenterX(lane) : rightLaneCenterX(lane);
 }
 
-export const TRAFFIC_PACK_STRIDE = 21;
+export const TRAFFIC_PACK_STRIDE = 22;
 
 /** Serialisasi state traffic ke buffer datar untuk dikirim worker → main thread. */
 export function packTrafficCars(cars: readonly TrafficCar[]): Float64Array {
@@ -221,6 +223,7 @@ export function packTrafficCars(cars: readonly TrafficCar[]): Float64Array {
     out[o + 18] = c.wreckVd;
     out[o + 19] = c.wreckYaw;
     out[o + 20] = c.wreckYawRate;
+    out[o + 21] = c.lampBroken;
   }
   return out;
 }
@@ -248,6 +251,7 @@ function emptyTrafficCar(): TrafficCar {
     wreckVd: 0,
     wreckYaw: 0,
     wreckYawRate: 0,
+    lampBroken: 0,
   };
 }
 
@@ -280,6 +284,7 @@ export function unpackTrafficCars(data: ArrayLike<number>, out: TrafficCar[]): v
     c.wreckVd = data[o + 18];
     c.wreckYaw = data[o + 19];
     c.wreckYawRate = data[o + 20];
+    c.lampBroken = data[o + 21] | 0;
   }
 }
 
@@ -319,6 +324,7 @@ export function extrapolateTrafficCars(
     c.wreckVd = s.wreckVd;
     c.wreckYaw = s.wreckYaw + (s.wrecked ? s.wreckYawRate * dtSec : 0);
     c.wreckYawRate = s.wreckYawRate;
+    c.lampBroken = s.lampBroken;
   }
 }
 
@@ -423,6 +429,7 @@ export class TrafficManager {
       wreckVd: 0,
       wreckYaw: 0,
       wreckYawRate: 0,
+      lampBroken: 0,
     };
   }
 
@@ -453,6 +460,7 @@ export class TrafficManager {
     c.blinkerTimer = 0;
     c.laneChangeProgress = 0;
     c.braking = false;
+    c.lampBroken = 0;
     resetWreck(c);
 
     const vRel = c.v - playerV;

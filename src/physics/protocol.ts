@@ -69,6 +69,8 @@ export type ToWorker =
   | { type: 'npcPassThrough'; enabled: boolean }
   /** Fase 6.5: reaksi NPC terpental/berputar/hazard saat ditabrak. */
   | { type: 'npcWreck'; enabled: boolean }
+  /** Fase 6.6: lampu NPC pecah per sudut & decal goresan saat benturan. */
+  | { type: 'collisionDamage'; enabled: boolean }
   /** Fase 6.2: slow-motion crash 0,6 dtk; preset Low mematikannya. */
   | { type: 'slowmo'; enabled: boolean };
 

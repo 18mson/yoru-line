@@ -4,6 +4,8 @@ import type { CollisionEvent, CollisionKind } from '../physics/protocol';
 import type { SplineProjection } from '../road/spline';
 import { CollisionDebris } from '../render/collisionDebris';
 import { CollisionSparks } from '../render/collisionSparks';
+import { CollisionScratches } from '../render/scratchDecals';
+import { applyLampDamage, worldOffsetToLocal } from '../traffic/lampDamage';
 import { CollisionFeedback, rumbleFor, type CollisionFeedbackSample, type RumblePulse } from './collisionFeedback';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -14,6 +16,10 @@ export interface CollisionEventContext {
   roadY: number;
   carVx: number;
   carVz: number;
+  /** Posisi & yaw pemain (koordinat lokal yang sama dengan event) untuk sudut lampu pecah. */
+  playerX: number;
+  playerZ: number;
+  playerPsi: number;
   cameraShake: boolean;
   projectSpline: (x: number, z: number) => SplineProjection | null;
 }
@@ -23,8 +29,11 @@ export class CollisionFx {
   readonly feedback = new CollisionFeedback();
   readonly sparks: CollisionSparks;
   readonly debris: CollisionDebris;
+  readonly scratches: CollisionScratches;
   readonly audio = new CarAudio();
   private readonly impactFlashEl = $<HTMLElement>('impactFlash');
+  private damageEnabled = true;
+  private playerLampBrokenMask = 0;
   private lastCollisionSeq = 0;
   private lastCollisionKind: CollisionKind | '-' = '-';
   private lastFlashOpacity = -1;
@@ -33,6 +42,23 @@ export class CollisionFx {
   constructor(scene: THREE.Scene) {
     this.sparks = new CollisionSparks(scene);
     this.debris = new CollisionDebris(scene);
+    this.scratches = new CollisionScratches(scene);
+  }
+
+  /** Bitmask lampu pemain yang pecah (lihat lampDamage.ts); 0 setelah reset. */
+  get playerLampBroken(): number {
+    return this.playerLampBrokenMask;
+  }
+
+  get activeScratches(): number {
+    return this.scratches.activeCount;
+  }
+
+  /** Fase 6.6: toggle lampu pecah & decal gores. */
+  setDamageEnabled(enabled: boolean): void {
+    this.damageEnabled = enabled;
+    this.scratches.setEnabled(enabled);
+    if (!enabled) this.playerLampBrokenMask = 0;
   }
 
   get activeKind(): CollisionKind | '-' {
@@ -83,8 +109,14 @@ export class CollisionFx {
       const evz = ev.z + ev.originZ - ctx.originZ;
       const evProj = ctx.projectSpline(evx, evz);
       const evGround = evProj ? evProj.sample.y : ctx.roadY;
-      this.sparks.onCollision({ ...ev, x: evx, z: evz }, evGround, ctx.carVx, ctx.carVz);
-      this.debris.onCollision({ ...ev, x: evx, z: evz }, evGround, ctx.carVx, ctx.carVz);
+      const localEv = { ...ev, x: evx, z: evz };
+      this.sparks.onCollision(localEv, evGround, ctx.carVx, ctx.carVz);
+      this.debris.onCollision(localEv, evGround, ctx.carVx, ctx.carVz);
+      this.scratches.onCollision(localEv, evGround, evProj ? evProj.sample : null);
+      if (this.damageEnabled && ev.kind !== 'scrape') {
+        const loc = worldOffsetToLocal(evx - ctx.playerX, evz - ctx.playerZ, ctx.playerPsi);
+        this.playerLampBrokenMask = applyLampDamage(this.playerLampBrokenMask, loc.lx, loc.lz);
+      }
       this.feedback.trigger(ev.kind, ev.impactKmh, ev.slideKmh);
       this.audio.onCollision(ev.kind, ev.impactKmh, ev.slideKmh);
       if (ctx.cameraShake) {
@@ -112,6 +144,8 @@ export class CollisionFx {
     this.sparks.reset();
     this.sparks.update(0, camPosition);
     this.debris.reset();
+    this.scratches.reset();
+    this.playerLampBrokenMask = 0;
     this.audio.reset();
     this.lastFlashOpacity = 0;
     this.impactFlashEl.style.opacity = '0';
