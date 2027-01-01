@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { MANIFEST } from '../assets/manifest.data';
+import { OUTER_BARRIER_X } from '../road/slice500';
+import { obbOverlap, trafficObb } from './collision';
 import {
-  TRAFFIC_MODEL_IDS, TRAFFIC_PACK_STRIDE, TRAFFIC_ZONE, TrafficManager, extrapolateTrafficCars, laneCenterD,
-  packTrafficCars, unpackTrafficCars, type TrafficCar,
+  TRAFFIC_MODEL_IDS, TRAFFIC_PACK_STRIDE, TRAFFIC_ZONE, TrafficManager, WRECK_BRAKE_DECEL,
+  WRECK_LATERAL_DECEL, extrapolateTrafficCars, laneCenterD, packTrafficCars, stepWreckCar,
+  trafficLateralHalf, unpackTrafficCars, type TrafficCar,
 } from './traffic';
 
 const [PLAYER_W, , PLAYER_L] = MANIFEST['car.player'].size;
@@ -110,6 +113,10 @@ describe('TrafficManager (Langkah 5.1)', () => {
     tm.cars[0].braking = true;
     tm.cars[1].blinker = -1;
     tm.cars[2].laneChangeProgress = 0.4;
+    tm.cars[3].wrecked = true;
+    tm.cars[3].wreckVd = -1.5;
+    tm.cars[3].wreckYaw = 0.7;
+    tm.cars[3].wreckYawRate = 2.1;
     const buf = packTrafficCars(tm.cars);
     expect(buf.length).toBe(tm.cars.length * TRAFFIC_PACK_STRIDE);
 
@@ -150,6 +157,131 @@ describe('TrafficManager (Langkah 5.1)', () => {
 
     extrapolateTrafficCars([], out, 0.016);
     expect(out.length).toBe(0);
+  });
+
+  it('ekstrapolasi state wreck menggeser d, yaw, dan mempertahankan bidang lain', () => {
+    const tm = new TrafficManager({ seed: 13, sameDirCount: 1, oppDirCount: 0 }, 40);
+    const c = tm.cars[0];
+    c.s = 100;
+    c.d = 6.325;
+    c.v = 10;
+    c.wrecked = true;
+    c.wreckVd = 2;
+    c.wreckYaw = 0.3;
+    c.wreckYawRate = 1.5;
+    const out: TrafficCar[] = [];
+    extrapolateTrafficCars(tm.cars, out, 0.05);
+    expect(out[0].s).toBeCloseTo(100.5, 9);
+    expect(out[0].d).toBeCloseTo(6.425, 9);
+    expect(out[0].wrecked).toBe(true);
+    expect(out[0].wreckVd).toBe(2);
+    expect(out[0].wreckYaw).toBeCloseTo(0.375, 9);
+    expect(out[0].wreckYawRate).toBe(1.5);
+  });
+
+  it('stepWreckCar: meluncur lateral, berputar, mengerem lalu berhenti; yaw/offset & batas jalan', () => {
+    const tm = new TrafficManager({ seed: 1, sameDirCount: 1, oppDirCount: 0 }, 0);
+    const c = tm.cars[0];
+    c.s = 100;
+    c.d = laneCenterD(1, 1);
+    c.v = 20;
+    c.targetSpeed = 20;
+    c.wrecked = true;
+    c.wreckVd = 4;
+    c.wreckYaw = 0.1;
+    c.wreckYawRate = 2;
+
+    stepWreckCar(c, 0.1);
+    expect(c.v).toBeCloseTo(20 - WRECK_BRAKE_DECEL * 0.1, 6);
+    expect(c.wreckVd).toBeCloseTo(4 - WRECK_LATERAL_DECEL * 0.1, 6);
+    expect(c.d).toBeGreaterThan(laneCenterD(1, 1));
+    expect(c.wreckYaw).toBeGreaterThan(0.25);
+    expect(Math.abs(c.wreckYawRate)).toBeLessThan(2);
+    expect(c.braking).toBe(true);
+    expect(c.blinker).toBe(0);
+    expect(c.fromD).toBeCloseTo(c.d, 9);
+
+    for (let i = 0; i < 100; i++) stepWreckCar(c, 0.1);
+    expect(c.v).toBe(0);
+    expect(c.wreckVd).toBe(0);
+    expect(Math.abs(c.wreckYawRate)).toBeLessThan(0.01);
+    expect(c.braking).toBe(false);
+
+    // Terdorong ke pembatas luar: dijepit dan memantul pelan ke dalam.
+    const edge = tm.cars[0];
+    edge.d = OUTER_BARRIER_X - edge.halfW - 0.1;
+    edge.v = 0;
+    edge.wrecked = true;
+    edge.wreckYaw = 0;
+    edge.wreckYawRate = 0;
+    edge.wreckVd = 5;
+    stepWreckCar(edge, 0.1);
+    expect(edge.d).toBeLessThanOrEqual(OUTER_BARRIER_X - edge.halfW - 0.04);
+    expect(edge.wreckVd).toBeLessThan(0);
+    expect(trafficLateralHalf(edge)).toBeCloseTo(edge.halfW, 6);
+  });
+
+  it('TrafficManager: NPC wreck mengerem/menghindar sendiri dan toggle memulihkan AI', () => {
+    const tm = new TrafficManager({ seed: 4, sameDirCount: 1, oppDirCount: 0 }, 0);
+    const c = tm.cars[0];
+    c.s = 100;
+    c.d = laneCenterD(1, 1);
+    c.fromD = c.d;
+    c.toD = c.d;
+    c.v = 20;
+    c.targetSpeed = 25;
+    c.wrecked = true;
+    c.wreckVd = 2;
+    c.wreckYawRate = 1.5;
+
+    tm.update(0.05, 0, laneCenterD(1, 2), 0);
+    expect(c.wrecked).toBe(true);
+    expect(c.wreckVd).toBeLessThan(2);
+    expect(c.d).toBeGreaterThan(laneCenterD(1, 1));
+    expect(c.wreckYawRate).toBeLessThan(1.5);
+
+    tm.wreckEnabled = false;
+    tm.update(0.05, 0, laneCenterD(1, 2), 0);
+    expect(c.wrecked).toBe(false);
+    expect(c.wreckVd).toBe(0);
+    expect(c.wreckYaw).toBe(0);
+    expect(c.wreckYawRate).toBe(0);
+  });
+
+  it('NPC menghindari mobil wreck di lajurnya: mengerem, pindah lajur, tanpa tumpang tindih', () => {
+    const tm = new TrafficManager({ seed: 21, sameDirCount: 2, oppDirCount: 0 }, 0);
+    const [wreck, follower] = tm.cars;
+    for (const car of [wreck, follower]) {
+      car.lane = 1;
+      car.targetLane = 1;
+      car.d = laneCenterD(1, 1);
+      car.fromD = car.d;
+      car.toD = car.d;
+    }
+    wreck.s = 120;
+    wreck.v = 0;
+    wreck.targetSpeed = 0;
+    wreck.wrecked = true;
+    wreck.wreckYaw = 0.25;
+    follower.s = 80;
+    follower.v = 28;
+    follower.targetSpeed = 28;
+
+    const playerS = 0;
+    const playerD = laneCenterD(1, 2);
+    let braked = false;
+    let switched = false;
+    let overlapped = false;
+    for (let i = 0; i < 240; i++) {
+      tm.update(0.05, playerS, playerD, 0);
+      if (follower.braking) braked = true;
+      if (follower.lane !== 1) switched = true;
+      if (obbOverlap(trafficObb(follower), trafficObb(wreck))) overlapped = true;
+      expect(wreck.wrecked).toBe(true);
+    }
+    expect(braked).toBe(true);
+    expect(switched).toBe(true);
+    expect(overlapped).toBe(false);
   });
 
   it('NPC menghindari pemain yang berhenti: melambat, menyalakan sein dulu, lalu pindah lajur tanpa menabrak', () => {

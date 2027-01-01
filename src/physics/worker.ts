@@ -1,7 +1,7 @@
 import { PHYSICS_DT, Simulation } from './sim';
 import { SLICE_START, collideSlice500, emptyWallContact } from '../road/slice500';
 import { RoadSpline, collideSpline } from '../road/spline';
-import { TrafficManager, packTrafficCars } from '../traffic/traffic';
+import { TrafficManager, packTrafficCars, resetWreck } from '../traffic/traffic';
 import { collideTraffic } from '../traffic/collision';
 import { collisionKindFor, pushCollisionEvent, snapshotCollisionRing } from '../traffic/collisionEvents';
 import { RunTracker } from '../traffic/runScore';
@@ -59,7 +59,9 @@ let hintS: number = SLICE_START.z;
 let trafficSame = 14;
 let trafficOpp = 4;
 let npcPassThrough = false;
+let npcWreck = true;
 let trafficMgr = new TrafficManager({ seed: 2026, sameDirCount: trafficSame, oppDirCount: trafficOpp }, SLICE_START.z);
+trafficMgr.wreckEnabled = npcWreck;
 let currentPlayerS: number = SLICE_START.z;
 const tracker = new RunTracker();
 const contactCooldown = new Map<number, number>();
@@ -69,6 +71,7 @@ function resetTraffic(playerS: number): void {
     { seed: spline.seed, sameDirCount: trafficSame, oppDirCount: trafficOpp },
     playerS,
   );
+  trafficMgr.wreckEnabled = npcWreck;
   currentPlayerS = playerS;
   tracker.reset();
   contactCooldown.clear();
@@ -144,6 +147,7 @@ const sim = new Simulation(SLICE_START, (S) => {
     const res = collideTraffic(S, trafficMgr.cars, {
       playerS,
       spline: roadEnabled ? spline : undefined,
+      wreckEnabled: trafficMgr.wreckEnabled,
     });
     if (res.hit) tracker.markContact(res.carId);
     const crashedBefore = tracker.crashed;
@@ -228,6 +232,12 @@ ctx.onmessage = (e) => {
     trafficMgr.setDensity(trafficSame, trafficOpp, currentPlayerS);
   } else if (m.type === 'npcPassThrough') {
     npcPassThrough = m.enabled;
+  } else if (m.type === 'npcWreck') {
+    npcWreck = m.enabled;
+    trafficMgr.wreckEnabled = npcWreck;
+    if (!npcWreck) {
+      for (const c of trafficMgr.cars) resetWreck(c);
+    }
   } else if (m.type === 'slowmo') {
     slowmoEnabled = m.enabled;
     if (!slowmoEnabled) slowmoRemaining = 0;

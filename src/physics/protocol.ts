@@ -67,6 +67,8 @@ export type ToWorker =
   | { type: 'road'; enabled: boolean; seed: number; straightOnly: boolean; startS?: number }
   | { type: 'trafficDensity'; sameDir: number; oppDir: number }
   | { type: 'npcPassThrough'; enabled: boolean }
+  /** Fase 6.5: reaksi NPC terpental/berputar/hazard saat ditabrak. */
+  | { type: 'npcWreck'; enabled: boolean }
   /** Fase 6.2: slow-motion crash 0,6 dtk; preset Low mematikannya. */
   | { type: 'slowmo'; enabled: boolean };
 

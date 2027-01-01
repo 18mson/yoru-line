@@ -197,6 +197,13 @@ export function bindPanel(hooks: PanelHooks): Panel {
     uiStore.getState().setNpcPassThrough(npcPassThroughEl.checked);
   });
 
+  const npcWreckEl = $<HTMLInputElement>('npcWreck');
+  npcWreckEl.checked = state.npcWreck;
+  npcWreckEl.addEventListener('change', () => {
+    npcWreckEl.blur();
+    uiStore.getState().setNpcWreck(npcWreckEl.checked);
+  });
+
   const expCamStreakEl = $<HTMLInputElement>('expCamStreak');
   expCamStreakEl.checked = state.expCamStreak;
   expCamStreakEl.addEventListener('change', () => {
@@ -266,6 +273,7 @@ export function bindPanel(hooks: PanelHooks): Panel {
       setChecked(layer37RainEl, s.layer37Rain);
       setChecked(layer37GradeEl, s.layer37Grade);
       setChecked(npcPassThroughEl, s.npcPassThrough);
+      setChecked(npcWreckEl, s.npcWreck);
       setChecked(expCamStreakEl, s.expCamStreak);
       setChecked(roadSplineEl, s.roadSpline);
       setChecked(roadStraightEl, s.roadStraight);

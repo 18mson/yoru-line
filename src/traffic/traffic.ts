@@ -1,6 +1,6 @@
 import { MANIFEST, type AssetId } from '../assets/manifest.data';
 import { clamp } from '../physics/car';
-import { leftLaneCenterX, rightLaneCenterX } from '../road/slice500';
+import { HIGHWAY, OUTER_BARRIER_X, leftLaneCenterX, rightLaneCenterX } from '../road/slice500';
 
 const [, , PLAYER_LENGTH] = MANIFEST['car.player'].size;
 const [PLAYER_WIDTH] = MANIFEST['car.player'].size;
@@ -26,6 +26,13 @@ const REVERSE_SPEED = 2.2;
 const REVERSE_TIME_S = 2.4;
 const REVERSE_REAR_MARGIN = 2.5;
 const REVERSE_REAR_COOLDOWN = 0.8;
+/** Fase 6.5: dinamika NPC terpental (wreck): rem, gesek lateral, redaman putaran & pembatas jalan. */
+export const WRECK_BRAKE_DECEL = 7.5;
+export const WRECK_LATERAL_DECEL = 6.5;
+export const WRECK_YAW_DAMP = 2.2;
+export const WRECK_BARRIER_RESTITUTION = 0.28;
+/** Batas dalam lateral dari sumbu median agar bodi tidak menembus pembatas tengah. */
+const WRECK_MEDIAN_LIMIT = HIGHWAY.medianHalfW + 0.2;
 
 interface CarAiState {
   reverseTimer: number;
@@ -89,6 +96,86 @@ export interface TrafficCar {
   fromD: number;
   toD: number;
   braking: boolean;
+  /** Fase 6.5: NPC terpental setelah benturan (state wreck datar agar packing & reuse tanpa alokasi). */
+  wrecked: boolean;
+  /** Kecepatan lateral +d akibat benturan (m/s). */
+  wreckVd: number;
+  /** Offset yaw lokal dari arah jalan (rad); positif = berputar ke kiri (+X lokal). */
+  wreckYaw: number;
+  /** Kecepatan sudut yaw tambahan (rad/s). */
+  wreckYawRate: number;
+}
+
+/** Setengah bentang lateral OBB NPC setelah memperhitungkan yaw wreck (m). */
+export function trafficLateralHalf(c: TrafficCar): number {
+  const yaw = c.wrecked ? c.wreckYaw : 0;
+  return Math.abs(Math.cos(yaw)) * c.halfW + Math.abs(Math.sin(yaw)) * c.halfL;
+}
+
+/** Setengah bentang longitudinal OBB NPC setelah memperhitungkan yaw wreck (m). */
+export function trafficLongitudinalHalf(c: TrafficCar): number {
+  const yaw = c.wrecked ? c.wreckYaw : 0;
+  return Math.abs(Math.cos(yaw)) * c.halfL + Math.abs(Math.sin(yaw)) * c.halfW;
+}
+
+/** Bersihkan state wreck (dipakai saat respawn atau toggle dimatikan). */
+export function resetWreck(c: TrafficCar): void {
+  c.wrecked = false;
+  c.wreckVd = 0;
+  c.wreckYaw = 0;
+  c.wreckYawRate = 0;
+}
+
+/**
+ * Majukan NPC yang terpental: meluncur lateral, berputar, mengerem hingga berhenti,
+ * lalu dijepit pembatas median/tepi jalan. Murni tanpa three.js.
+ */
+export function stepWreckCar(c: TrafficCar, dt: number): void {
+  if (!(dt > 0)) return;
+  const decel = WRECK_BRAKE_DECEL * dt;
+  if (Math.abs(c.v) <= decel) c.v = 0;
+  else c.v -= Math.sign(c.v) * decel;
+
+  const vdDecel = WRECK_LATERAL_DECEL * dt;
+  if (Math.abs(c.wreckVd) <= vdDecel) c.wreckVd = 0;
+  else c.wreckVd -= Math.sign(c.wreckVd) * vdDecel;
+
+  c.wreckYaw += c.wreckYawRate * dt;
+  c.wreckYawRate *= Math.exp(-WRECK_YAW_DAMP * dt);
+  if (Math.abs(c.wreckYawRate) < 0.01) c.wreckYawRate = 0;
+  if (c.wreckYaw > Math.PI) c.wreckYaw -= Math.PI * 2;
+  else if (c.wreckYaw < -Math.PI) c.wreckYaw += Math.PI * 2;
+
+  c.s += c.v * dt;
+  c.d += c.wreckVd * dt;
+
+  const latHalf = trafficLateralHalf(c);
+  const outer = Math.max(0.5, OUTER_BARRIER_X - latHalf - 0.05);
+  if (c.dir === 1) {
+    if (c.d > outer) {
+      c.d = outer;
+      if (c.wreckVd > 0) c.wreckVd = -c.wreckVd * WRECK_BARRIER_RESTITUTION;
+    }
+    if (c.d < WRECK_MEDIAN_LIMIT) {
+      c.d = WRECK_MEDIAN_LIMIT;
+      if (c.wreckVd < 0) c.wreckVd = -c.wreckVd * WRECK_BARRIER_RESTITUTION;
+    }
+  } else {
+    if (c.d < -outer) {
+      c.d = -outer;
+      if (c.wreckVd < 0) c.wreckVd = -c.wreckVd * WRECK_BARRIER_RESTITUTION;
+    }
+    if (c.d > -WRECK_MEDIAN_LIMIT) {
+      c.d = -WRECK_MEDIAN_LIMIT;
+      if (c.wreckVd > 0) c.wreckVd = -c.wreckVd * WRECK_BARRIER_RESTITUTION;
+    }
+  }
+  c.fromD = c.d;
+  c.toD = c.d;
+  c.blinker = 0;
+  c.blinkerTimer = 0;
+  c.laneChangeProgress = 0;
+  c.braking = Math.abs(c.v) > 0.3 || Math.abs(c.wreckVd) > 0.3 || Math.abs(c.wreckYawRate) > 0.1;
 }
 
 function mulberry32(seed: number): () => number {
@@ -105,7 +192,7 @@ export function laneCenterD(dir: 1 | -1, lane: 0 | 1 | 2): number {
   return dir === 1 ? leftLaneCenterX(lane) : rightLaneCenterX(lane);
 }
 
-export const TRAFFIC_PACK_STRIDE = 17;
+export const TRAFFIC_PACK_STRIDE = 21;
 
 /** Serialisasi state traffic ke buffer datar untuk dikirim worker → main thread. */
 export function packTrafficCars(cars: readonly TrafficCar[]): Float64Array {
@@ -130,6 +217,10 @@ export function packTrafficCars(cars: readonly TrafficCar[]): Float64Array {
     out[o + 14] = c.fromD;
     out[o + 15] = c.toD;
     out[o + 16] = c.braking ? 1 : 0;
+    out[o + 17] = c.wrecked ? 1 : 0;
+    out[o + 18] = c.wreckVd;
+    out[o + 19] = c.wreckYaw;
+    out[o + 20] = c.wreckYawRate;
   }
   return out;
 }
@@ -153,6 +244,10 @@ function emptyTrafficCar(): TrafficCar {
     fromD: 0,
     toD: 0,
     braking: false,
+    wrecked: false,
+    wreckVd: 0,
+    wreckYaw: 0,
+    wreckYawRate: 0,
   };
 }
 
@@ -181,6 +276,10 @@ export function unpackTrafficCars(data: ArrayLike<number>, out: TrafficCar[]): v
     c.fromD = data[o + 14];
     c.toD = data[o + 15];
     c.braking = data[o + 16] > 0.5;
+    c.wrecked = data[o + 17] > 0.5;
+    c.wreckVd = data[o + 18];
+    c.wreckYaw = data[o + 19];
+    c.wreckYawRate = data[o + 20];
   }
 }
 
@@ -207,7 +306,7 @@ export function extrapolateTrafficCars(
     c.lane = s.lane;
     c.targetLane = s.targetLane;
     c.s = s.s + s.v * dtSec;
-    c.d = s.d;
+    c.d = s.d + (s.wrecked ? s.wreckVd * dtSec : 0);
     c.v = s.v;
     c.targetSpeed = s.targetSpeed;
     c.blinker = s.blinker;
@@ -216,6 +315,10 @@ export function extrapolateTrafficCars(
     c.fromD = s.fromD;
     c.toD = s.toD;
     c.braking = s.braking;
+    c.wrecked = s.wrecked;
+    c.wreckVd = s.wreckVd;
+    c.wreckYaw = s.wreckYaw + (s.wrecked ? s.wreckYawRate * dtSec : 0);
+    c.wreckYawRate = s.wreckYawRate;
   }
 }
 
@@ -228,6 +331,8 @@ export class TrafficManager {
   readonly cars: TrafficCar[] = [];
   sameDirCount: number;
   oppDirCount: number;
+  /** Fase 6.5: aktifkan reaksi wreck (toggle UI). */
+  wreckEnabled = true;
   private nextId = 0;
   private readonly rnd: () => number;
 
@@ -314,15 +419,20 @@ export class TrafficManager {
       fromD: d,
       toD: d,
       braking: false,
+      wrecked: false,
+      wreckVd: 0,
+      wreckYaw: 0,
+      wreckYawRate: 0,
     };
   }
 
-  private isSlotFree(carIdx: number, s: number, d: number, halfL: number): boolean {
+  private isSlotFree(carIdx: number, s: number, d: number, halfL: number, halfW: number): boolean {
     for (let j = 0; j < this.cars.length; j++) {
       if (j === carIdx) continue;
       const other = this.cars[j];
-      if (Math.abs(other.d - d) > 2.2) continue;
-      const minDist = halfL + other.halfL + 8.0;
+      const latLimit = Math.max(2.2, halfW + trafficLateralHalf(other) + 0.35);
+      if (Math.abs(other.d - d) > latLimit) continue;
+      const minDist = halfL + trafficLongitudinalHalf(other) + 8.0;
       if (Math.abs(other.s - s) < minDist) return false;
     }
     return true;
@@ -343,6 +453,7 @@ export class TrafficManager {
     c.blinkerTimer = 0;
     c.laneChangeProgress = 0;
     c.braking = false;
+    resetWreck(c);
 
     const vRel = c.v - playerV;
     const spawnBehind = vRel > 1.5;
@@ -360,7 +471,7 @@ export class TrafficManager {
         : TRAFFIC_ZONE.frontSpawnMin + this.rnd() * (TRAFFIC_ZONE.frontSpawnMax - TRAFFIC_ZONE.frontSpawnMin);
       const extraShift = Math.floor(attempt / 3) * (spawnBehind ? -22 : 22);
       const tryS = playerS + baseOff + extraShift;
-      if (this.isSlotFree(carIdx, tryS, tryD, c.halfL)) {
+      if (this.isSlotFree(carIdx, tryS, tryD, c.halfL, c.halfW)) {
         chosenS = tryS;
         chosenLane = tryLane;
         placed = true;
@@ -371,7 +482,7 @@ export class TrafficManager {
       // Fallback: dorong lebih jauh di luar pandangan agar tidak pernah tumpang tindih
       const tryD = laneCenterD(c.dir, startLane);
       let step = 1;
-      while (!this.isSlotFree(carIdx, chosenS, tryD, c.halfL) && step < 12) {
+      while (!this.isSlotFree(carIdx, chosenS, tryD, c.halfL, c.halfW) && step < 12) {
         chosenS += spawnBehind ? -24 : 24;
         step++;
       }
@@ -392,13 +503,13 @@ export class TrafficManager {
     for (let j = 0; j < this.cars.length; j++) {
       const o = this.cars[j];
       if (o === c) continue;
-      if (Math.abs(o.d - c.d) >= c.halfW + o.halfW + 0.5) continue;
+      if (Math.abs(o.d - c.d) >= c.halfW + trafficLateralHalf(o) + 0.5) continue;
       const forwardDist = (o.s - c.s) * c.dir;
       if (forwardDist <= 0) continue;
-      const gap = forwardDist - (c.halfL + o.halfL);
+      const gap = forwardDist - (c.halfL + trafficLongitudinalHalf(o));
       if (gap < aheadGap) {
         aheadGap = gap;
-        aheadV = Math.max(0, o.v * c.dir);
+        aheadV = Math.max(0, (o.wrecked ? 0 : o.v) * c.dir);
       }
     }
     if (aheadGap < 40) {
@@ -446,12 +557,15 @@ export class TrafficManager {
     for (let j = 0; j < this.cars.length; j++) {
       if (j === carIdx) continue;
       const o = this.cars[j];
-      const onNewPath = Math.abs(o.d - nextD) < c.halfW + o.halfW + 0.4
-        || (o.dir === c.dir && o.targetLane === nextLane);
+      const oLatHalf = trafficLateralHalf(o);
+      const oLongHalf = trafficLongitudinalHalf(o);
+      const onNewPath = Math.abs(o.d - nextD) < c.halfW + oLatHalf + 0.4
+        || (!o.wrecked && o.dir === c.dir && o.targetLane === nextLane);
       if (!onNewPath) continue;
-      const carMargin = c.halfL + o.halfL + 5.0;
+      const carMargin = c.halfL + oLongHalf + 5.0;
       const relNow = o.s - c.s;
-      const relFut = relNow + (o.v - c.v) * PLAYER_LONG_HORIZON_S;
+      const oV = o.wrecked ? 0 : o.v;
+      const relFut = relNow + (oV - c.v) * PLAYER_LONG_HORIZON_S;
       const lo = Math.min(relNow, relFut);
       const hi = Math.max(relNow, relFut);
       if (lo < carMargin && hi > -carMargin) return false;
@@ -473,13 +587,15 @@ export class TrafficManager {
     for (let j = 0; j < this.cars.length; j++) {
       if (j === carIdx) continue;
       const o = this.cars[j];
-      const latLimit = c.halfW + o.halfW + 0.5;
+      const latLimit = c.halfW + trafficLateralHalf(o) + 0.5;
       const pathOverlap = Math.abs(o.d - c.d) < latLimit
-        || Math.abs(o.toD - c.d) < latLimit
-        || (o.dir === c.dir && o.targetLane === c.targetLane);
+        || (!o.wrecked && (
+          Math.abs(o.toD - c.d) < latLimit
+          || (o.dir === c.dir && o.targetLane === c.targetLane)
+        ));
       if (!pathOverlap) continue;
       const behindDist = (c.s - o.s) * c.dir;
-      if (behindDist > 0 && behindDist < c.halfL + o.halfL + extraMargin) return false;
+      if (behindDist > 0 && behindDist < c.halfL + trafficLongitudinalHalf(o) + extraMargin) return false;
     }
     return true;
   }
@@ -505,6 +621,19 @@ export class TrafficManager {
         continue;
       }
 
+      // 1b. NPC yang terpental: meluncur/berputar/mengerem tanpa AI lajur (hazard dirender dari flag)
+      if (c.wrecked) {
+        if (!this.wreckEnabled) {
+          resetWreck(c);
+          c.fromD = c.d;
+          c.toD = c.d;
+          this.resetAi(c.id);
+        } else {
+          stepWreckCar(c, stepDt);
+        }
+        continue;
+      }
+
       const ai = this.aiFor(c.id);
       if (ai.reverseCooldown > 0) ai.reverseCooldown = Math.max(0, ai.reverseCooldown - stepDt);
       if (ai.laneChangeCooldown > 0) ai.laneChangeCooldown = Math.max(0, ai.laneChangeCooldown - stepDt);
@@ -521,15 +650,18 @@ export class TrafficManager {
       for (let j = 0; j < this.cars.length; j++) {
         if (i === j) continue;
         const o = this.cars[j];
-        if (o.dir !== c.dir) continue;
-        const samePath = Math.abs(o.d - c.d) < 2.2 || (o.dir === c.dir && o.targetLane === c.targetLane);
+        if (o.dir !== c.dir && !o.wrecked) continue;
+        const oLatHalf = trafficLateralHalf(o);
+        const samePath = o.wrecked
+          ? Math.abs(o.d - c.d) < c.halfW + oLatHalf + 0.35
+          : Math.abs(o.d - c.d) < 2.2 || (o.dir === c.dir && o.targetLane === c.targetLane);
         if (!samePath) continue;
         const forwardDist = c.dir === 1 ? o.s - c.s : c.s - o.s;
         if (forwardDist <= 0) continue;
-        const netGap = forwardDist - (c.halfL + o.halfL);
+        const netGap = forwardDist - (c.halfL + trafficLongitudinalHalf(o));
         if (netGap < minGap) {
           minGap = netGap;
-          leadSpeed = Math.max(0, o.v * c.dir);
+          leadSpeed = Math.max(0, (o.wrecked ? 0 : o.v) * c.dir);
         }
       }
 

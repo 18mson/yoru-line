@@ -49,6 +49,16 @@ describe('toggle serpihan & asap tabrakan (Fase 6.4)', () => {
   });
 });
 
+describe('toggle reaksi NPC terpental (Fase 6.5)', () => {
+  it('default nyala dan bisa diubah lewat store', () => {
+    expect(uiStore.getState().npcWreck).toBe(true);
+    uiStore.getState().setNpcWreck(false);
+    expect(uiStore.getState().npcWreck).toBe(false);
+    uiStore.getState().setNpcWreck(true);
+    expect(uiStore.getState().npcWreck).toBe(true);
+  });
+});
+
 describe('toggle feedback tabrakan (Fase 6.2)', () => {
   it('shake dan flash default nyala dan bisa dimatikan terpisah', () => {
     expect(uiStore.getState().cameraShake).toBe(true);

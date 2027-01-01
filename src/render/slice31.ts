@@ -887,7 +887,8 @@ export function buildSlice31World(
           const yawFlat = c.dir === 1 ? 0 : Math.PI;
           const wx = sp ? sp.x + c.d * sp.nx : c.d;
           const wz = sp ? sp.z + c.d * sp.nz : c.s;
-          const yaw = sp ? sp.yaw + (c.dir === 1 ? 0 : Math.PI) : yawFlat;
+          const yaw = (sp ? sp.yaw + (c.dir === 1 ? 0 : Math.PI) : yawFlat)
+            + (c.wrecked ? c.wreckYaw : 0);
           npcs.push({ x: wx, z: wz, yaw });
         }
       }

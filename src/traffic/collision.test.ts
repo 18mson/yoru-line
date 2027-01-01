@@ -32,6 +32,10 @@ function makeCar(over: Partial<TrafficCar> = {}): TrafficCar {
     fromD: 6.325,
     toD: 6.325,
     braking: false,
+    wrecked: false,
+    wreckVd: 0,
+    wreckYaw: 0,
+    wreckYawRate: 0,
     ...over,
   };
 }
@@ -200,6 +204,69 @@ describe('traffic/collision — senggolan vs tabrakan keras', () => {
     expect(hard.contacts).toHaveLength(1);
     expect(hard.contacts[0].hard).toBe(true);
     expect(collisionKindFor(hard.contacts[0].impactKmh)).toBe('crash');
+  });
+
+  it('hit >= ambang 8 km/jam membuat NPC terpental (wreck) dengan dorongan lateral & putaran', () => {
+    const S = createState(6.325, 51.2, 0);
+    S.u = 20;
+    S.v = -4; // 14.4 km/jam ke arah NPC di d=5.0
+    S.gear = 4;
+    const car = makeCar({ id: 21, d: 5.0, s: 50.5, v: 22 });
+    const res = collideTraffic(S, [car], { playerS: 51.2 });
+
+    expect(res.hit).toBe(true);
+    expect(res.impactKmh).toBeGreaterThanOrEqual(8);
+    expect(car.wrecked).toBe(true);
+    expect(car.wreckVd).toBeLessThan(0); // terdorong ke -d (menjauhi pemain di +X)
+    expect(Number.isFinite(car.wreckYawRate)).toBe(true);
+    expect(Math.abs(car.wreckYawRate)).toBeGreaterThan(0);
+    expect(Number.isFinite(car.wreckYaw)).toBe(true);
+    expect(trafficObb(car).yaw).toBeCloseTo(car.wreckYaw, 9);
+
+    // Toggle wreck dimatikan: NPC tetap solid tetapi tidak terpental/berputar.
+    const S2 = createState(6.325, 51.2, 0);
+    S2.u = 20;
+    S2.v = -4;
+    S2.gear = 4;
+    const car2 = makeCar({ id: 22, d: 5.0, s: 50.5, v: 22 });
+    collideTraffic(S2, [car2], { playerS: 51.2, wreckEnabled: false });
+    expect(car2.wrecked).toBe(false);
+    expect(car2.wreckVd).toBe(0);
+    expect(car2.wreckYawRate).toBe(0);
+  });
+
+  it('senggolan < 8 km/jam tidak membuat NPC terpental', () => {
+    const S = createState(6.325, 50, 0);
+    S.u = 25;
+    S.v = -2; // 7.2 km/jam
+    S.gear = 5;
+    const car = makeCar({ id: 23, d: 5.0, s: 50, v: 22 });
+    const res = collideTraffic(S, [car], { playerS: 50 });
+    expect(res.impactKmh).toBeLessThan(8);
+    expect(car.wrecked).toBe(false);
+    expect(car.wreckVd).toBe(0);
+    expect(car.wreckYawRate).toBe(0);
+  });
+
+  it('trafficObb memakai yaw wreck untuk searah, lawan arah, dan spline', () => {
+    const normal = makeCar({ dir: 1 });
+    expect(trafficObb(normal).yaw).toBeCloseTo(0, 9);
+    expect(trafficObb(makeCar({ dir: -1 })).yaw).toBeCloseTo(Math.PI, 9);
+
+    const wrecked = makeCar({ dir: 1, wrecked: true, wreckYaw: 0.4 });
+    expect(trafficObb(wrecked).yaw).toBeCloseTo(0.4, 9);
+    const opp = makeCar({ dir: -1, wrecked: true, wreckYaw: 0.4 });
+    expect(trafficObb(opp).yaw).toBeCloseTo(Math.PI + 0.4, 9);
+    // Offset diabaikan bila NPC tidak terpental.
+    expect(trafficObb(makeCar({ dir: 1, wrecked: false, wreckYaw: 0.4 })).yaw).toBeCloseTo(0, 9);
+
+    const spline = new RoadSpline({ seed: 2026, straightOnly: false, elevation: false, initialChunks: 8 });
+    const sp = spline.sampleAt(300);
+    const spCar = makeCar({ s: 300, d: 6, v: 0, wrecked: true, wreckYaw: 0.4 });
+    const obb = trafficObb(spCar, spline);
+    expect(obb.yaw).toBeCloseTo(sp.yaw + 0.4, 6);
+    expect(obb.x).toBeCloseTo(sp.x + 6 * sp.nx, 6);
+    expect(obb.z).toBeCloseTo(sp.z + 6 * sp.nz, 6);
   });
 
   it('adu banteng lawan arah memicu keras dan membalik laju pemain', () => {

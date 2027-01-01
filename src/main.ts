@@ -129,6 +129,7 @@ async function main(): Promise<void> {
   }
   physics.setTrafficDensity(initSt.trafficSame, initSt.trafficOpp);
   physics.setNpcPassThrough(initSt.npcPassThrough);
+  physics.setNpcWreck(initSt.npcWreck);
   physics.setSlowmo(initSt.preset !== 'low');
   collisionFx.audio.setVolume(initSt.soundVolume);
   if (!initSt.soundEnabled) collisionFx.audio.setEnabled(false);
@@ -199,6 +200,9 @@ async function main(): Promise<void> {
     }
     if (s.npcPassThrough !== prevState.npcPassThrough) {
       physics.setNpcPassThrough(s.npcPassThrough);
+    }
+    if (s.npcWreck !== prevState.npcWreck) {
+      physics.setNpcWreck(s.npcWreck);
     }
     if (
       s.expCamStreak !== prevState.expCamStreak ||
@@ -308,7 +312,10 @@ async function main(): Promise<void> {
     const { camX, camZ, collisionShake } = cameraOut;
 
     if (lightsOff.includes('spot')) rig.head.intensity = 0;
-    world.setTrafficCars(physics.trafficAt(renderMs));
+    const trafficNow = physics.trafficAt(renderMs);
+    world.setTrafficCars(trafficNow);
+    let wreckedCount = 0;
+    for (const c of trafficNow) if (c.wrecked) wreckedCount++;
     world.updateLoop(z, x, bench.worldDt(el), S.u, t, camX, camZ);
     rig.updateDynamicShadow(
       el,
@@ -389,7 +396,8 @@ async function main(): Promise<void> {
       runNearMisses: physics.run.nearMisses, runClosestNearMissCm: physics.run.closestNearMissCm,
       runDistanceM: physics.run.distanceM, runPeakSpeedKmh: physics.run.peakSpeedKmh,
       sparksAlive: collisionFx.activeSparks, debrisAlive: collisionFx.activeDebris,
-      smokeAlive: collisionFx.activeSmoke, collisionShake, lastCollisionKind: collisionFx.activeKind,
+      smokeAlive: collisionFx.activeSmoke, npcWrecked: wreckedCount,
+      collisionShake, lastCollisionKind: collisionFx.activeKind,
       audioStatus: collisionFx.audio.statusText(),
     });
   }

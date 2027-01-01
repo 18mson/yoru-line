@@ -1,6 +1,7 @@
 import { MANIFEST, type AssetId } from '../assets/manifest.data';
 import { DEFAULT_SPEC, clamp, type CarSpec, type CarState } from '../physics/car';
 import type { RoadSpline } from '../road/spline';
+import { HIT_MIN_KMH } from './collisionEvents';
 import type { TrafficCar } from './traffic';
 
 /** Ambang benturan keras: kecepatan relatif normal >= 35 km/jam memicu akhir run. */
@@ -51,6 +52,8 @@ export interface TrafficCollisionContext {
   playerHalfW?: number;
   playerHalfL?: number;
   hardCrashKmh?: number;
+  /** Fase 6.5: aktifkan reaksi wreck NPC (default true). */
+  wreckEnabled?: boolean;
 }
 
 export interface TrafficContact {
@@ -87,6 +90,9 @@ interface BodyPose {
   /** Arah tangent +s dan kelengkungan lokal untuk mengubah impuls NPC ke c.v. */
   tx: number;
   tz: number;
+  /** Normal lateral +d untuk dorongan lateral wreck. */
+  nx: number;
+  nz: number;
 }
 
 function forwardAxis(yaw: number): readonly [number, number] {
@@ -263,6 +269,7 @@ export function playerObb(S: CarState, halfW?: number, halfL?: number): Obb2D {
 
 /** OBB NPC di dunia dari koordinat spline (s, d) atau garis lurus (x = d, z = s). */
 export function trafficObb(car: TrafficCar, spline?: RoadSpline): Obb2D {
+  const wreckYaw = car.wrecked ? car.wreckYaw : 0;
   if (spline) {
     const sp = spline.sampleAt(Math.max(0, car.s));
     return {
@@ -270,7 +277,7 @@ export function trafficObb(car: TrafficCar, spline?: RoadSpline): Obb2D {
       z: sp.z + car.d * sp.nz,
       halfW: car.halfW,
       halfL: car.halfL,
-      yaw: sp.yaw + (car.dir === -1 ? Math.PI : 0),
+      yaw: sp.yaw + (car.dir === -1 ? Math.PI : 0) + wreckYaw,
     };
   }
   return {
@@ -278,11 +285,12 @@ export function trafficObb(car: TrafficCar, spline?: RoadSpline): Obb2D {
     z: car.s,
     halfW: car.halfW,
     halfL: car.halfL,
-    yaw: car.dir === -1 ? Math.PI : 0,
+    yaw: (car.dir === -1 ? Math.PI : 0) + wreckYaw,
   };
 }
 
 function trafficPose(car: TrafficCar, spline?: RoadSpline): BodyPose {
+  const wreckYaw = car.wrecked ? car.wreckYaw : 0;
   if (spline) {
     const sp = spline.sampleAt(Math.max(0, car.s));
     return {
@@ -291,23 +299,27 @@ function trafficPose(car: TrafficCar, spline?: RoadSpline): BodyPose {
         z: sp.z + car.d * sp.nz,
         halfW: car.halfW,
         halfL: car.halfL,
-        yaw: sp.yaw + (car.dir === -1 ? Math.PI : 0),
+        yaw: sp.yaw + (car.dir === -1 ? Math.PI : 0) + wreckYaw,
       },
-      vx: sp.tx * car.v,
-      vz: sp.tz * car.v,
-      yawRate: sp.curvature * car.v,
+      vx: sp.tx * car.v + sp.nx * car.wreckVd,
+      vz: sp.tz * car.v + sp.nz * car.wreckVd,
+      yawRate: sp.curvature * car.v + car.wreckYawRate,
       tx: sp.tx,
       tz: sp.tz,
+      nx: sp.nx,
+      nz: sp.nz,
     };
   }
-  const yaw = car.dir === -1 ? Math.PI : 0;
+  const yaw = (car.dir === -1 ? Math.PI : 0) + wreckYaw;
   return {
     obb: { x: car.d, z: car.s, halfW: car.halfW, halfL: car.halfL, yaw },
-    vx: 0,
+    vx: car.wreckVd,
     vz: car.v,
-    yawRate: 0,
+    yawRate: car.wreckYawRate,
     tx: 0,
     tz: 1,
+    nx: 1,
+    nz: 0,
   };
 }
 
@@ -319,12 +331,14 @@ function resolveHit(
   spec: CarSpec,
   spline: RoadSpline | undefined,
   hardCrashKmh: number,
+  wreckEnabled: boolean,
 ): { impactKmh: number; slideKmh: number } {
   const massA = spec.mass;
   const massB = TRAFFIC_MASS_KG[car.modelId] ?? 1400;
   const invMA = 1 / massA;
   const invMB = 1 / massB;
   const inertiaA = spec.yawInertia;
+  const inertiaB = (massB * (car.halfL * car.halfL + car.halfW * car.halfW)) / 3;
 
   const sp = Math.sin(S.psi);
   const cp = Math.cos(S.psi);
@@ -350,9 +364,13 @@ function resolveHit(
   const hard = impactKmh >= hardCrashKmh;
 
   if (vn > 1e-6) {
+    // Fase 6.5: benturan >= ambang hit membuat NPC terpental; energi ikut memutar NPC.
+    const applyWreck = wreckEnabled && (car.wrecked || impactKmh >= HIT_MIN_KMH);
+    const invIB = applyWreck ? 1 / inertiaB : 0;
     const e = hard ? 0.05 : 0.15;
     const rCrossN = rax * nz - raz * nx;
-    const invMassN = invMA + invMB + (rCrossN * rCrossN) / inertiaA;
+    const rCrossBN = rbx * nz - rbz * nx;
+    const invMassN = invMA + invMB + (rCrossN * rCrossN) / inertiaA + (rCrossBN * rCrossBN) * invIB;
     const j = (-(1 + e) * vn) / invMassN;
 
     vx += j * nx * invMA;
@@ -364,7 +382,8 @@ function resolveHit(
     const tz = nx;
     const vt = rvx * tx + rvz * tz;
     const rCrossT = rax * tz - raz * tx;
-    const invMassT = invMA + invMB + (rCrossT * rCrossT) / inertiaA;
+    const rCrossBT = rbx * tz - rbz * tx;
+    const invMassT = invMA + invMB + (rCrossT * rCrossT) / inertiaA + (rCrossBT * rCrossBT) * invIB;
     const mu = hard ? 0.2 : 0.35;
     const jt = clamp(-vt / invMassT, -mu * Math.abs(j), mu * Math.abs(j));
 
@@ -377,6 +396,21 @@ function resolveHit(
     const dvAlongS = dvbx * pose.tx + dvbz * pose.tz;
     if (car.dir === 1) car.v = Math.max(0, car.v + dvAlongS);
     else car.v = Math.min(0, car.v + dvAlongS);
+
+    if (applyWreck) {
+      if (!car.wrecked) {
+        car.wrecked = true;
+        car.blinker = 0;
+        car.blinkerTimer = 0;
+        car.laneChangeProgress = 0;
+        car.targetLane = car.lane;
+        car.fromD = car.d;
+        car.toD = car.d;
+      }
+      const dvAlongD = dvbx * pose.nx + dvbz * pose.nz;
+      car.wreckVd += dvAlongD;
+      car.wreckYawRate += ((dvbx * rbz - dvbz * rbx) * massB) / inertiaB;
+    }
 
     S.u = vx * sp + vz * cp;
     S.v = vx * cp - vz * sp;
@@ -422,6 +456,7 @@ export function collideTraffic(
   const halfL = ctx.playerHalfL ?? pl * 0.5;
   const hardCrashKmh = ctx.hardCrashKmh ?? HARD_CRASH_KMH;
   const spline = ctx.spline;
+  const wreckEnabled = ctx.wreckEnabled ?? true;
 
   let hit = false;
   let hard = false;
@@ -438,7 +473,7 @@ export function collideTraffic(
     if (!h) continue;
 
     hit = true;
-    const { impactKmh: impact, slideKmh } = resolveHit(S, car, pose, h, spec, spline, hardCrashKmh);
+    const { impactKmh: impact, slideKmh } = resolveHit(S, car, pose, h, spec, spline, hardCrashKmh, wreckEnabled);
     if (impact >= hardCrashKmh) {
       hard = true;
       hardCarId = car.id;

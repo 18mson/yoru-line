@@ -54,6 +54,9 @@ export class PhysicsClient {
   setNpcPassThrough(enabled: boolean): void {
     this.post({ type: 'npcPassThrough', enabled });
   }
+  setNpcWreck(enabled: boolean): void {
+    this.post({ type: 'npcWreck', enabled });
+  }
   setSlowmo(enabled: boolean): void {
     this.post({ type: 'slowmo', enabled });
   }

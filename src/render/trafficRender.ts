@@ -18,6 +18,7 @@ import {
 } from './trafficBeamMath';
 
 const MAX_TRAFFIC = 64;
+const AXIS_Y = new THREE.Vector3(0, 1, 0);
 
 /** Posisi lampu belakang (relatif origin model) untuk ke-10 model GLB. */
 export const TAILLIGHT_OFFSETS: Record<AssetId, { x: number; y: number; z: number }> = {
@@ -95,6 +96,7 @@ export class TrafficRenderer {
   private readonly tmpPos2 = new THREE.Vector3();
   private readonly carQuat = new THREE.Quaternion();
   private readonly mirrorQuat = new THREE.Quaternion();
+  private readonly wreckQuat = new THREE.Quaternion();
   private readonly surfaceQuat = new THREE.Quaternion();
   private readonly tmpT = new THREE.Matrix4();
   private readonly tmpS = new THREE.Matrix4();
@@ -146,7 +148,8 @@ export class TrafficRenderer {
     this.brakeMesh.count = 0;
 
     const blGeo = new THREE.BoxGeometry(0.14, 0.065, 0.035);
-    this.blinkerMesh = new THREE.InstancedMesh(blGeo, this.blinkerMat, MAX_TRAFFIC);
+    // Fase 6.5: NPC wreck menyalakan hazard dua sisi (kiri+kanan sekaligus).
+    this.blinkerMesh = new THREE.InstancedMesh(blGeo, this.blinkerMat, MAX_TRAFFIC * 2);
     this.blinkerMesh.frustumCulled = false;
     this.blinkerMesh.count = 0;
 
@@ -356,6 +359,7 @@ export class TrafficRenderer {
     spline?: RoadSpline,
   ): void {
     const blinkOn = Math.sin(timeSec * Math.PI * 3.0) > 0;
+    const hazardOn = Math.sin(timeSec * Math.PI * 4.0) > 0;
 
     for (const model of this.models.values()) model.count = 0;
     for (const lamp of NPC_LAMPS) lamp.active.value = 0;
@@ -387,6 +391,9 @@ export class TrafficRenderer {
       const wz = sp ? sp.z + c.d * sp.nz : c.s;
 
       setRoadFrameQuaternion(this.carQuat, tx, tz, nx, nz, slope, c.dir);
+      if (c.wrecked && c.wreckYaw !== 0) {
+        this.carQuat.multiply(this.wreckQuat.setFromAxisAngle(AXIS_Y, c.wreckYaw));
+      }
       this.tmpPos.set(wx, roadY, wz);
       this.carMat.compose(this.tmpPos, this.carQuat, this.one);
 
@@ -408,7 +415,7 @@ export class TrafficRenderer {
       for (const side of [-1, 1]) {
         this.setLocalInstance(this.hlGlowMesh, hlGlowCount++, this.carMat, side * hl.x, hl.y, hl.z);
       }
-      this.writeBeam(hlBeamCount++, c, hl.z, w * 7, spline);
+      if (!c.wrecked) this.writeBeam(hlBeamCount++, c, hl.z, w * 7, spline);
 
       if (this.contactShadowVisible) {
         this.setLocalInstance(this.shadowMesh, shdCount++, this.carMat, 0, 0.022, 0, w, 1, l);
@@ -418,6 +425,9 @@ export class TrafficRenderer {
       // Frame cermin: geometri sudah dibalik di sumbu Y lokal, jadi pakai arah jalan.
       // slope dibagi MIRROR_STRETCH_Y untuk mengompensasi scale.y global mirrorScene.
       setRoadFrameQuaternion(this.mirrorQuat, tx, tz, nx, nz, slope / MIRROR_STRETCH_Y, c.dir);
+      if (c.wrecked && c.wreckYaw !== 0) {
+        this.mirrorQuat.multiply(this.wreckQuat.setFromAxisAngle(AXIS_Y, c.wreckYaw));
+      }
       this.tmpPos.set(wx, roadY / MIRROR_STRETCH_Y, wz);
       this.mirrorMat.compose(this.tmpPos, this.mirrorQuat, this.one);
 
@@ -447,8 +457,15 @@ export class TrafficRenderer {
         }
       }
 
-      // Sein berkedip
-      if (c.blinker !== 0 && blinkOn) {
+      // Sein berkedip; NPC terpental menyalakan hazard dua sisi
+      if (c.wrecked) {
+        if (hazardOn) {
+          for (const side of [-1, 1]) {
+            if (blCount >= MAX_TRAFFIC * 2) break;
+            this.setLocalInstance(this.blinkerMesh, blCount++, this.carMat, side * (tl.x + 0.19), tl.y, tl.z + 0.01);
+          }
+        }
+      } else if (c.blinker !== 0 && blinkOn) {
         const lx = c.blinker * (tl.x + 0.19);
         this.setLocalInstance(this.blinkerMesh, blCount++, this.carMat, lx, tl.y, tl.z + 0.01);
       }
