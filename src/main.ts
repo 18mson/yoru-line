@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { initAssetLoader } from './assets/loader';
-import { bodySlip } from './physics/car';
+import { bodySlip, type Input } from './physics/car';
 import { CameraRig, type CameraFrameResult } from './game/cameraRig';
 import { CollisionFx } from './game/collisionFx';
 import { FrameRenderer } from './game/frameRenderer';
@@ -21,11 +21,17 @@ import { DebugOverlay } from './ui/debug';
 import { bindPanel, showBackend } from './ui/controls';
 import { RunHud } from './ui/hud';
 import { LoadingScreen, waitForNextPaint } from './ui/loading';
+import { MenuScreen } from './ui/menu';
+import { addRunToBoard, loadRecordBoard, saveRecordBoard } from './ui/records';
+import { rankForScore } from './ui/rankConfig';
+import { UiFx, type ResultData, type UiSoundPort } from './ui/uiFx';
 import { uiStore } from './ui/store';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const BLOOM = { strength: 0.35, threshold: 0.9 };
+const ZERO_INPUT: Input = { thr: 0, brk: 0, steer: 0, hand: 0 };
+type Screen = 'boot' | 'menu' | 'countdown' | 'playing' | 'result';
 
 const loading = new LoadingScreen();
 
@@ -125,13 +131,131 @@ async function main(): Promise<void> {
   const cameraRig = new CameraRig();
   const cameraOut: CameraFrameResult = { camX: 0, camZ: 0, collisionShake: 0, expOn: false };
 
-  let hud!: RunHud;
-  const restartRun = (): void => {
-    physics.reset();
-    hud.reset();
-    collisionFx.reset(cam.position);
+  const soundPort: UiSoundPort = {
+    tick: () => collisionFx.audio.uiTick(),
+    countdown: (v) => collisionFx.audio.uiCountdown(v === 'go' ? 'go' : (String(v) as '3' | '2' | '1')),
+    nearMiss: (tier) => collisionFx.audio.uiNearMiss(tier),
+    comboBreak: () => collisionFx.audio.uiComboBreak(),
+    menuMove: () => collisionFx.audio.uiMenuMove(),
+    menuSelect: () => collisionFx.audio.uiMenuSelect(),
+    stamp: () => collisionFx.audio.uiStamp(),
+    record: () => collisionFx.audio.uiRecord(),
   };
-  hud = new RunHud(restartRun);
+  const fx = new UiFx({
+    sound: soundPort,
+    onInsaneNearMiss: () => {
+      if (uiStore.getState().cameraShake) collisionFx.feedback.triggerImpulse(0.16);
+    },
+  });
+  fx.setShakeAllowed(initSt.cameraShake);
+  fx.setFlashAllowed(initSt.cameraFlash);
+
+  let screen: Screen = 'boot';
+  let sessionBest = loadRecordBoard().best;
+  fx.setBestScore(sessionBest);
+
+  const setHomePanels = (open: boolean): void => {
+    for (const id of ['panels', 'help']) $(id).classList.toggle('home-open', open);
+    ($('tune') as HTMLDetailsElement).open = open;
+  };
+
+  const showMenu = (): void => {
+    if (screen !== 'boot' && screen !== 'result') return;
+    screen = 'menu';
+    document.body.dataset.screen = 'menu';
+    physics.reset();
+    collisionFx.reset(cam.position);
+    hud.reset();
+    setHomePanels(false);
+    sessionBest = loadRecordBoard().best;
+    fx.setBestScore(sessionBest);
+    menu.show();
+  };
+
+  const beginCountdown = (): void => {
+    if (screen === 'boot' || screen === 'countdown' || screen === 'playing') return;
+    setHomePanels(false);
+    menu.hide();
+    physics.reset();
+    collisionFx.reset(cam.position);
+    hud.reset();
+    screen = 'countdown';
+    document.body.dataset.screen = 'countdown';
+    fx.startCountdown(() => {
+      if (screen !== 'countdown') return;
+      screen = 'playing';
+      document.body.dataset.screen = 'playing';
+    });
+  };
+
+  const restartFromResult = (): void => {
+    if (screen !== 'result' || fx.isMenuSelecting) return;
+    fx.selectMenuButton($('runAgain'), () => beginCountdown());
+  };
+
+  const goHomeFromResult = (): void => {
+    if (screen !== 'result' || fx.isMenuSelecting) return;
+    fx.selectMenuButton($('runHome'), () => {
+      if (screen !== 'result') return;
+      screen = 'menu';
+      document.body.dataset.screen = 'menu';
+      hud.reset();
+      physics.reset();
+      collisionFx.reset(cam.position);
+      setHomePanels(false);
+      sessionBest = loadRecordBoard().best;
+      fx.setBestScore(sessionBest);
+      menu.show();
+    });
+  };
+
+  const quickRestart = (): void => {
+    physics.reset();
+    collisionFx.reset(cam.position);
+    hud.reset();
+  };
+
+  const showResultScreen = (): void => {
+    if (screen !== 'playing') return;
+    screen = 'result';
+    document.body.dataset.screen = 'result';
+    const run = physics.run;
+    const score = Math.floor(run.score);
+    const grade = rankForScore(score);
+    const added = addRunToBoard(loadRecordBoard(), {
+      score,
+      distanceKm: run.distanceM / 1000,
+      rank: grade,
+      at: Date.now(),
+    });
+    saveRecordBoard(added.board);
+    sessionBest = added.board.best;
+    fx.setBestScore(sessionBest);
+    const data: ResultData = {
+      score,
+      distanceM: run.distanceM,
+      peakSpeedKmh: run.peakSpeedKmh,
+      nearMisses: run.nearMisses,
+      closestNearMissCm: run.closestNearMissCm,
+      peakMultiplier: run.peakMultiplier,
+      impactKmh: run.lastImpactKmh ?? 0,
+      grade,
+      newRecord: added.newRecord,
+      recordDelta: added.delta,
+    };
+    hud.showResult(data);
+  };
+
+  let hud!: RunHud;
+  let menu!: MenuScreen;
+  hud = new RunHud(fx, restartFromResult, goHomeFromResult);
+  menu = new MenuScreen(fx, {
+    onStart: () => beginCountdown(),
+    onSettings: (open) => setHomePanels(open),
+  });
+  collisionFx.onImpact = (kind, impactKmh) => {
+    if (screen === 'playing') fx.triggerCollision(kind, impactKmh);
+  };
 
   let lastPlayerLampMask = 0;
   const resetCollisionFx = (): void => {
@@ -197,6 +321,8 @@ async function main(): Promise<void> {
     if (s.soundVolume !== prevState.soundVolume) {
       collisionFx.audio.setVolume(s.soundVolume);
     }
+    if (s.cameraShake !== prevState.cameraShake) fx.setShakeAllowed(s.cameraShake);
+    if (s.cameraFlash !== prevState.cameraFlash) fx.setFlashAllowed(s.cameraFlash);
   });
 
   // Browser mengizinkan AudioContext setelah gestur pengguna pertama (klik / tombol).
@@ -209,11 +335,24 @@ async function main(): Promise<void> {
   const input = new InputController();
   input.onShift = (d) => physics.shift(d);
   input.onCamera = () => uiStore.getState().toggleCamera();
-  input.onReset = () => restartRun();
+  input.onReset = () => {
+    if (screen === 'playing') quickRestart();
+    else if (screen === 'result') restartFromResult();
+  };
   input.onDebug = () => uiStore.getState().toggleDebug();
   input.onHideUi = () => {
     const ids = ['help', 'panels'];
     for (const id of ids) $(id).style.display = $(id).style.display ? '' : 'none';
+  };
+  input.onConfirm = () => {
+    if (screen === 'menu') menu.confirm();
+    else if (screen === 'result') fx.skipResult();
+  };
+  input.onBack = () => {
+    if (screen === 'menu') menu.back();
+  };
+  input.onNav = (d) => {
+    if (screen === 'menu') menu.move(d);
   };
 
   const trafficSpraySources: TrafficSpraySource[] = [];
@@ -226,7 +365,7 @@ async function main(): Promise<void> {
     const rawDt = now - last;
     const el = Math.min(0.05, rawDt / 1000);
     last = now;
-    const inp = input.read();
+    const inp = screen === 'playing' ? input.read() : ZERO_INPUT;
     physics.setInput(inp);
     const braking = inp.brk > 0.05 || inp.hand > 0.5 || physics.run.crashed;
     world.setBraking(braking);
@@ -307,13 +446,20 @@ async function main(): Promise<void> {
     rig.setRearBounceIntensity(rearInt * mirrorSide.farKeep);
 
     const speed = Math.abs(S.u);
-    hud.updateDrive({ speedKmh: speed * 3.6, gear: S.gear, rpm: S.rpm });
-    hud.updateRun({
-      dt: el,
-      run: physics.run,
-      totalSpeedKmh: Math.hypot(S.u, S.v) * 3.6,
-      yawRate: Math.abs(S.r),
-    });
+    if (screen === 'countdown' || screen === 'playing') {
+      hud.updateDrive({ speedKmh: speed * 3.6, gear: S.gear, rpm: S.rpm, dt: el });
+    }
+    if (screen === 'playing') {
+      const ended = hud.updateRun({
+        dt: el,
+        run: physics.run,
+        totalSpeedKmh: Math.hypot(S.u, S.v) * 3.6,
+        yawRate: Math.abs(S.r),
+        bestScore: sessionBest,
+      });
+      if (ended) showResultScreen();
+    }
+    fx.tick();
 
     const st = uiStore.getState();
     const features = presetFeatures(st.preset);
@@ -362,6 +508,9 @@ async function main(): Promise<void> {
   requestAnimationFrame(frame);
   await waitForNextPaint();
   loading.finish();
+  window.setTimeout(() => {
+    if (screen === 'boot') showMenu();
+  }, 280);
 }
 
 main().catch((err) => {

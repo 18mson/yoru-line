@@ -48,6 +48,7 @@ export function emptyRunStatus(): RunStatus {
     distanceM: 0,
     peakSpeedKmh: 0,
     multiplier: MULTIPLIER_START,
+    peakMultiplier: MULTIPLIER_START,
     comboRemaining: 0,
     comboDuration: COMBO_DURATION_S,
     nearMisses: 0,
@@ -226,6 +227,7 @@ export class RunTracker {
     const gapCm = Math.max(1, Math.round(rawCm));
     if (st.closestNearMissCm === null || gapCm < st.closestNearMissCm) st.closestNearMissCm = gapCm;
     st.multiplier = Math.min(MULTIPLIER_MAX, st.multiplier + MULTIPLIER_STEP);
+    if (st.multiplier > st.peakMultiplier) st.peakMultiplier = st.multiplier;
     st.comboRemaining = COMBO_DURATION_S;
     st.nearMissSeq++;
     const ev: NearMissEvent = {

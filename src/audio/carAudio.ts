@@ -352,6 +352,86 @@ export class CarAudio {
     }
   }
 
+  /** Nada UI pendek (Web Audio) yang ikut master/volume; tanpa aset baru. */
+  private uiTone(
+    freq: number,
+    dur: number,
+    opts: { type?: OscillatorType; gain?: number; slideTo?: number; delay?: number } = {},
+  ): void {
+    if (!this.ctx || !this.master || !this.enabled) return;
+    const ctx = this.ctx;
+    const when = ctx.currentTime + (opts.delay ?? 0);
+    const osc = ctx.createOscillator();
+    osc.type = opts.type ?? 'square';
+    osc.frequency.setValueAtTime(Math.max(20, freq), when);
+    if (opts.slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, opts.slideTo), when + dur);
+    const g = ctx.createGain();
+    const peak = Math.max(0.0001, opts.gain ?? 0.07);
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.exponentialRampToValueAtTime(peak, when + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(when);
+    osc.stop(when + dur + 0.02);
+    osc.onended = () => {
+      try { osc.disconnect(); g.disconnect(); } catch { /* noop */ }
+    };
+  }
+
+  /** Bunyi tik angka (skor hasil menghitung naik). */
+  uiTick(): void {
+    this.uiTone(1500, 0.03, { type: 'triangle', gain: 0.045, slideTo: 1150 });
+  }
+
+  /** Satu bunyi per angka countdown; 'go' lebih panjang & tinggi. */
+  uiCountdown(value: '3' | '2' | '1' | 'go'): void {
+    if (value === 'go') {
+      this.uiTone(880, 0.32, { type: 'triangle', gain: 0.09, slideTo: 1100 });
+      this.uiTone(1320, 0.26, { type: 'sine', gain: 0.05 });
+      return;
+    }
+    const freq = value === '3' ? 440 : value === '2' ? 554 : 659;
+    this.uiTone(freq, 0.13, { type: 'square', gain: 0.06 });
+  }
+
+  /** Bunyi near miss bertingkat sesuai warna banner. */
+  uiNearMiss(tier: 'normal' | 'great' | 'insane'): void {
+    if (tier === 'normal') {
+      this.uiTone(700, 0.1, { type: 'triangle', gain: 0.06, slideTo: 840 });
+    } else if (tier === 'great') {
+      this.uiTone(700, 0.09, { type: 'triangle', gain: 0.06 });
+      this.uiTone(920, 0.12, { type: 'triangle', gain: 0.065, delay: 0.07 });
+    } else {
+      this.uiTone(720, 0.08, { type: 'square', gain: 0.055 });
+      this.uiTone(960, 0.08, { type: 'square', gain: 0.06, delay: 0.055 });
+      this.uiTone(1300, 0.16, { type: 'triangle', gain: 0.075, delay: 0.11, slideTo: 1500 });
+    }
+  }
+
+  uiComboBreak(): void {
+    this.uiTone(320, 0.2, { type: 'sawtooth', gain: 0.06, slideTo: 105 });
+  }
+
+  uiMenuMove(): void {
+    this.uiTone(520, 0.035, { type: 'triangle', gain: 0.035, slideTo: 600 });
+  }
+
+  uiMenuSelect(): void {
+    this.uiTone(620, 0.14, { type: 'square', gain: 0.055, slideTo: 930 });
+  }
+
+  uiStamp(): void {
+    this.uiTone(150, 0.28, { type: 'sine', gain: 0.18, slideTo: 52 });
+    this.uiTone(240, 0.07, { type: 'square', gain: 0.045, slideTo: 120 });
+  }
+
+  uiRecord(): void {
+    this.uiTone(660, 0.16, { type: 'triangle', gain: 0.06 });
+    this.uiTone(880, 0.18, { type: 'triangle', gain: 0.06, delay: 0.09 });
+    this.uiTone(1320, 0.26, { type: 'triangle', gain: 0.07, delay: 0.18 });
+  }
+
   private playOneShot(buffer: AudioBuffer, gainValue: number, when: number, rate: number): void {
     if (!this.ctx || !this.master) return;
     const ctx = this.ctx;

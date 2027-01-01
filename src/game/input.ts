@@ -7,10 +7,14 @@ export class InputController {
   onReset: () => void = () => {};
   onDebug: () => void = () => {};
   onHideUi: () => void = () => {};
+  onConfirm: () => void = () => {};
+  onBack: () => void = () => {};
+  /** Navigasi menu ( -1 = atas, +1 = bawah). */
+  onNav: (d: number) => void = () => {};
 
   constructor() {
     addEventListener('keydown', (e) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
       if (e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'F3') e.preventDefault();
       if (!e.repeat) {
         if (e.code === 'KeyE') this.onShift(1);
@@ -19,6 +23,10 @@ export class InputController {
         if (e.code === 'KeyR') this.onReset();
         if (e.code === 'F3') this.onDebug();
         if (e.code === 'KeyH') this.onHideUi();
+        if (e.code === 'Enter' || e.code === 'NumpadEnter') this.onConfirm();
+        if (e.code === 'Escape') this.onBack();
+        if (e.code === 'ArrowUp' || e.code === 'KeyW') this.onNav(-1);
+        if (e.code === 'ArrowDown' || e.code === 'KeyS') this.onNav(1);
       }
       this.keys[e.code] = true;
     });

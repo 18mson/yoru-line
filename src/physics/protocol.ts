@@ -50,6 +50,8 @@ export interface RunStatus {
   distanceM: number;
   peakSpeedKmh: number;
   multiplier: number;
+  /** Multiplier tertinggi yang pernah dicapai selama run (untuk layar hasil). */
+  peakMultiplier: number;
   /** Sisa waktu kombo (dtk); 0 saat tanpa kombo. */
   comboRemaining: number;
   comboDuration: number;

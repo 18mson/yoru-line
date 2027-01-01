@@ -6,8 +6,12 @@ import { collideTraffic } from '../traffic/collision';
 import { collisionKindFor, pushCollisionEvent, snapshotCollisionRing } from '../traffic/collisionEvents';
 import { RunTracker } from '../traffic/runScore';
 import type { CollisionEvent, CollisionKind, FromWorker, ToWorker } from './protocol';
+import { HITSTOP_MS } from '../ui/uiFx';
 
 const ORIGIN_THRESHOLD = 2000;
+/** Jeda hit stop benturan (dtk) yang sama dengan durasi UI. */
+const HITSTOP_S = HITSTOP_MS / 1000;
+const HITSTOP_COOLDOWN_S = 0.14;
 /** Fase 6.2: slow-motion hanya untuk crash, diterapkan di worker agar fisika & render sinkron. */
 const SLOWMO_DURATION_S = 0.6;
 const SLOWMO_SCALE = 0.35;
@@ -15,6 +19,8 @@ const SCRAPE_EVENT_INTERVAL_S = 0.12;
 const IMPACT_EVENT_INTERVAL_S = 0.3;
 let slowmoRemaining = 0;
 let slowmoEnabled = true;
+let hitstopRemaining = 0;
+let hitstopCooldown = 0;
 let collisionSeq = 0;
 const collisionRing: CollisionEvent[] = [];
 const wallContact = emptyWallContact();
@@ -48,6 +54,11 @@ function emitCollision(
     originZ: sim.originZ,
   });
   if (triggerSlowmo && slowmoEnabled) slowmoRemaining = SLOWMO_DURATION_S;
+  // Game feel: benturan keras (bukan gesekan) membekukan simulasi sejenak.
+  if (kind !== 'scrape' && hitstopCooldown <= 0) {
+    hitstopRemaining = HITSTOP_S;
+    hitstopCooldown = HITSTOP_COOLDOWN_S;
+  }
 }
 // Setelah crash, input pemain dikunci dan mobil direm otomatis (tanpa setir) sampai berhenti;
 // popup Akhir Run di main thread baru muncul setelah mobil tenang.
@@ -80,6 +91,8 @@ function resetTraffic(playerS: number): void {
   wallEventTimer = 0;
   carEventTimers.clear();
   slowmoRemaining = 0;
+  hitstopRemaining = 0;
+  hitstopCooldown = 0;
 }
 
 const sim = new Simulation(SLICE_START, (S) => {
@@ -254,12 +267,22 @@ ctx.onmessage = (e) => {
 // Jam sendiri di worker: fisika tetap jalan walau thread utama sibuk merender.
 setInterval(() => {
   const now = performance.now();
-  const rawDt = (now - last) / 1000;
+  const realDt = Math.max(0, (now - last) / 1000);
   last = now;
+  hitstopCooldown = Math.max(0, hitstopCooldown - realDt);
+  let rawDt = realDt;
+  if (hitstopRemaining > 0) {
+    const used = Math.min(hitstopRemaining, rawDt);
+    hitstopRemaining -= used;
+    rawDt -= used;
+    if (hitstopRemaining > 1e-6) rawDt = 0;
+  }
   if (tracker.crashed) sim.input = { ...CRASH_INPUT };
-  const slowmo = slowmoRemaining > 0;
-  if (slowmo) slowmoRemaining = Math.max(0, slowmoRemaining - rawDt);
-  sim.advance(rawDt * (slowmo ? SLOWMO_SCALE : 1));
+  if (rawDt > 0) {
+    const slowmo = slowmoRemaining > 0;
+    if (slowmo) slowmoRemaining = Math.max(0, slowmoRemaining - rawDt);
+    sim.advance(rawDt * (slowmo ? SLOWMO_SCALE : 1));
+  }
   if (roadEnabled && Math.hypot(sim.state.x, sim.state.z) > ORIGIN_THRESHOLD) {
     const dx = Math.round(sim.state.x);
     const dz = Math.round(sim.state.z);

@@ -95,6 +95,15 @@ export class CollisionFeedback {
     }
   }
 
+  /** Getaran kecil tanpa event tabrakan (mis. near miss INSANE). */
+  triggerImpulse(peak: number): void {
+    const p = Math.max(0, Math.min(1, peak));
+    if (p > this.shakePeak * feedbackEnvelope(this.shakeAge, SHAKE_DECAY_S)) {
+      this.shakePeak = p;
+      this.shakeAge = 0;
+    }
+  }
+
   update(dt: number): CollisionFeedbackSample {
     const d = Math.max(0, dt);
     this.shakeAge += d;

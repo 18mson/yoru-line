@@ -94,6 +94,7 @@ describe('traffic/runScore — skor, multiplier, kombo', () => {
   it('emptyRunStatus konsisten dengan nilai awal', () => {
     const st = emptyRunStatus();
     expect(st.multiplier).toBe(1);
+    expect(st.peakMultiplier).toBe(1);
     expect(st.comboDuration).toBe(COMBO_DURATION_S);
     expect(st.nearMisses).toBe(0);
     expect(st.closestNearMissCm).toBeNull();
@@ -125,6 +126,7 @@ describe('traffic/runScore — near miss OBB', () => {
     expect(st.lastNearMiss!.bonus).toBe(500);
     expect(st.score).toBe(500);
     expect(st.multiplier).toBeCloseTo(1.5, 6);
+    expect(st.peakMultiplier).toBeCloseTo(1.5, 6);
     // Timer diisi 5 dtk saat bonus diberikan, lalu terus berjalan sampai pass selesai.
     expect(st.comboRemaining).toBeGreaterThan(4);
     expect(st.comboRemaining).toBeLessThanOrEqual(COMBO_DURATION_S);
@@ -199,6 +201,8 @@ describe('traffic/runScore — near miss OBB', () => {
     for (let i = 0; i < Math.round(0.4 / DT); i++) tracker.update(DT, S, []);
     expect(tracker.snapshot().comboRemaining).toBe(0);
     expect(tracker.snapshot().multiplier).toBe(1);
+    // Puncak multiplier run tetap tercatat untuk layar hasil.
+    expect(tracker.snapshot().peakMultiplier).toBeCloseTo(1.5, 6);
   });
 
   it('skor memakai multiplier aktif', () => {
@@ -227,6 +231,7 @@ describe('traffic/runScore — tabrakan & akhir run', () => {
     expect(st.crashed).toBe(false);
     expect(st.multiplier).toBe(1);
     expect(st.comboRemaining).toBe(0);
+    expect(st.peakMultiplier).toBeCloseTo(1.5, 6);
 
     // Tepat setelah kontak, masih dekat: kandidat near miss diblokir.
     const pW = MANIFEST['car.player'].size[0];

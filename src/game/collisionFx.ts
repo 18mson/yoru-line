@@ -31,6 +31,8 @@ export class CollisionFx {
   readonly debris: CollisionDebris;
   readonly scratches: CollisionScratches;
   readonly audio = new CarAudio();
+  /** Dipanggil untuk tiap event tabrakan baru (game feel HUD: shake/flash/hitstop). */
+  onImpact: (kind: CollisionKind, impactKmh: number) => void = () => {};
   private readonly impactFlashEl = $<HTMLElement>('impactFlash');
   private damageEnabled = true;
   private playerLampBrokenMask = 0;
@@ -119,6 +121,7 @@ export class CollisionFx {
       }
       this.feedback.trigger(ev.kind, ev.impactKmh, ev.slideKmh);
       this.audio.onCollision(ev.kind, ev.impactKmh, ev.slideKmh);
+      this.onImpact(ev.kind, ev.impactKmh);
       if (ctx.cameraShake) {
         const pulse = rumbleFor(ev.kind, ev.impactKmh);
         if (pulse) this.playRumble(pulse);
