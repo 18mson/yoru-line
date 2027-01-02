@@ -76,7 +76,9 @@ export function buildDropletNormalMap(size = DROPLET_TEXTURE_SIZE): Uint8Array {
       data[o] = Math.round((nx * 0.5 + 0.5) * 255);
       data[o + 1] = Math.round((ny * 0.5 + 0.5) * 255);
       data[o + 2] = Math.round((nz * 0.5 + 0.5) * 255);
-      data[o + 3] = 255;
+      // Simpan tinggi/ketebalan tetesan di kanal Alpha agar shader bisa menyapu & menghapus
+      // tetesan kecil lebih dulu saat kecepatan naik atau saat masuk terowongan.
+      data[o + 3] = Math.min(255, Math.max(0, Math.round(height[row + x] * 255)));
     }
   }
   return data;
@@ -88,4 +90,24 @@ export function playerDropletStrength(speedMs: number, tunnelBlend: number, enab
   const speed = Math.min(1, Math.max(0, speedMs / 45));
   const tunnel = Math.min(1, Math.max(0, tunnelBlend));
   return (1 - 0.3 * speed) * (1 - 0.8 * tunnel);
+}
+
+/** Kecepatan aliran udara ternormalisasi 0..1 untuk siklus menetap vs tersapu tetesan. */
+export function playerDropletSpeedNorm(speedMs: number): number {
+  return Math.min(1, Math.max(0, speedMs / 45));
+}
+
+/** Ambang penghapusan tetesan diam (0..0.90) memakai kanal Alpha: naik saat ngebut & di terowongan. */
+export function playerDropletClearThreshold(speedMs: number, tunnelBlend: number): number {
+  const speed = Math.min(1, Math.max(0, speedMs / 50));
+  const tunnel = Math.min(1, Math.max(0, tunnelBlend));
+  return Math.min(0.9, 0.04 + 0.54 * speed + 0.78 * tunnel * (1 - 0.54 * speed));
+}
+
+/** Majukan jam siklus hidup tetesan (tetap berjalan pelan saat diam, lebih cepat saat melaju). */
+export function advanceDropletTime(prevTime: number, speedMs: number, dt: number): number {
+  if (dt <= 0) return prevTime;
+  const speedNorm = playerDropletSpeedNorm(speedMs);
+  const rate = 0.25 + 1.15 * speedNorm;
+  return (prevTime + rate * dt) % 1024;
 }

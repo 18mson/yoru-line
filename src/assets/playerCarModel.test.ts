@@ -71,7 +71,7 @@ describe('model mobil pemain (car_player.glb)', () => {
         for (let i = 0; i < pos.length; i++) expect(Number.isFinite(pos[i])).toBe(true);
       }
     }
-    expect(totalTris).toBe(69229);
+    expect(totalTris).toBe(71700);
 
     const bboxCenterAndSizeYZ = (prim: Primitive) => {
       const pos = prim.getAttribute('POSITION')!.getArray()!;

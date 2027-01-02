@@ -7,11 +7,15 @@ import { FrameRenderer } from './game/frameRenderer';
 import { InputController } from './game/input';
 import { PlayerRig } from './game/playerRig';
 import { PhysicsClient } from './game/physicsClient';
-import { DEFAULT_BODY_ENV_INTENSITY, playerDropsStrength } from './render/carMaterials';
+import {
+  DEFAULT_BODY_ENV_INTENSITY, playerDropsClear, playerDropsSpeed, playerDropsStrength, playerDropsTime,
+} from './render/carMaterials';
 import { smokeDensityForPreset } from './render/debrisMath';
 import { brokenLampCount } from './traffic/lampDamage';
 import { createScenePipeline } from './render/pipeline';
-import { playerDropletStrength } from './render/rainDroplets';
+import {
+  advanceDropletTime, playerDropletClearThreshold, playerDropletSpeedNorm, playerDropletStrength,
+} from './render/rainDroplets';
 import { presetFeatures } from './render/presets';
 import { computePixelRatio, createRenderer } from './render/renderer';
 import { buildSlice31World, type ReflectionMode } from './render/slice31';
@@ -660,7 +664,12 @@ async function main(): Promise<void> {
     rig.applyPose({ x, z, psi, roadY, dt: sceneDt, state: S });
 
     const camState = uiStore.getState();
-    playerDropsStrength.value = playerDropletStrength(Math.hypot(S.u, S.v), world.getTunnelBlend(), camState.playerDrops);
+    const carSpeed = Math.hypot(S.u, S.v);
+    const tunnelBlend = world.getTunnelBlend();
+    playerDropsStrength.value = playerDropletStrength(carSpeed, tunnelBlend, camState.playerDrops);
+    playerDropsTime.value = advanceDropletTime(playerDropsTime.value, carSpeed, sceneDt);
+    playerDropsSpeed.value = playerDropletSpeedNorm(carSpeed);
+    playerDropsClear.value = playerDropletClearThreshold(carSpeed, tunnelBlend);
     // Fase 6.1–6.3: event tabrakan dari worker → getaran/FOV/flash/rumble + percikan.
     const carVx = S.u * Math.sin(psi) + S.v * Math.cos(psi);
     const carVz = S.u * Math.cos(psi) - S.v * Math.sin(psi);

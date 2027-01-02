@@ -3,8 +3,8 @@ import {
   BRDF_GGX, BRDF_Lambert, F_Schlick, abs, attribute, cameraPosition, clamp, clearcoatNormalView,
   clearcoatRoughness, cos, diffuseContribution, dot, exp, float, floor, fract, length, luminance, max, min,
   mix, mod, normalLocal, normalView, normalWorld, normalize, positionGeometry, positionLocal,
-  positionViewDirection, positionWorld, pow, reflect, roughness, smoothstep, specularColor,
-  specularColorBlended, specularF90, sqrt, step, texture, transformNormalToView, uniform, uv, vec3,
+  positionViewDirection, positionWorld, pow, reflect, roughness, sin, smoothstep, specularColor,
+  specularColorBlended, specularF90, sqrt, step, texture, transformNormalToView, uniform, uv, vec2, vec3,
 } from 'three/tsl';
 import {
   PJU_HEAD_LATERAL, PJU_HEAD_Y, PJU_LIGHT_Y, PJU_PHASE, PJU_SPACING,
@@ -319,6 +319,12 @@ export function setPlayerBodyEnvMap(root: THREE.Object3D, envMap: THREE.Texture 
 
 /** Kekuatan tetesan air pada cat & kaca mobil pemain (0 = mati, diisi dari main tiap frame). */
 export const playerDropsStrength = uniform(1.0);
+/** Jam siklus hidup tetesan (menetap vs meluncur per sel, diisi dari main tiap frame). */
+export const playerDropsTime = uniform(0.0);
+/** Kecepatan aliran udara ternormalisasi 0..1 (mengatur rasio menetap vs tersapu). */
+export const playerDropsSpeed = uniform(0.0);
+/** Ambang penghapusan tetesan diam terhadap kanal Alpha (naik saat ngebut/terowongan). */
+export const playerDropsClear = uniform(0.04);
 const DROPLET_PAINT_SCALE = 0.55;
 const DROPLET_GLASS_SCALE = 0.5;
 
@@ -442,8 +448,78 @@ function npcDentWeightNode(pos: THREE.Node<'vec3'>): THREE.Node<'float'> {
 }
 
 /**
- * Perturbasi normal view-space dari normal map tetesan air, diproyeksikan triplanar
- * di ruang lokal mobil sehingga tidak butuh atribut UV pada bodi/kaca.
+ * Lapisan tetesan meluncur (stick-slip) dan jejak air per-sel di satu bidang proyeksi.
+ * `uvCoord.x` = melintang aliran, `uvCoord.y` = searah aliran udara.
+ * Mengembalikan perturbasi normal 2D (across, alongFlow).
+ */
+function slidingTrailPlane(
+  uvCoord: THREE.Node<'vec2'>,
+  time: THREE.Node<'float'>,
+  speedNorm: THREE.Node<'float'>,
+): THREE.Node<'vec2'> {
+  const cellUv = uvCoord.mul(vec2(5.2, 1.35));
+  const id = floor(cellUv);
+  const f = fract(cellUv);
+
+  const h1 = fract(sin(dot(id, vec2(127.1, 311.7))).mul(43758.5453));
+  const h2 = fract(sin(dot(id, vec2(269.5, 183.3))).mul(43758.5453));
+  const h3 = fract(sin(dot(id, vec2(419.2, 371.9))).mul(43758.5453));
+
+  // Tiap sel punya kecepatan & fase siklus sendiri agar tidak bergerak seragam seperti karpet.
+  const rate = float(0.45).add(h2.mul(0.75));
+  const t = fract(time.mul(rate).add(h1));
+
+  // Saat pelan mayoritas tetesan menetap (holdFrac ~0.82); saat ngebut cepat lepas (~0.22).
+  const holdFrac = clamp(
+    mix(float(0.82), float(0.22), speedNorm).add(h3.sub(0.5).mul(0.14)),
+    float(0.12),
+    float(0.9),
+  );
+  const grow = smoothstep(float(0.0), holdFrac, t);
+  const slideT = clamp(t.sub(holdFrac).div(max(float(1.0).sub(holdFrac), float(0.05))), 0, 1);
+  // Akselerasi bertahap setelah tegangan permukaan lepas.
+  const posT = pow(slideT, float(1.35));
+
+  const v0 = float(0.12).add(h2.mul(0.14));
+  const v1 = float(0.78).add(h3.mul(0.14));
+  const vHead = mix(v0, v1, posT);
+  const u0 = float(0.28).add(h1.mul(0.44));
+  const wiggleAmp = float(0.06).mul(posT);
+  const uHead = u0.add(sin(vHead.mul(14.0).add(h3.mul(6.283))).mul(wiggleAmp));
+
+  // Kepala tetesan (aspek 3.8 karena sel memanjang di sumbu aliran; memanjang sedikit saat ngebut).
+  const aspect = mix(float(3.85), float(2.9), speedNorm);
+  const duHead = f.x.sub(uHead);
+  const dvHead = f.y.sub(vHead).mul(aspect);
+  const rHead = float(0.058).add(h2.mul(0.032)).mul(mix(float(0.35), float(1.0), grow));
+  const endFade = smoothstep(float(1.0), float(0.82), slideT);
+  const dHead = length(vec2(duHead, dvHead));
+  const headMask = smoothstep(rHead, rHead.mul(0.22), dHead).mul(endFade);
+  const headN = vec2(duHead, dvHead).div(max(dHead, float(1e-4))).mul(headMask).mul(0.95);
+
+  // Jejak air (water trail) tipis di belakang kepala tetesan yang menipis dan memudar.
+  const span = max(vHead.sub(v0), float(1e-3));
+  const trailProg = clamp(f.y.sub(v0).div(span), 0, 1);
+  const inTrail = step(v0, f.y).mul(step(f.y, vHead)).mul(step(float(0.01), slideT));
+  const uTrail = u0.add(sin(f.y.mul(14.0).add(h3.mul(6.283))).mul(float(0.06).mul(trailProg)));
+  const duTrail = f.x.sub(uTrail);
+  const rTrail = rHead.mul(0.44).mul(mix(float(0.22), float(0.92), trailProg));
+  const trailFade = smoothstep(float(1.0), float(0.68), slideT);
+  const trailMask = inTrail
+    .mul(smoothstep(rTrail, rTrail.mul(0.15), abs(duTrail)))
+    .mul(pow(trailProg, float(0.75)))
+    .mul(trailFade);
+  const trailN = vec2(duTrail.div(max(rTrail, float(1e-4))).mul(0.55), float(-0.08)).mul(trailMask);
+
+  // Sebagian sel tetap tenang agar distribusi air alami.
+  const activeCell = smoothstep(float(0.2), float(0.35), h1);
+  return headN.add(trailN).mul(activeCell);
+}
+
+/**
+ * Perturbasi normal view-space dari 2 lapisan tetesan air triplanar di ruang lokal mobil:
+ * 1) tekstur tetesan halus yang diam di tempat dan hilang per-tetesan,
+ * 2) tetesan meluncur stick-slip + jejak air independen per sel.
  */
 function createDropletNormalNode(strengthScale: number, baseNormal?: THREE.Node<'vec3'>): THREE.Node<'vec3'> {
   const tex = getDropletNormalTexture();
@@ -453,14 +529,33 @@ function createDropletNormalNode(strengthScale: number, baseNormal?: THREE.Node<
   const wy = pow(abs(n.y), float(4));
   const wz = pow(abs(n.z), float(4));
   const wSum = max(wx.add(wy).add(wz), float(1e-4));
-  const sx = texture(tex, p.zy).xy.mul(2.0).sub(1.0);
-  const sy = texture(tex, p.xz).xy.mul(2.0).sub(1.0);
-  const sz = texture(tex, p.xy).xy.mul(2.0).sub(1.0);
-  const perturb = vec3(
+
+  // Lapisan 1: tetesan diam (tidak digulir) dengan ambang hapus per-tetesan di kanal Alpha.
+  const tx = texture(tex, p.zy);
+  const ty = texture(tex, p.xz);
+  const tz = texture(tex, p.xy);
+  const sx = tx.xy.mul(2.0).sub(1.0);
+  const sy = ty.xy.mul(2.0).sub(1.0);
+  const sz = tz.xy.mul(2.0).sub(1.0);
+  const dropHeight = tx.a.mul(wx).add(ty.a.mul(wy)).add(tz.a.mul(wz)).div(wSum);
+  const staticMask = smoothstep(playerDropsClear, playerDropsClear.add(0.18), dropHeight);
+  const staticPerturb = vec3(
     sy.x.mul(wy).add(sz.x.mul(wz)),
     sx.y.mul(wx).add(sz.y.mul(wz)),
     sx.x.mul(wx).add(sy.y.mul(wy)),
-  ).div(wSum).mul(playerDropsStrength).mul(strengthScale);
+  ).mul(staticMask).mul(0.85);
+
+  // Lapisan 2: tetesan stick-slip & jejak air searah aliran udara (-Z di atap/samping, +Y di kaca).
+  const flowX = slidingTrailPlane(vec2(p.y, p.z.negate()), playerDropsTime, playerDropsSpeed);
+  const flowY = slidingTrailPlane(vec2(p.x, p.z.negate()), playerDropsTime, playerDropsSpeed);
+  const flowZ = slidingTrailPlane(vec2(p.x, p.y), playerDropsTime, playerDropsSpeed);
+  const trailPerturb = vec3(
+    flowY.x.mul(wy).add(flowZ.x.mul(wz)),
+    flowX.x.mul(wx).add(flowZ.y.mul(wz)),
+    flowX.y.negate().mul(wx).add(flowY.y.negate().mul(wy)),
+  ).mul(0.75);
+
+  const perturb = staticPerturb.add(trailPerturb).div(wSum).mul(playerDropsStrength).mul(strengthScale);
   return transformNormalToView(n.normalize().add(perturb).normalize());
 }
 
