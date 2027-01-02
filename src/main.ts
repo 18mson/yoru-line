@@ -38,6 +38,7 @@ const loading = new LoadingScreen();
 async function main(): Promise<void> {
   const devMode = new URLSearchParams(location.search).get('dev') === '1';
   $('dev').hidden = !devMode;
+  document.body.dataset.preset = uiStore.getState().preset;
   loading.set(0.04, 'Menyiapkan renderer…');
   await waitForNextPaint();
   const { renderer, mode, backend } = await createRenderer(location.search, uiStore.getState().preset);
@@ -51,15 +52,19 @@ async function main(): Promise<void> {
   const activeReflMode = (): ReflectionMode => (uiStore.getState().preset === 'high' ? 'mirror' : 'analytic');
   const world = buildSlice31World(renderer, true, true, activeReflMode());
   const { scene } = world;
+  const applyUiScale = (): void => {
+    const scale = Math.min(innerWidth / 1440, innerHeight / 810);
+    document.documentElement.style.setProperty('--ui-scale', String(scale));
+  };
   const applyPixelRatioAndSize = (): void => {
     renderer.setPixelRatio(computePixelRatio(uiStore.getState().preset, backend, devicePixelRatio));
     renderer.setSize(innerWidth, innerHeight);
     cam.aspect = innerWidth / innerHeight;
     cam.updateProjectionMatrix();
+    applyUiScale();
   };
   addEventListener('resize', applyPixelRatioAndSize);
   applyPixelRatioAndSize();
-  if (innerWidth < 600) ($('tune') as HTMLDetailsElement).open = ($('help') as HTMLDetailsElement).open = false;
 
   const rig = new PlayerRig(scene, world);
   const weather = new Weather37(scene, rig.car);
@@ -169,19 +174,31 @@ async function main(): Promise<void> {
   let sessionBest = loadRecordBoard().best;
   fx.setBestScore(sessionBest);
 
-  const setHomePanels = (open: boolean): void => {
-    for (const id of ['panels', 'help']) $(id).classList.toggle('home-open', open);
-    ($('tune') as HTMLDetailsElement).open = open;
+  const resultBtns = [$<HTMLButtonElement>('runAgain'), $<HTMLButtonElement>('runHome')];
+  let resultFocus = 0;
+  const clearResultFocus = (): void => {
+    for (const btn of resultBtns) fx.setMenuFocus(btn, false);
+  };
+  const moveResultFocus = (direction: number): void => {
+    if (screen !== 'result' || fx.isMenuSelecting) return;
+    const next = (resultFocus + direction + resultBtns.length) % resultBtns.length;
+    if (next === resultFocus) return;
+    fx.setMenuFocus(resultBtns[resultFocus], false);
+    resultFocus = next;
+    fx.setMenuFocus(resultBtns[resultFocus], true);
+    fx.menuMoveSound();
   };
 
   const showMenu = (): void => {
     if (screen !== 'boot' && screen !== 'result') return;
     screen = 'menu';
     document.body.dataset.screen = 'menu';
+    clearResultFocus();
+    physics.setFreeze(false);
+    physics.setAttract(true);
     physics.reset();
     collisionFx.reset(cam.position);
     hud.reset();
-    setHomePanels(false);
     sessionBest = loadRecordBoard().best;
     fx.setBestScore(sessionBest);
     menu.show();
@@ -189,8 +206,10 @@ async function main(): Promise<void> {
 
   const beginCountdown = (): void => {
     if (screen === 'boot' || screen === 'countdown' || screen === 'playing') return;
-    setHomePanels(false);
+    clearResultFocus();
     menu.hide();
+    physics.setAttract(false);
+    physics.setFreeze(false);
     physics.reset();
     collisionFx.reset(cam.position);
     hud.reset();
@@ -205,23 +224,31 @@ async function main(): Promise<void> {
 
   const restartFromResult = (): void => {
     if (screen !== 'result' || fx.isMenuSelecting) return;
-    fx.selectMenuButton($('runAgain'), () => beginCountdown());
+    fx.selectMenuButton(resultBtns[0], () => beginCountdown());
   };
 
   const goHomeFromResult = (): void => {
     if (screen !== 'result' || fx.isMenuSelecting) return;
-    fx.selectMenuButton($('runHome'), () => {
+    fx.selectMenuButton(resultBtns[1], () => {
       if (screen !== 'result') return;
       screen = 'menu';
       document.body.dataset.screen = 'menu';
+      clearResultFocus();
       hud.reset();
+      physics.setFreeze(false);
+      physics.setAttract(true);
       physics.reset();
       collisionFx.reset(cam.position);
-      setHomePanels(false);
       sessionBest = loadRecordBoard().best;
       fx.setBestScore(sessionBest);
       menu.show();
     });
+  };
+
+  const confirmResultFocus = (): void => {
+    if (screen !== 'result' || fx.isMenuSelecting) return;
+    if (resultFocus === 0) restartFromResult();
+    else goHomeFromResult();
   };
 
   const quickRestart = (): void => {
@@ -234,6 +261,7 @@ async function main(): Promise<void> {
     if (screen !== 'playing') return;
     screen = 'result';
     document.body.dataset.screen = 'result';
+    physics.setFreeze(true);
     const run = physics.run;
     const score = Math.floor(run.score);
     const grade = rankForScore(score);
@@ -259,6 +287,8 @@ async function main(): Promise<void> {
       recordDelta: added.delta,
     };
     hud.showResult(data);
+    resultFocus = 0;
+    fx.setMenuFocus(resultBtns[0], true);
   };
 
   let hud!: RunHud;
@@ -266,7 +296,14 @@ async function main(): Promise<void> {
   hud = new RunHud(fx, restartFromResult, goHomeFromResult);
   menu = new MenuScreen(fx, {
     onStart: () => beginCountdown(),
-    onSettings: (open) => setHomePanels(open),
+  });
+  resultBtns.forEach((btn, i) => {
+    btn.addEventListener('pointerenter', () => {
+      if (screen !== 'result' || fx.isMenuSelecting || i === resultFocus) return;
+      fx.setMenuFocus(resultBtns[resultFocus], false);
+      resultFocus = i;
+      fx.setMenuFocus(btn, true);
+    });
   });
   collisionFx.onImpact = (kind, impactKmh) => {
     if (screen === 'playing') fx.triggerCollision(kind, impactKmh);
@@ -340,6 +377,7 @@ async function main(): Promise<void> {
       world.setExpStreak(s.expCamStreak, s.expStreakLen, s.expStreakInt);
     }
     if (s.preset !== prevState.preset) {
+      document.body.dataset.preset = s.preset;
       world.setReflectionMode(activeReflMode());
       applyPixelRatioAndSize();
       physics.setSlowmo(s.preset !== 'low');
@@ -372,23 +410,41 @@ async function main(): Promise<void> {
   };
   input.onDebug = () => uiStore.getState().toggleDebug();
   input.onHideUi = () => {
-    const ids = ['help', 'panels'];
-    for (const id of ids) $(id).style.display = $(id).style.display ? '' : 'none';
+    const el = $('panels');
+    el.style.display = el.style.display === 'none' ? '' : 'none';
+  };
+  input.onToggleSound = () => {
+    const wasEnabled = uiStore.getState().soundEnabled;
+    uiStore.getState().toggleSound();
+    if (!wasEnabled) collisionFx.audio.unlock();
   };
   input.onConfirm = () => {
     if (screen === 'menu') menu.confirm();
-    else if (screen === 'result') fx.skipResult();
+    else if (screen === 'result') {
+      if (!fx.isResultDone) fx.skipResult();
+      else confirmResultFocus();
+    }
   };
   input.onBack = () => {
     if (screen === 'menu') menu.back();
+    else if (screen === 'result') goHomeFromResult();
   };
   input.onNav = (d) => {
     if (screen === 'menu') menu.move(d);
+    else if (screen === 'result') moveResultFocus(d);
+  };
+  input.onNavX = (d) => {
+    if (screen === 'menu') menu.moveX(d);
+    else if (screen === 'result') moveResultFocus(d);
+  };
+  input.onReplay = () => {
+    if (screen === 'result') restartFromResult();
   };
 
   const trafficSpraySources: TrafficSpraySource[] = [];
   renderer.info.autoReset = false;
   let last = performance.now();
+  let sceneTime = 0;
 
   function frame(now: number): void {
     requestAnimationFrame(frame);
@@ -396,6 +452,9 @@ async function main(): Promise<void> {
     const rawDt = now - last;
     const el = Math.min(0.05, rawDt / 1000);
     last = now;
+    input.poll(now);
+    const sceneDt = screen === 'result' ? 0 : el;
+    sceneTime += sceneDt;
     const inp = screen === 'playing' ? input.read() : ZERO_INPUT;
     physics.setInput(inp);
     const hornOn = screen === 'playing' && !physics.run.crashed && input.hornDown();
@@ -408,12 +467,12 @@ async function main(): Promise<void> {
     const renderMs = performance.timeOrigin + now;
     const { x, z, psi, originX, originZ } = physics.poseAt(renderMs);
     const meshStart = performance.now();
-    const t = now * 0.001;
+    const t = sceneTime;
     world.setWorldOrigin(originX, originZ);
     const carProj = world.projectSpline(x, z);
     const carSample = carProj ? carProj.sample : null;
     const roadY = carSample ? carSample.y : 0;
-    rig.applyPose({ x, z, psi, roadY, dt: el, state: S });
+    rig.applyPose({ x, z, psi, roadY, dt: sceneDt, state: S });
 
     const camState = uiStore.getState();
     playerDropsStrength.value = playerDropletStrength(Math.hypot(S.u, S.v), world.getTunnelBlend(), camState.playerDrops);
@@ -455,7 +514,7 @@ async function main(): Promise<void> {
       lastGear = S.gear;
     }
     lastRpm = S.rpm;
-    const feedback = collisionFx.update(el, {
+    const feedback = collisionFx.update(sceneDt, {
       rpm: S.rpm,
       throttle: physics.run.crashed ? 0 : inp.thr,
       brake: physics.run.crashed ? 0 : inp.brk,
@@ -473,7 +532,7 @@ async function main(): Promise<void> {
       psi,
       roadY,
       speedMs: Math.abs(S.u),
-      dt: el,
+      dt: sceneDt,
       timeSec: t,
       sideInput: input.sideView(),
       state: camState,
@@ -491,11 +550,11 @@ async function main(): Promise<void> {
       if (c.wrecked) wreckedCount++;
       brokenNpcLamps += brokenLampCount(c.lampBroken);
     }
-    world.updateLoop(z, x, el, S.u, t, camX, camZ);
-    rig.updateDynamicShadow(el, x, roadY, z, psi);
+    world.updateLoop(z, x, sceneDt, S.u, t, camX, camZ);
+    rig.updateDynamicShadow(sceneDt, x, roadY, z, psi);
     world.updateLampStreaks(cam.position);
     world.updateLampHalos(cam.position);
-    const mirrorSide = world.updatePlayerMirror(x, z, psi, -S.pitch * 0.004, S.roll * 0.005, camX, camZ, el);
+    const mirrorSide = world.updatePlayerMirror(x, z, psi, -S.pitch * 0.004, S.roll * 0.005, camX, camZ, sceneDt);
     // PointLight pantulan belakang (z=-1.90, y=0.62) memantul spekular di aspal basah tepat di bawah roda belakang
     // saat POV samping, terpisah dari streak cermin (z=-1.84). Redupkan keduanya saat POV samping agar hanya 1 refleksi.
     rig.setRearBounceIntensity(rearInt * mirrorSide.farKeep);
@@ -531,7 +590,7 @@ async function main(): Promise<void> {
     weather.setRainEnabled(flags.rainOn);
     world.getTrafficSpraySources(trafficSpraySources);
     weather.update({
-      dt: el,
+      dt: sceneDt,
       timeSec: t,
       speed: S.u,
       yaw: psi,
@@ -542,9 +601,9 @@ async function main(): Promise<void> {
       lights: world.getStreetLights(),
       groundHeight: splashGroundHeight,
     });
-    collisionFx.sparks.update(el, cam.position);
-    collisionFx.debris.update(el, cam.position, cam.quaternion);
-    frameRenderer.renderFrame(flags, S.u);
+    collisionFx.sparks.update(sceneDt, cam.position);
+    collisionFx.debris.update(sceneDt, cam.position, cam.quaternion);
+    frameRenderer.renderFrame(flags, screen === 'result' ? 0 : S.u);
 
     const nowEnd = performance.now();
     debug.tick(rawDt, nowEnd - cpuStart, {

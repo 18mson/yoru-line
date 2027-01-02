@@ -76,7 +76,11 @@ export type ToWorker =
   /** Fase 6.6: lampu NPC pecah per sudut & decal goresan saat benturan. */
   | { type: 'collisionDamage'; enabled: boolean }
   /** Fase 6.2: slow-motion crash 0,6 dtk; preset Low mematikannya. */
-  | { type: 'slowmo'; enabled: boolean };
+  | { type: 'slowmo'; enabled: boolean }
+  /** Latar Home: mobil melaju pelan otomatis tanpa mencatat run/tabrakan. */
+  | { type: 'attract'; enabled: boolean }
+  /** Latar Hasil: bekukan simulasi pada pose terakhir. */
+  | { type: 'freeze'; frozen: boolean };
 
 export type FromWorker = {
   type: 'snapshot';

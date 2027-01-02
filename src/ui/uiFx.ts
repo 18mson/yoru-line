@@ -621,7 +621,8 @@ export class UiFx {
     if (multiplier !== this.comboMultiplier) {
       raised = this.comboMultiplier >= 0 && multiplier > this.comboMultiplier + 0.001;
       this.comboMultiplier = multiplier;
-      this.comboTextEl.textContent = `COMBO ${formatMultiplier(multiplier)}`;
+      const text = formatMultiplier(multiplier);
+      if (this.comboTextEl.textContent !== text) this.comboTextEl.textContent = text;
     }
     if (active && !this.comboActive) {
       this.comboActive = true;
@@ -926,16 +927,21 @@ export class UiFx {
     }
   }
 
+  private resultReason(d: ResultData): string {
+    const kmh = Math.round(Math.max(0, d.impactKmh));
+    return kmh > 0 ? `Tabrakan ${kmh} km/jam` : 'Tabrakan';
+  }
+
   private writeResultRow(i: number, d: ResultData, p: number): void {
     const el = this.resRowValueEls[i];
     let text: string;
     switch (i) {
       case 0: text = formatDistanceKm(this.resultRowCount(0, d, p)); break;
       case 1: text = `${Math.round(this.resultRowCount(1, d, p))} km/jam`; break;
-      case 2: text = `${Math.round(this.resultRowCount(2, d, p))}×`; break;
+      case 2: text = `${Math.round(this.resultRowCount(2, d, p))}`; break;
       case 3: text = d.closestNearMissCm === null ? '—' : `${Math.round(this.resultRowCount(3, d, p))} cm`; break;
       case 4: text = formatMultiplier(this.resultRowCount(4, d, p)); break;
-      default: text = 'TABRAKAN'; break;
+      default: text = this.resultReason(d); break;
     }
     if (el.textContent !== text) el.textContent = text;
   }
@@ -946,10 +952,10 @@ export class UiFx {
     switch (i) {
       case 0: text = formatDistanceKm(d.distanceM / 1000); break;
       case 1: text = `${Math.round(d.peakSpeedKmh)} km/jam`; break;
-      case 2: text = `${d.nearMisses}×`; break;
+      case 2: text = `${d.nearMisses}`; break;
       case 3: text = d.closestNearMissCm === null ? '—' : `${d.closestNearMissCm} cm`; break;
       case 4: text = formatMultiplier(d.peakMultiplier); break;
-      default: text = 'TABRAKAN'; break;
+      default: text = this.resultReason(d); break;
     }
     if (el.textContent !== text) el.textContent = text;
   }
@@ -981,9 +987,10 @@ export class UiFx {
     this.runEndEl.hidden = false;
 
     this.runEndWhyEl.textContent = `Tabrakan keras ${Math.round(data.impactKmh)} km/jam`;
+    if (this.resRowValueEls[5]) this.resRowValueEls[5].textContent = this.resultReason(data);
     this.endGradeEl.textContent = data.grade;
     this.newRecordEl.hidden = true;
-    this.recordDeltaEl.textContent = `+${fmtInt(data.recordDelta)}`;
+    this.recordDeltaEl.textContent = fmtInt(data.recordDelta);
     this.skipHintEl.style.opacity = '1';
 
     if (this.reduced) {

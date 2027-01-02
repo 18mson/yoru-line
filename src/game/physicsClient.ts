@@ -23,6 +23,7 @@ export class PhysicsClient {
   private readonly latestTraffic: TrafficCar[] = [];
   private readonly renderTraffic: TrafficCar[] = [];
   private trafficTimeMs = 0;
+  private frozen = false;
   steps = 0;
   private worker = new Worker(new URL('../physics/worker.ts', import.meta.url), { type: 'module' });
 
@@ -50,7 +51,7 @@ export class PhysicsClient {
 
   /** State traffic pada waktu render, diekstrapolasi linear dari state fisika terakhir. */
   trafficAt(renderMs: number): readonly TrafficCar[] {
-    const dt = Math.min(MAX_EXTRAPOLATE, Math.max(0, (renderMs - this.trafficTimeMs) / 1000));
+    const dt = this.frozen ? 0 : Math.min(MAX_EXTRAPOLATE, Math.max(0, (renderMs - this.trafficTimeMs) / 1000));
     extrapolateTrafficCars(this.latestTraffic, this.renderTraffic, dt);
     return this.renderTraffic;
   }
@@ -86,5 +87,12 @@ export class PhysicsClient {
   }
   setSlowmo(enabled: boolean): void {
     this.post({ type: 'slowmo', enabled });
+  }
+  setAttract(enabled: boolean): void {
+    this.post({ type: 'attract', enabled });
+  }
+  setFreeze(frozen: boolean): void {
+    this.frozen = frozen;
+    this.post({ type: 'freeze', frozen });
   }
 }

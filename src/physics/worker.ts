@@ -1,4 +1,4 @@
-import { PHYSICS_DT, Simulation } from './sim';
+import { PHYSICS_DT, SNAP, Simulation } from './sim';
 import { SLICE_START, collideSlice500, emptyWallContact } from '../road/slice500';
 import { CHUNK_LEN, RoadSpline, collideSpline } from '../road/spline';
 import { routeSectorAtS, routeSectorSpanAtS, type RouteSectorSpan } from '../road/route';
@@ -75,6 +75,8 @@ let trafficOpp: number = TRAFFIC_CONFIG.defaultOppDir;
 let npcPassThrough = false;
 let npcWreck = true;
 let collisionDamage = true;
+let attractEnabled = false;
+let frozen = false;
 
 // Sektor traffic: rute tetap memakai tabel eksplisit; generator acak ?dev=1 memakai
 // siklus sementara lama agar kepadatan sektor tetap terdefinisi saat menguji seed.
@@ -148,7 +150,7 @@ const sim = new Simulation(SLICE_START, (S) => {
   currentPlayerS = playerS;
 
   wallEventTimer = Math.max(0, wallEventTimer - PHYSICS_DT);
-  if (wallContact.hit) {
+  if (wallContact.hit && !attractEnabled) {
     const kind = collisionKindFor(wallContact.impactKmh);
     if (wallEventTimer <= 0) {
       wallEventTimer = kind === 'scrape' ? SCRAPE_EVENT_INTERVAL_S : IMPACT_EVENT_INTERVAL_S;
@@ -190,7 +192,8 @@ const sim = new Simulation(SLICE_START, (S) => {
   // Tabrakan fisik tetap dihitung walau run sudah berakhir, supaya mobil yang masih
   // meluncur tidak menembus NPC. Status run hanya dicatat sampai crash pertama.
   // Mode tembus NPC melewati seluruh respons tabrakan & pencatatan kontak.
-  if (!npcPassThrough) {
+  // Mode attract (latar Home) tidak mencatat kontak/tabrakan agar mobil tetap melaju pelan.
+  if (!npcPassThrough && !attractEnabled) {
     const res = collideTraffic(S, trafficMgr.cars, {
       playerS,
       spline: roadEnabled ? spline : undefined,
@@ -225,9 +228,11 @@ const sim = new Simulation(SLICE_START, (S) => {
       );
     }
   }
-  tracker.update(PHYSICS_DT, S, trafficMgr.cars, {
-    spline: roadEnabled ? spline : undefined,
-  });
+  if (!attractEnabled) {
+    tracker.update(PHYSICS_DT, S, trafficMgr.cars, {
+      spline: roadEnabled ? spline : undefined,
+    });
+  }
 });
 let last = performance.now();
 
@@ -309,35 +314,74 @@ ctx.onmessage = (e) => {
   } else if (m.type === 'slowmo') {
     slowmoEnabled = m.enabled;
     if (!slowmoEnabled) slowmoRemaining = 0;
+  } else if (m.type === 'attract') {
+    attractEnabled = m.enabled;
+    if (attractEnabled) {
+      sim.input = { thr: 0, brk: 0, steer: 0, hand: 0 };
+    }
+  } else if (m.type === 'freeze') {
+    frozen = m.frozen;
   }
 };
+
+const clampUnit = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
+
+/** Setir otomatis pelan untuk latar Home: jaga lajur & kecepatan rendah. */
+function attractInput(): { thr: number; brk: number; steer: number; hand: number } {
+  if (!roadEnabled) return { thr: 0.18, brk: 0, steer: 0, hand: 0 };
+  const S = sim.state;
+  while (hintS + 750 > spline.totalLength) spline.appendChunk();
+  const proj = spline.project(S.x, S.z, hintS);
+  const lookS = Math.min(proj.s + 14 + Math.abs(S.u) * 0.8, spline.totalLength - 1);
+  const target = spline.sampleAt(lookS);
+  const dTarget = SLICE_START.x;
+  const tx = target.x + target.nx * dTarget;
+  const tz = target.z + target.nz * dTarget;
+  const desired = Math.atan2(tx - S.x, tz - S.z);
+  let err = desired - S.psi;
+  while (err > Math.PI) err -= Math.PI * 2;
+  while (err < -Math.PI) err += Math.PI * 2;
+  const steer = clampUnit(err * 1.8, -0.75, 0.75);
+  const speed = 10.5;
+  const thr = S.u < speed ? 0.2 : 0;
+  const brk = S.u > speed + 4 ? 0.08 : 0;
+  return { thr, brk, steer, hand: 0 };
+}
 
 // Jam sendiri di worker: fisika tetap jalan walau thread utama sibuk merender.
 setInterval(() => {
   const now = performance.now();
   const realDt = Math.max(0, (now - last) / 1000);
   last = now;
-  hitstopCooldown = Math.max(0, hitstopCooldown - realDt);
-  let rawDt = realDt;
-  if (hitstopRemaining > 0) {
-    const used = Math.min(hitstopRemaining, rawDt);
-    hitstopRemaining -= used;
-    rawDt -= used;
-    if (hitstopRemaining > 1e-6) rawDt = 0;
-  }
-  if (tracker.crashed) sim.input = { ...CRASH_INPUT };
-  if (rawDt > 0) {
-    const slowmo = slowmoRemaining > 0;
-    if (slowmo) slowmoRemaining = Math.max(0, slowmoRemaining - rawDt);
-    sim.advance(rawDt * (slowmo ? SLOWMO_SCALE : 1));
-  }
-  if (roadEnabled && Math.hypot(sim.state.x, sim.state.z) > ORIGIN_THRESHOLD) {
-    const dx = Math.round(sim.state.x);
-    const dz = Math.round(sim.state.z);
-    sim.shiftOrigin(dx, dz);
-    spline.shiftOrigin(dx, dz);
+  if (!frozen) {
+    hitstopCooldown = Math.max(0, hitstopCooldown - realDt);
+    let rawDt = realDt;
+    if (hitstopRemaining > 0) {
+      const used = Math.min(hitstopRemaining, rawDt);
+      hitstopRemaining -= used;
+      rawDt -= used;
+      if (hitstopRemaining > 1e-6) rawDt = 0;
+    }
+    if (attractEnabled) sim.input = attractInput();
+    else if (tracker.crashed) sim.input = { ...CRASH_INPUT };
+    if (rawDt > 0) {
+      const slowmo = slowmoRemaining > 0;
+      if (slowmo) slowmoRemaining = Math.max(0, slowmoRemaining - rawDt);
+      sim.advance(rawDt * (slowmo ? SLOWMO_SCALE : 1));
+    }
+    if (roadEnabled && Math.hypot(sim.state.x, sim.state.z) > ORIGIN_THRESHOLD) {
+      const dx = Math.round(sim.state.x);
+      const dz = Math.round(sim.state.z);
+      sim.shiftOrigin(dx, dz);
+      spline.shiftOrigin(dx, dz);
+    }
   }
   const data = sim.snapshot(performance.timeOrigin + now);
+  if (frozen) {
+    data[SNAP.vx] = 0;
+    data[SNAP.vz] = 0;
+    data[SNAP.r] = 0;
+  }
   const traffic = packTrafficCars(trafficMgr.cars);
   const span = sectorSpanAtS(currentPlayerS);
   const msg: FromWorker = {
