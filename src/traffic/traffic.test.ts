@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MANIFEST } from '../assets/manifest.data';
 import { OUTER_BARRIER_X } from '../road/slice500';
+import { BLINKER_PERIOD_S, BLINKER_TIME_S, blinkerOnAt } from './blinker';
 import { obbOverlap, trafficObb } from './collision';
 import {
   TRAFFIC_MODEL_IDS, TRAFFIC_PACK_STRIDE, TRAFFIC_ZONE, TrafficManager, WRECK_BRAKE_DECEL,
@@ -77,15 +78,94 @@ describe('TrafficManager (Langkah 5.1)', () => {
     expect(follower.blinker).not.toBe(0);
     expect(follower.targetLane).toBe(1);
     expect(follower.d).toBeCloseTo(laneCenterD(1, 0), 6);
+    expect(follower.blinkerTimer).toBeCloseTo(BLINKER_TIME_S - 0.05, 6);
+    expect(BLINKER_TIME_S).toBeGreaterThanOrEqual(1.0);
 
-    // Setelah > 1.1 detik sein menyala (30 * 0.05 = 1.5 detik), baru mulai bergeser ke lajur 1
-    for (let k = 0; k < 30; k++) tm.update(0.05, 0, laneCenterD(1, 2), 20);
+    // Selama fase sein (26 langkah lagi = total 1,35 dtk) mobil belum bergeser sama sekali.
+    for (let k = 0; k < 26; k++) {
+      tm.update(0.05, 0, laneCenterD(1, 2), 20);
+      expect(follower.d).toBeCloseTo(laneCenterD(1, 0), 6);
+      expect(follower.blinker).not.toBe(0);
+    }
+
+    // Setelah sein selesai (1,4 dtk), baru mulai bergeser; sein tetap menyala selama pindah.
+    for (let k = 0; k < 10; k++) {
+      tm.update(0.05, 0, laneCenterD(1, 2), 20);
+      expect(follower.blinker).not.toBe(0);
+    }
     expect(follower.d).toBeGreaterThan(laneCenterD(1, 0) + 0.5);
 
-    // Setelah selesai pindah lajur, sein mati
+    // Setelah selesai pindah lajur baru sein mati
     for (let k = 0; k < 40; k++) tm.update(0.05, 0, laneCenterD(1, 2), 20);
     expect(follower.lane).toBe(1);
     expect(follower.blinker).toBe(0);
+  });
+
+  it('sein NPC berkedip minimal 2 kali sebelum bergeser untuk semua fase waktu', () => {
+    // 2 kedip penuh butuh 4/3 dtk; BLINKER_TIME_S = 1,4 dtk aman di fase global mana pun.
+    expect(BLINKER_TIME_S).toBeGreaterThanOrEqual(BLINKER_PERIOD_S * 2);
+    for (let phase = 0; phase < BLINKER_PERIOD_S; phase += BLINKER_PERIOD_S / 12) {
+      let flashes = 0;
+      let prev = false;
+      for (let t = 0; t < BLINKER_TIME_S - 1e-9; t += 1 / 240) {
+        const on = blinkerOnAt(phase + t);
+        if (on && !prev) flashes++;
+        prev = on;
+      }
+      expect(flashes).toBeGreaterThanOrEqual(2);
+    }
+
+    // Simulasi nyata: hitung tepi naik sein selama fase sein sebelum d mulai bergeser.
+    const tm = new TrafficManager({ seed: 1, sameDirCount: 1, oppDirCount: 0 }, 0);
+    const c = tm.cars[0];
+    c.lane = 1; c.targetLane = 1; c.d = laneCenterD(1, 1); c.fromD = c.d; c.toD = c.d;
+    c.s = 100; c.v = 25; c.targetSpeed = 25;
+    const playerS = 160;
+    const playerD = laneCenterD(1, 1);
+    const dt = 1 / 120;
+    let signalStart = -1;
+    let moveStart = -1;
+    let flashes = 0;
+    let prevOn = false;
+    for (let step = 0; step < 600 && moveStart < 0; step++) {
+      tm.update(dt, playerS, playerD, 0);
+      const t = step * dt;
+      if (signalStart < 0 && c.blinker !== 0) signalStart = t;
+      if (signalStart >= 0 && moveStart < 0) {
+        const on = c.blinker !== 0 && blinkerOnAt(t);
+        if (on && !prevOn) flashes++;
+        prevOn = on;
+      }
+      if (Math.abs(c.d - laneCenterD(1, 1)) > 1e-4) moveStart = t;
+    }
+    expect(signalStart).toBeGreaterThanOrEqual(0);
+    expect(moveStart).toBeGreaterThanOrEqual(0);
+    expect(moveStart - signalStart).toBeGreaterThanOrEqual(1.0);
+    expect(flashes).toBeGreaterThanOrEqual(2);
+  });
+
+  it('celah lajur tujuan diperiksa ulang tepat sebelum bergeser; batal jika tertutup', () => {
+    const tm = new TrafficManager({ seed: 2, sameDirCount: 1, oppDirCount: 0 }, 0);
+    const c = tm.cars[0];
+    c.lane = 0; c.targetLane = 1;
+    c.d = laneCenterD(1, 0); c.fromD = c.d; c.toD = laneCenterD(1, 1);
+    c.blinker = 1; c.blinkerTimer = 0.05; c.laneChangeProgress = 0;
+    c.s = 100; c.v = 25; c.targetSpeed = 25;
+    const playerS = 130;
+    // Awalnya pemain di lajur 0 (bukan tujuan), lalu masuk ke lajur tujuan tepat sebelum bergeser.
+    tm.update(0.05, playerS, laneCenterD(1, 0), 0);
+    const playerD = laneCenterD(1, 1);
+    expect(c.blinkerTimer).toBe(0);
+    expect(c.blinker).toBe(1);
+    expect(c.d).toBeCloseTo(laneCenterD(1, 0), 9);
+
+    // Pada langkah pertama yang akan menggeser, pemain menghalangi lajur tujuan → batal total.
+    tm.update(0.05, playerS, playerD, 0);
+    expect(c.targetLane).toBe(0);
+    expect(c.lane).toBe(0);
+    expect(c.blinker).toBe(0);
+    expect(c.laneChangeProgress).toBe(0);
+    expect(c.d).toBeCloseTo(laneCenterD(1, 0), 9);
   });
 
   it('skenario pemain diam (0 km/jam): NPC searah lebih cepat spawn dari belakang di luar pandangan & tanpa tumpang tindih', () => {

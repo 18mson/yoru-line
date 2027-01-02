@@ -1,6 +1,7 @@
 import { MANIFEST, type AssetId } from '../assets/manifest.data';
 import { clamp } from '../physics/car';
 import { HIGHWAY, OUTER_BARRIER_X, leftLaneCenterX, rightLaneCenterX } from '../road/slice500';
+import { BLINKER_TIME_S } from './blinker';
 import { MAX_NPC_DENTS, emptyDent, writeDent, type Dent } from './dentDamage';
 import {
   TRAFFIC_CONFIG,
@@ -27,7 +28,6 @@ const FOLLOW_EMERGENCY_DECEL = 12.5;
 const PLAYER_LAT_MARGIN = 0.45;
 const PLAYER_LATERAL_HORIZON_S = 0.9;
 const PLAYER_LONG_HORIZON_S = 3.0;
-const BLINKER_TIME_S = 1.1;
 const LANE_CHANGE_TIME_S = 1.6;
 /** Mundur menjauh saat terhalang pemain yang berhenti. */
 const REVERSE_TRIGGER_GAP = 5.0;
@@ -1148,6 +1148,18 @@ export class TrafficManager {
     return true;
   }
 
+  /** Batalkan pindah lajur (sein mati) karena lajur tujuan tidak lagi aman. */
+  private cancelLaneChange(c: TrafficCar, ai: CarAiState): void {
+    c.d = laneCenterD(c.dir, c.lane);
+    c.targetLane = c.lane;
+    c.blinker = 0;
+    c.blinkerTimer = 0;
+    c.laneChangeProgress = 0;
+    c.fromD = c.d;
+    c.toD = c.d;
+    ai.laneChangeCooldown = 1.2;
+  }
+
   /** Langkah lateral ke `nextD` akan menyerempet mobil lain yang berdekatan longitudinal? */
   private lateralStepBlocked(c: TrafficCar, carIdx: number, nextD: number): boolean {
     for (let j = 0; j < this.cars.length; j++) {
@@ -1348,21 +1360,20 @@ export class TrafficManager {
         }
       }
 
-      // 5. Eksekusi fase sein -> geser lateral halus (batal jika lajur tujuan terhalang saat sein)
+      // 5. Eksekusi fase sein -> geser lateral halus (batal jika lajur tujuan terhalang saat sein,
+      // dan celah diperiksa ulang tepat sebelum mulai bergeser)
       if (c.lane !== c.targetLane) {
         if (c.blinkerTimer > 0) {
           if (!this.isLaneClearFor(c, i, c.targetLane, playerS, playerD, playerDfut, playerV)) {
-            c.d = laneCenterD(c.dir, c.lane);
-            c.targetLane = c.lane;
-            c.blinker = 0;
-            c.blinkerTimer = 0;
-            c.laneChangeProgress = 0;
-            c.fromD = c.d;
-            c.toD = c.d;
-            ai.laneChangeCooldown = 1.2;
+            this.cancelLaneChange(c, ai);
           } else {
             c.blinkerTimer = Math.max(0, c.blinkerTimer - stepDt);
           }
+        } else if (
+          c.laneChangeProgress === 0
+          && !this.isLaneClearFor(c, i, c.targetLane, playerS, playerD, playerDfut, playerV)
+        ) {
+          this.cancelLaneChange(c, ai);
         } else {
           const nextProgress = Math.min(1, c.laneChangeProgress + stepDt / LANE_CHANGE_TIME_S);
           const smooth = nextProgress * nextProgress * (3 - 2 * nextProgress);

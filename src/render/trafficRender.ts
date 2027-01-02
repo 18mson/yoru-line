@@ -13,6 +13,7 @@ import {
   LAMP_FRONT_LEFT, LAMP_FRONT_RIGHT, LAMP_REAR_LEFT, LAMP_REAR_RIGHT, lampWorks, workingFrontLamps,
 } from '../traffic/lampDamage';
 import { MAX_NPC_DENTS } from '../traffic/dentDamage';
+import { blinkerOnAt } from '../traffic/blinker';
 import { createContactShadowMesh } from './contactShadow';
 import { CONTACT_SHADOW_RENDER_ORDER } from './contactShadowMath';
 import { NPC_LAMPS, upgradeCarMaterials } from './carMaterials';
@@ -170,7 +171,8 @@ export class TrafficRenderer {
     this.brakeMesh.frustumCulled = false;
     this.brakeMesh.count = 0;
 
-    const blGeo = new THREE.BoxGeometry(0.14, 0.065, 0.035);
+    // Sedikit lebih besar & menonjol keluar dari bodi belakang agar sein terbaca sebelum NPC bergeser.
+    const blGeo = new THREE.BoxGeometry(0.17, 0.085, 0.055);
     // Fase 6.5: NPC wreck menyalakan hazard dua sisi (kiri+kanan sekaligus).
     this.blinkerMesh = new THREE.InstancedMesh(blGeo, this.blinkerMat, MAX_TRAFFIC * 2);
     this.blinkerMesh.frustumCulled = false;
@@ -413,7 +415,7 @@ export class TrafficRenderer {
     camZ: number,
     spline?: RoadSpline,
   ): void {
-    const blinkOn = Math.sin(timeSec * Math.PI * 3.0) > 0;
+    const blinkOn = blinkerOnAt(timeSec);
     const hazardOn = Math.sin(timeSec * Math.PI * 4.0) > 0;
 
     for (const model of this.models.values()) model.count = 0;
@@ -563,7 +565,8 @@ export class TrafficRenderer {
       } else if (c.blinker !== 0 && blinkOn) {
         if (rearLampWorks(c.lampBroken, c.blinker)) {
           const lx = c.blinker * (tl.x + 0.19);
-          this.setLocalInstance(this.blinkerMesh, blCount++, this.carMat, lx, tl.y, tl.z + 0.01);
+          // +Z = depan; geser ke -Z agar kotak sein menonjol di belakang bodi (bukan terkubur di bumper).
+          this.setLocalInstance(this.blinkerMesh, blCount++, this.carMat, lx, tl.y, tl.z - 0.03);
         }
       }
 
