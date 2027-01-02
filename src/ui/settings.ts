@@ -18,6 +18,8 @@ export interface PlayerSettings {
   cameraShake: boolean;
   soundEnabled: boolean;
   soundVolume: number;
+  auto: boolean;
+  autoConfigured: boolean;
   trafficSame: number;
   trafficOpp: number;
   manualOverrides: ManualOverrides;
@@ -33,6 +35,8 @@ export const DEFAULT_PLAYER_SETTINGS: PlayerSettings = {
   cameraShake: true,
   soundEnabled: true,
   soundVolume: 0.7,
+  auto: false,
+  autoConfigured: false,
   trafficSame: TRAFFIC_CONFIG.defaultSameDir,
   trafficOpp: TRAFFIC_CONFIG.defaultOppDir,
   manualOverrides: { motionBlur: false, bloom: false, rain: false },
@@ -65,6 +69,7 @@ export function parsePlayerSettings(raw: string | null): PlayerSettings {
   if (!isRecord(data)) return cloneDefaults();
   const manual = isRecord(data.manualOverrides) ? data.manualOverrides : {};
   const d = DEFAULT_PLAYER_SETTINGS;
+  const autoConfigured = data.autoConfigured === true;
   return {
     preset: parsePreset(data.preset),
     motionBlur: bool(data.motionBlur, d.motionBlur),
@@ -73,6 +78,8 @@ export function parsePlayerSettings(raw: string | null): PlayerSettings {
     cameraShake: bool(data.cameraShake, d.cameraShake),
     soundEnabled: bool(data.soundEnabled, d.soundEnabled),
     soundVolume: num(data.soundVolume, d.soundVolume, 0, 1),
+    auto: autoConfigured ? bool(data.auto, d.auto) : d.auto,
+    autoConfigured,
     trafficSame: Math.round(num(data.trafficSame, d.trafficSame, 0, TRAFFIC_CONFIG.maxSameDir)),
     trafficOpp: Math.round(num(data.trafficOpp, d.trafficOpp, 0, 16)),
     manualOverrides: {

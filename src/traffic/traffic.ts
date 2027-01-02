@@ -618,6 +618,8 @@ export class TrafficManager {
   sameDirCount: number;
   oppDirCount: number;
   /** Fase 6.5: aktifkan reaksi wreck (toggle UI). */
+  /** Mode tutorial: matikan spawn director acak, hanya pakai mobil skrip. */
+  scriptedOnly = false;
   wreckEnabled = true;
   readonly director: TrafficDirector;
   private readonly sectorAt: (s: number) => TrafficSector;
@@ -662,6 +664,33 @@ export class TrafficManager {
   /** Fase director saat ini di posisi pemain (ditentukan jarak sepanjang jalan). */
   currentPhase(playerS: number): DirectorPhase {
     return this.director.phaseAtS(playerS);
+  }
+
+  /** Bersihkan seluruh NPC (dipakai saat masuk/ganti langkah tutorial). */
+  clearCars(): void {
+    this.cars.length = 0;
+    this.pool.length = 0;
+    this.aiStates.clear();
+    this.nextId = 0;
+  }
+
+  /** Tempatkan NPC deterministik untuk skenario tutorial. */
+  setScriptedCars(
+    specs: readonly { s: number; lane: 0 | 1 | 2; speedKmh: number; braking?: boolean }[],
+  ): void {
+    this.clearCars();
+    for (const sp of specs) {
+      const id = this.nextId++;
+      const modelId = TRAFFIC_MODEL_IDS[id % TRAFFIC_MODEL_IDS.length];
+      const [w, , l] = MANIFEST[modelId].size;
+      const targetSpeed = Math.max(0, sp.speedKmh / 3.6);
+      const car = this.spawnInitialCar(id, modelId, 1, sp.lane, sp.s, targetSpeed, w * 0.5, l * 0.5);
+      if (sp.braking) {
+        car.v = targetSpeed + 2.8;
+        car.braking = true;
+      }
+      this.cars.push(car);
+    }
   }
 
   private rebuild(sameCount: number, oppCount: number, playerS: number): void {
@@ -1234,9 +1263,10 @@ export class TrafficManager {
       if (Math.abs(c.d - playerD) > HORN_LATERAL_M) continue;
       const ai = this.aiFor(c.id);
       if (ai.hornCooldown > 0 || ai.hornDelay > 0) continue;
-      if (isHornDeaf(c.id)) continue;
-      ai.hornDelay = HORN_REACTION_MIN_S
-        + this.rnd() * (HORN_REACTION_MAX_S - HORN_REACTION_MIN_S);
+      if (!this.scriptedOnly && isHornDeaf(c.id)) continue;
+      ai.hornDelay = this.scriptedOnly
+        ? 0.06
+        : HORN_REACTION_MIN_S + this.rnd() * (HORN_REACTION_MAX_S - HORN_REACTION_MIN_S);
     }
   }
 
@@ -1703,6 +1733,6 @@ export class TrafficManager {
       c.s += c.v * stepDt;
     }
     this.separateSameDirOverlaps();
-    this.updateSpawning(stepDt, playerS, playerV);
+    if (!this.scriptedOnly) this.updateSpawning(stepDt, playerS, playerV);
   }
 }

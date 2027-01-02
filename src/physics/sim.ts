@@ -49,6 +49,33 @@ export class Simulation {
     this.originZ = originZ;
   }
 
+  /** Pindahkan mobil secara deterministik tanpa interpolasi lompat (untuk retry tutorial). */
+  placeAt(x: number, z: number, psi: number, speedMs: number, gear: number): void {
+    const rw = this.spec.wheelRadius;
+    const w = speedMs / rw;
+    const s = this.state;
+    s.x = x;
+    s.z = z;
+    s.psi = psi;
+    s.u = speedMs;
+    s.v = 0;
+    s.r = 0;
+    s.steer = 0;
+    s.pitch = 0;
+    s.dp = 0;
+    s.roll = 0;
+    s.dr = 0;
+    s.w = [w, w, w, w];
+    s.gear = gear;
+    s.shiftTimer = 0;
+    s.shiftDir = 0;
+    s.shiftRamp = 1;
+    s.revCut = 0;
+    s.revTimer = 0;
+    this.prev = { x, z, psi };
+    this.acc = 0;
+  }
+
   shift(d: number): void { shift(this.state, d); }
 
   /**

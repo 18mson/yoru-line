@@ -38,7 +38,7 @@ a{color:var(--amber)}a:hover{color:#FFD6A6}
 /* ===================== STAGE (desain 1440x810, skala seragam) ===================== */
 #stage{position:fixed;left:50%;top:50%;width:1440px;height:810px;transform:translate(-50%,-50%) scale(var(--ui-scale,1));transform-origin:center center;overflow:hidden;pointer-events:none;z-index:20;font-family:var(--font-ui);font-variant-numeric:tabular-nums;text-shadow:0 1px 8px rgba(0,0,0,.8);color:var(--ink)}
 #stage > *{pointer-events:none}
-#menu:not([hidden]),#runEnd:not([hidden]),#settings:not([hidden]){pointer-events:auto}
+#menu:not([hidden]),#runEnd:not([hidden]),#settings:not([hidden]),#tutorialOverlay:not([hidden]) button{pointer-events:auto}
 
 /* ===================== MENU / HOME ===================== */
 #menu{position:absolute;inset:0;z-index:10;overflow:hidden;color:var(--ink)}
@@ -72,11 +72,11 @@ a{color:var(--amber)}a:hover{color:#FFD6A6}
 .glassBlur{backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
 body[data-preset="low"] .glassBlur{backdrop-filter:none;-webkit-backdrop-filter:none}
 .setPane{height:100%;overflow:hidden}
-.setRow{display:flex;justify-content:space-between;align-items:center;height:70px;border-bottom:1px solid rgba(255,255,255,.1);font-size:18px;gap:16px}
+.setRow{display:flex;justify-content:space-between;align-items:center;height:62px;border-bottom:1px solid rgba(255,255,255,.1);font-size:18px;gap:16px}
 .setRow .setName{font-weight:300;white-space:nowrap}
-.setValue{min-width:150px;height:44px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);font-size:16px;font-weight:400;color:var(--ink);white-space:pre;padding:0 10px;flex:0 0 auto}
+.setValue{min-width:150px;height:42px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);font-size:16px;font-weight:400;color:var(--ink);white-space:pre;padding:0 10px;flex:0 0 auto}
 .setValue.focus{border-color:var(--amber);background:rgba(255,185,104,.14);color:#FFD6A6}
-.setKeyRow{display:flex;justify-content:space-between;align-items:center;height:45px;border-bottom:1px solid rgba(255,255,255,.1);font-size:16px;gap:12px}
+.setKeyRow{display:flex;justify-content:space-between;align-items:center;height:38px;border-bottom:1px solid rgba(255,255,255,.1);font-size:15px;gap:12px}
 .setKeyRow .setName{font-weight:300;white-space:nowrap;color:var(--ink)}
 .keys{display:flex;gap:6px;align-items:center;flex:0 0 auto}
 kbd{font-family:inherit;font-size:13px;font-weight:500;line-height:1;padding:5px 9px;border:1px solid rgba(255,255,255,.2);border-radius:6px;background:rgba(255,255,255,.06);color:var(--ink);white-space:nowrap}
@@ -140,6 +140,12 @@ body[data-screen="boot"] #hudLayer,body[data-screen="menu"] #hudLayer,body[data-
 #spd{position:absolute;left:70px;top:118px;width:200px;height:110px;text-align:center;font-size:84px;line-height:1.2;font-weight:200;color:var(--ink);font-variant-numeric:tabular-nums}
 .tachoUnit{position:absolute;left:70px;top:214px;width:200px;height:20px;text-align:center;font-size:13px;letter-spacing:3px;line-height:1.1;color:var(--muted);white-space:nowrap}
 #gear{position:absolute;left:148px;top:254px;width:44px;height:50px;border:1px solid var(--amber);border-radius:8px;color:var(--amber);text-align:center;font-size:30px;font-weight:500;line-height:48px;transform-origin:center center;will-change:transform}
+#gear.reject{border-color:var(--red);color:var(--red);background:rgba(255,74,61,.18);box-shadow:0 0 14px rgba(255,74,61,.5)}
+#transMode{position:absolute;left:200px;top:269px;padding:2px 7px;border:1px solid rgba(255,255,255,.22);border-radius:5px;font-size:11px;font-weight:500;letter-spacing:1.4px;color:var(--muted);line-height:1.2}
+#transMode[data-mode="MT"]{border-color:var(--amber);color:var(--amber)}
+#shiftLight{position:absolute;left:156px;top:241px;width:28px;height:5px;border-radius:999px;background:rgba(255,255,255,.16);transition:background-color .08s,box-shadow .08s}
+#shiftLight.warn{background:var(--amber);box-shadow:0 0 10px rgba(255,185,104,.75)}
+#shiftLight.red{background:var(--red);box-shadow:0 0 12px rgba(255,74,61,.95)}
 .distLabel{position:absolute;left:40px;top:748px}
 #dist{position:absolute;left:40px;top:766px;font-size:24px;line-height:1.1;font-weight:300;color:var(--ink);white-space:nowrap}
 #peak{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -187,6 +193,53 @@ body[data-screen="boot"] #hudLayer,body[data-screen="menu"] #hudLayer,body[data-
 #runHome{width:280px}
 #runGarage:disabled{opacity:.4}
 #resultSkipHint{position:absolute;right:32px;bottom:18px;font-size:12px;letter-spacing:2px;color:rgba(243,241,236,.55);font-weight:500;will-change:opacity}
+
+/* ===================== TUTORIAL ===================== */
+#tutorialOverlay{position:absolute;inset:0;z-index:8;pointer-events:none;color:var(--ink)}
+#tutProgress{position:absolute;left:50%;top:28px;transform:translateX(-50%);display:flex;gap:8px;align-items:center}
+#tutProgress i{display:block;width:48px;height:3px;border-radius:2px;background:rgba(255,255,255,.18);transition:background-color .2s}
+#tutProgress i.active{background:var(--amber);box-shadow:0 0 8px rgba(255,185,104,.45)}
+#tutSkip{position:absolute;right:40px;top:22px;height:38px;padding:0 18px;border-radius:999px;border:1px solid rgba(255,255,255,.22);background:rgba(8,10,18,.68);font-size:13px;font-weight:400;color:var(--ink);letter-spacing:.3px}
+#tutSkip:hover{border-color:var(--amber);color:#FFD6A6}
+#tutRetryNotice{position:absolute;left:50%;top:50px;transform:translateX(-50%);padding:6px 16px;border-radius:999px;border:1px solid rgba(255,185,104,.55);background:rgba(8,10,18,.78);font-size:13px;color:var(--amber);letter-spacing:1px}
+#tutActionWrap{position:absolute;inset:0;pointer-events:none}
+#tutPrompt{position:absolute;left:50%;top:70px;transform:translateX(-50%);width:660px;text-align:center;padding-top:16px}
+#tutPrompt::before{content:'';position:absolute;left:50%;top:0;transform:translateX(-50%);width:420px;height:1px;background:linear-gradient(90deg,transparent,rgba(255,185,104,.7),transparent)}
+#tutHeadline{font-size:32px;line-height:1.2;font-weight:300;color:var(--ink)}
+#tutSub{margin-top:6px;font-size:15px;color:rgba(243,241,236,.78)}
+#tutControls{position:absolute;right:386px;bottom:92px;display:flex;flex-direction:column;align-items:center;gap:10px}
+#tutKeyCluster{display:grid;grid-template-columns:repeat(3,56px);grid-template-rows:repeat(2,56px);gap:8px;justify-items:center;align-items:center}
+.tutKey{width:56px;height:56px;border-radius:10px;border:1px solid rgba(255,255,255,.22);background:rgba(8,10,18,.72);display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:500;color:rgba(243,241,236,.85);transition:border-color .12s,background-color .12s,box-shadow .12s}
+.tutKey[data-tut-key="gas"]{grid-column:2;grid-row:1}
+.tutKey[data-tut-key="left"]{grid-column:1;grid-row:2}
+.tutKey[data-tut-key="brake"]{grid-column:2;grid-row:2}
+.tutKey[data-tut-key="right"]{grid-column:3;grid-row:2}
+.tutKey.active,#tutPadBadge.active{border-color:var(--amber);background:rgba(255,185,104,.16);color:var(--ink);box-shadow:0 0 18px rgba(255,185,104,.35)}
+#tutPadBadge{padding:12px 22px;border-radius:10px;border:1px solid rgba(255,255,255,.22);background:rgba(8,10,18,.72);font-size:18px;font-weight:500;letter-spacing:1.5px}
+#tutExtraKey{min-width:64px;height:64px;padding:0 18px;border-radius:12px;border:1px solid var(--amber);background:rgba(255,185,104,.16);display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:500;color:var(--ink);box-shadow:0 0 18px rgba(255,185,104,.35)}
+#tutHoldWrap{display:flex;flex-direction:column;align-items:center;gap:5px;width:120px}
+.tutHoldLabel{font-size:11px;font-weight:600;letter-spacing:2.5px;color:var(--amber)}
+.tutHoldTrack{width:100%;height:5px;border-radius:999px;background:rgba(255,255,255,.16);overflow:hidden}
+#tutHoldFill{width:100%;height:100%;background:var(--amber);box-shadow:0 0 8px var(--amber);transform-origin:left center;transform:scaleX(0);will-change:transform}
+#tutCardWrap,#tutTransWrap,#tutSkipModal{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(3,4,10,.45);pointer-events:auto}
+.tutCard{width:580px;padding:34px 38px;border-radius:14px;border:1px solid rgba(255,255,255,.15);background:rgba(8,10,18,.88);box-shadow:0 24px 64px rgba(0,0,0,.6)}
+.tutCardEyebrow{font-size:12px;font-weight:600;letter-spacing:2.8px;color:var(--amber)}
+.tutStepsList{list-style:none;margin:0 0 22px;padding:0;display:flex;flex-direction:column;gap:10px}
+.tutStepsList li{display:flex;align-items:center;gap:12px;font-size:15px;color:rgba(243,241,236,.9)}
+.tutStepNum{width:24px;height:24px;border-radius:50%;border:1px solid rgba(255,185,104,.5);color:var(--amber);font-size:12px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto}
+.tutChoiceLabel{font-size:11px;font-weight:600;letter-spacing:2.5px;color:var(--muted);margin-bottom:8px}
+.tutChoiceRow{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
+.tutChoiceBtn{height:44px;border-radius:10px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.04);font-size:15px;font-weight:400;color:var(--ink)}
+.tutChoiceBtn.active{border-color:var(--amber);background:rgba(255,185,104,.16);color:#FFD6A6;font-weight:500}
+.tutCardBtnFull{width:100%}
+#tutCardTag{font-size:12px;font-weight:600;letter-spacing:2.8px;color:var(--amber)}
+#tutCardTitle{margin:10px 0 12px;font-size:38px;line-height:1.15;font-weight:300;color:var(--ink)}
+#tutCardBody{margin:0 0 26px;font-size:16px;line-height:1.55;font-weight:300;color:rgba(243,241,236,.84)}
+.tutCardBtn{height:46px;padding:0 26px;border-radius:999px;border:1px solid var(--amber);background:rgba(255,185,104,.16);font-size:15px;font-weight:500;color:var(--ink)}
+.tutCardBtn:hover{background:rgba(255,185,104,.28)}
+.tutCardBtnSecondary{height:44px;padding:0 22px;border-radius:999px;border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.06);font-size:14px;color:var(--ink)}
+.tutSkipActions{display:flex;gap:12px}
+.tutPauseFoot{margin-top:16px;font-size:13px;color:var(--muted);letter-spacing:1px}
 
 /* ===================== DEV / DEBUG ===================== */
 #panels{position:fixed;right:12px;top:12px;width:250px;max-height:82vh;overflow-y:auto;z-index:58;display:none}
@@ -287,7 +340,9 @@ body[data-screen="result"] #debug{top:12px;right:12px;bottom:auto}
         </svg>
         <div id="spd">0</div>
         <div class="tachoUnit">KM/JAM</div>
+        <div id="shiftLight" aria-hidden="true"></div>
         <div id="gear">1</div>
+        <div id="transMode" data-mode="MT">MT</div>
       </div>
     </div>
     <div id="speedLines" aria-hidden="true"><i class="sl1"></i><i class="sl2"></i><i class="sl3"></i><i class="sl4"></i></div>
@@ -327,6 +382,71 @@ body[data-screen="result"] #debug{top:12px;right:12px;bottom:auto}
   <!-- COUNTDOWN -->
   <div id="countdown" hidden aria-live="assertive"><div id="countdownNum">3</div></div>
 
+  <!-- TUTORIAL -->
+  <div id="tutorialOverlay" hidden>
+    <div id="tutProgress" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <button type="button" id="tutSkip">Lewati tutorial (Esc)</button>
+    <div id="tutRetryNotice" hidden>Tabrakan! Mengulang langkah…</div>
+    <div id="tutActionWrap" hidden>
+      <div id="tutPrompt">
+        <div id="tutHeadline"></div>
+        <div id="tutSub"></div>
+      </div>
+      <div id="tutControls">
+        <div id="tutKeyCluster">
+          <div class="tutKey" data-tut-key="gas">W</div>
+          <div class="tutKey" data-tut-key="left">A</div>
+          <div class="tutKey" data-tut-key="brake">S</div>
+          <div class="tutKey" data-tut-key="right">D</div>
+        </div>
+        <div id="tutPadBadge" hidden><span id="tutPadKey">RT</span></div>
+        <div id="tutExtraKey" hidden>F</div>
+        <div id="tutHoldWrap" hidden>
+          <div class="tutHoldLabel">TAHAN</div>
+          <div class="tutHoldTrack"><div id="tutHoldFill"></div></div>
+        </div>
+      </div>
+    </div>
+    <div id="tutCardWrap" hidden>
+      <div class="tutCard glassBlur" role="dialog" aria-modal="true" aria-labelledby="tutCardTitle">
+        <div id="tutCardTag"></div>
+        <h2 id="tutCardTitle"></h2>
+        <p id="tutCardBody"></p>
+        <button type="button" id="tutCardBtn" class="tutCardBtn">Coba sekarang (Enter)</button>
+      </div>
+      <div class="tutPauseFoot">Game dijeda</div>
+    </div>
+    <div id="tutTransWrap" hidden>
+      <div class="tutCard glassBlur" role="dialog" aria-modal="true" aria-labelledby="tutTransTitle">
+        <div class="tutCardEyebrow">OPSIONAL · TRANSMISI</div>
+        <h2 id="tutTransTitle" style="margin:10px 0 12px;font-size:38px;line-height:1.15;font-weight:300;color:var(--ink)">Mau gigi pindah sendiri?</h2>
+        <p style="margin:0 0 18px;font-size:15px;line-height:1.55;font-weight:300;color:rgba(243,241,236,.84)">Kamu sekarang memakai Manual. Kalau ingin fokus menyalip, ganti ke Otomatis. Bisa diubah kapan saja:</p>
+        <ol class="tutStepsList">
+          <li><span class="tutStepNum">1</span><span>Tekan Esc</span></li>
+          <li><span class="tutStepNum">2</span><span>Buka Pengaturan, tab Kontrol</span></li>
+          <li><span class="tutStepNum">3</span><span>Pilih Transmisi</span></li>
+        </ol>
+        <div class="tutChoiceLabel">ATUR DI SINI</div>
+        <div class="tutChoiceRow">
+          <button type="button" id="tutTransAuto" class="tutChoiceBtn">Otomatis</button>
+          <button type="button" id="tutTransManual" class="tutChoiceBtn active">Manual</button>
+        </div>
+        <button type="button" id="tutTransContinue" class="tutCardBtn tutCardBtnFull">Lanjutkan (Enter)</button>
+      </div>
+    </div>
+    <div id="tutSkipModal" hidden>
+      <div class="tutCard glassBlur" role="dialog" aria-modal="true" aria-labelledby="tutSkipTitle">
+        <div id="tutCardTag">TUTORIAL</div>
+        <h2 id="tutSkipTitle" style="margin:10px 0 12px;font-size:32px;font-weight:300">Lewati tutorial?</h2>
+        <p style="margin:0 0 24px;font-size:15px;color:rgba(243,241,236,.82)">Kamu bisa mengulangnya kapan saja dari Menu Utama atau Pengaturan.</p>
+        <div class="tutSkipActions">
+          <button type="button" id="tutSkipCancel" class="tutCardBtnSecondary">Lanjut tutorial (Esc)</button>
+          <button type="button" id="tutSkipConfirm" class="tutCardBtn">Ya, lewati (Enter)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- MENU UTAMA -->
   <div id="menu" hidden>
     <div class="menuBackdrop" aria-hidden="true"></div>
@@ -335,6 +455,7 @@ body[data-screen="result"] #debug{top:12px;right:12px;bottom:auto}
     <div class="menuSub" data-menu-item>Tol kota, tengah malam.</div>
     <nav id="menuNav" aria-label="Menu utama">
       <button type="button" class="menuBtn menuPrimary" data-menu-btn="start" data-menu-item><span>Mulai jalan</span><span class="mbHint">ENTER</span><span class="sheen" aria-hidden="true"></span></button>
+      <button type="button" class="menuBtn" data-menu-btn="tutorial" data-menu-item><span>Tutorial</span><span class="mbHint"></span><span class="sheen" aria-hidden="true"></span></button>
       <button type="button" class="menuBtn" data-menu-btn="garage" data-menu-item disabled><span>Garasi</span><span class="mbHint">SEGERA</span></button>
       <button type="button" class="menuBtn" data-menu-btn="scores" data-menu-item disabled><span>Papan skor</span><span class="mbHint">SEGERA</span></button>
       <button type="button" class="menuBtn" data-menu-btn="settings" data-menu-item><span>Pengaturan</span><span class="mbHint"></span><span class="sheen" aria-hidden="true"></span></button>
@@ -371,6 +492,8 @@ body[data-screen="result"] #debug{top:12px;right:12px;bottom:auto}
         <div class="setRow"><span class="setName">Volume suara</span><button type="button" class="setValue" data-setting="volume">◂&nbsp; 70%&nbsp; ▸</button></div>
       </section>
       <section class="setPane" data-pane="kontrol" role="tabpanel" hidden>
+        <div class="setRow"><span class="setName">Transmisi</span><button type="button" class="setValue" data-setting="transmission">◂&nbsp; Manual&nbsp; ▸</button></div>
+        <div class="setRow"><span class="setName">Tutorial</span><button type="button" class="setValue" data-setting="replayTutorial">Mulai ulang</button></div>
         <div class="setKeyRow"><span class="setName">Gas / rem</span><span class="keys"><kbd>W</kbd><kbd>S</kbd></span></div>
         <div class="setKeyRow"><span class="setName">Belok</span><span class="keys"><kbd>A</kbd><kbd>D</kbd></span></div>
         <div class="setKeyRow"><span class="setName">Rem tangan</span><span class="keys"><kbd>Spasi</kbd></span></div>
@@ -380,7 +503,7 @@ body[data-screen="result"] #debug{top:12px;right:12px;bottom:auto}
         <div class="setKeyRow"><span class="setName">Reset run</span><span class="keys"><kbd>R</kbd></span></div>
         <div class="setKeyRow"><span class="setName">Suara</span><span class="keys"><kbd>M</kbd></span></div>
         <div class="setKeyRow"><span class="setName">Kembali / menu</span><span class="keys"><kbd>Esc</kbd></span></div>
-        <p class="setNote">Gamepad: stik kiri, RT gas, LT rem, A rem tangan, Y klakson.</p>
+        <p class="setNote">Gamepad: stik kiri, RT gas, LT rem, LB/RB turun/naik gigi, A rem tangan, Y klakson.</p>
       </section>
       <section class="setPane" data-pane="tentang" role="tabpanel" hidden>
         <div class="aboutTitle">YORU LINE</div>
@@ -413,7 +536,7 @@ body[data-screen="result"] #debug{top:12px;right:12px;bottom:auto}
     <label>Rem depan <input type="range" id="bias" min="0.45" max="0.8" step="0.01" value="0.62"></label>
     <label><input type="checkbox" id="abs" checked> ABS</label>
     <label><input type="checkbox" id="tc" checked> Traction control</label>
-    <label><input type="checkbox" id="auto" checked> Transmisi otomatis</label>
+    <label><input type="checkbox" id="auto"> Transmisi otomatis</label>
     <b>Lampu</b>
     <label><input type="checkbox" id="trafficHeadlights" checked> Lampu depan NPC</label>
     <label>Intensitas PJU (<span id="pjuIntVal">70</span>) <input type="range" id="pjuInt" min="20" max="120" step="5" value="70"></label>

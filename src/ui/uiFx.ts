@@ -1,3 +1,4 @@
+import { DRIVE_CONFIG } from '../physics/driveConfig';
 import type { CollisionKind, NearMissEvent } from '../physics/protocol';
 import type { TrafficSector } from '../traffic/director';
 import { NEAR_MISS_TIERS } from '../traffic/runScore';
@@ -35,9 +36,9 @@ export const UI_FX = {
   comboShardMs: 360,
   comboBlinkSec: 1.5,
   tachoDampSec: 0.045,
-  tachoMinRpm: 1000,
-  tachoMaxRpm: 7800,
-  redlineRpm: 6800,
+  tachoMinRpm: DRIVE_CONFIG.transmission.idleRpm,
+  tachoMaxRpm: DRIVE_CONFIG.transmission.redlineRpm,
+  redlineRpm: DRIVE_CONFIG.transmission.shiftLightRpm,
   gearBounceMs: 240,
   // Benturan
   hitstopMs: 80,
@@ -228,6 +229,8 @@ export class UiFx {
   private readonly tachoRedGlowEl = $('tachoRedGlow');
   private readonly spdEl = $('spd');
   private readonly gearEl = $('gear');
+  private readonly transModeEl = $('transMode');
+  private readonly shiftLightEl = $('shiftLight');
   private readonly selectFlashEl = $('selectFlash');
   private readonly wipeEl = $('wipe');
   private readonly countdownEl = $('countdown');
@@ -273,6 +276,9 @@ export class UiFx {
   private speedText = '';
   private gearText = '';
   private gearGen = 0;
+  private transModeText = '';
+  private shiftLightState = '';
+  private rejectGen = 0;
   private redOpacity = -1;
   private redGlowOpacity = -1;
   private redActive = false;
@@ -818,18 +824,26 @@ export class UiFx {
 
   // ===================== TAKOMETER =====================
 
-  setDrive(input: { speedKmh: number; gear: number; rpm: number; dt: number }): void {
+  setDrive(input: { speedKmh: number; gear: number; rpm: number; dt: number; auto?: boolean }): void {
     const speedText = String(Math.round(input.speedKmh));
     if (speedText !== this.speedText) {
       this.speedText = speedText;
       this.spdEl.textContent = speedText;
     }
-    const gearText = input.gear < 0 ? 'R' : String(input.gear);
+    const gearText = input.gear < 0 ? 'R' : input.gear === 0 ? 'N' : String(input.gear);
     if (gearText !== this.gearText) {
       const hadGear = this.gearText !== '';
       this.gearText = gearText;
       this.gearEl.textContent = gearText;
       if (hadGear) this.bounceGear();
+    }
+    if (input.auto !== undefined) {
+      const modeText = input.auto ? 'AT' : 'MT';
+      if (modeText !== this.transModeText) {
+        this.transModeText = modeText;
+        this.transModeEl.textContent = modeText;
+        this.transModeEl.dataset.mode = modeText;
+      }
     }
     const targetRpm = Math.max(UI_FX.tachoMinRpm, Math.min(UI_FX.tachoMaxRpm, input.rpm));
     this.smoothRpm = this.reduced
@@ -847,6 +861,14 @@ export class UiFx {
       this.tachoEl.classList.toggle('redline', redActive);
     }
     const now = this.now();
+    const nearRedline = input.rpm >= DRIVE_CONFIG.transmission.revLimiterTriggerRpm;
+    const blinkOn = Math.floor(now / 75) % 2 === 0;
+    const nextLight = nearRedline ? (blinkOn ? 'red' : '') : redActive ? 'warn' : '';
+    if (nextLight !== this.shiftLightState) {
+      this.shiftLightState = nextLight;
+      this.shiftLightEl.classList.toggle('warn', nextLight === 'warn');
+      this.shiftLightEl.classList.toggle('red', nextLight === 'red');
+    }
     const pulse = redActive && !this.reduced ? 0.5 + 0.5 * Math.abs(Math.sin(now * 0.009)) : 0;
     const redArc = redActive ? 1 : 0.35;
     const redGlow = redActive ? 0.45 + 0.55 * pulse : 0;
@@ -858,6 +880,18 @@ export class UiFx {
       this.redGlowOpacity = redGlow;
       this.tachoRedGlowEl.style.opacity = redGlow.toFixed(2);
     }
+  }
+
+  flashShiftReject(): void {
+    const gen = ++this.rejectGen;
+    const now = this.now();
+    this.addAnim(320, (p) => {
+      if (gen !== this.rejectGen) return;
+      const blink = Math.floor(p * 4) % 2 === 0;
+      this.gearEl.classList.toggle('reject', blink);
+    }, () => {
+      if (gen === this.rejectGen) this.gearEl.classList.remove('reject');
+    }, now);
   }
 
   private bounceGear(): void {

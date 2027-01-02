@@ -611,12 +611,12 @@ export function createPbrMaterials(): PbrMaterialSet {
   const phWidthT = pow(clamp(phAlong.div(44.0), 0.0, 1.0), 1.25);
   const phHalf = mix(float(0.7), float(6.4), phWidthT);
   const phWide = exp(phLat.div(phHalf).mul(phLat.div(phHalf)).negate().mul(1.25));
-  const phLobeW = mix(float(0.45), float(3.2), smoothstep(2.0, 40.0, phAlong));
+  const phLobeW = mix(float(0.45), float(3.2), smoothstep(3.2, 40.0, phAlong));
   const phLampL = phLat.add(0.55).div(phLobeW);
   const phLampR = phLat.sub(0.55).div(phLobeW);
   const phLobes = exp(phLampL.mul(phLampL).negate()).add(exp(phLampR.mul(phLampR).negate())).mul(0.5);
   const phLateral = phWide.mul(0.5).add(phLobes.mul(0.72));
-  const phLong = smoothstep(1.8, 3.2, phAlong).mul(smoothstep(54.0, 32.0, phAlong));
+  const phLong = smoothstep(3.2, 5.4, phAlong).mul(smoothstep(54.0, 32.0, phAlong));
   const phFalloff = float(1.0).div(float(1.0).add(pow(phAlong.div(7.5), 2.0)));
   // Variasi halus mengikuti kelembapan/tekstur aspal agar tidak terlihat seperti stiker rata.
   const phWetVar = mix(float(0.88), float(1.1), clamp(roughSample.mul(3.0), 0.0, 1.0));

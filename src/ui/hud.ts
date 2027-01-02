@@ -15,6 +15,7 @@ export interface DriveHudInput {
   gear: number;
   rpm: number;
   dt: number;
+  auto?: boolean;
 }
 
 export interface RunHudInput {
@@ -70,6 +71,10 @@ export class RunHud {
 
   updateDrive(input: DriveHudInput): void {
     this.fx.setDrive(input);
+  }
+
+  flashShiftReject(): void {
+    this.fx.flashShiftReject();
   }
 
   /** Kembalikan true pada frame ketika layar hasil harus ditampilkan. */

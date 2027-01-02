@@ -69,8 +69,13 @@ export function bindPanel(hooks: PanelHooks): Panel {
   bindTuningRange('grip', 'grip');
   bindTuningRange('power', 'power');
   bindTuningRange('bias', 'brakeBias');
+  let autoEl!: HTMLInputElement;
   for (const [id, key] of [['abs', 'abs'], ['tc', 'tc'], ['auto', 'auto']] as const) {
     const el = $<HTMLInputElement>(id);
+    if (key === 'auto') {
+      autoEl = el;
+      el.checked = state.tuning.auto;
+    }
     el.addEventListener('change', () => {
       el.blur();
       uiStore.getState().setTuning({ [key]: el.checked });
@@ -287,6 +292,7 @@ export function bindPanel(hooks: PanelHooks): Panel {
       setChecked(roadSplineEl, s.roadSpline);
       setChecked(roadStraightEl, s.roadStraight);
       setChecked(roadRandomEl, s.roadRandom);
+      setChecked(autoEl, s.tuning.auto);
       if (presetEl.value !== s.preset) presetEl.value = s.preset;
       if (roadStartSEl.value !== String(s.roadStartS)) roadStartSEl.value = String(s.roadStartS);
     },

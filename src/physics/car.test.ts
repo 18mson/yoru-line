@@ -7,6 +7,7 @@ import {
 const DT = 1 / 240;
 const IDLE: Input = { thr: 0, brk: 0, steer: 0, hand: 0 };
 const MANUAL: Tuning = { ...DEFAULT_TUNING, auto: false };
+const AUTO: Tuning = { ...DEFAULT_TUNING, auto: true };
 
 function movingAt(S: CarState, u: number, gear: number): void {
   S.u = u;
@@ -20,9 +21,9 @@ function rpmFromWheels(S: CarState): number {
   return Math.max(1000, Math.min(7800, ((S.w[2] + S.w[3]) / 2) * ratio * 9.549));
 }
 
-function run(S: CarState, seconds: number, inp: Input | ((t: number) => Input)): void {
+function run(S: CarState, seconds: number, inp: Input | ((t: number) => Input), tuning: Tuning = DEFAULT_TUNING): void {
   const n = Math.round(seconds / DT);
-  for (let i = 0; i < n; i++) stepCar(S, DT, typeof inp === 'function' ? inp(i * DT) : inp, DEFAULT_TUNING);
+  for (let i = 0; i < n; i++) stepCar(S, DT, typeof inp === 'function' ? inp(i * DT) : inp, tuning);
 }
 
 function finite(S: CarState): boolean {
@@ -75,16 +76,70 @@ describe('physics/car (port prototipe)', () => {
     expect(finite(S)).toBe(true);
   });
 
-  it('shift: ke gigi mundur hanya saat hampir berhenti', () => {
+  it('shift: N di antara R dan 1, ke gigi mundur hanya saat hampir berhenti', () => {
     const S = createState();
     shift(S, -1);
+    expect(S.gear).toBe(0);
+    run(S, SHIFT_DELAY_S + 0.02, IDLE, MANUAL);
+    shift(S, -1);
     expect(S.gear).toBe(-1);
-    run(S, SHIFT_DELAY_S + 0.02, IDLE);
+    run(S, SHIFT_DELAY_S + 0.02, IDLE, MANUAL);
+    shift(S, 1);
+    expect(S.gear).toBe(0);
+    run(S, SHIFT_DELAY_S + 0.02, IDLE, MANUAL);
     shift(S, 1);
     expect(S.gear).toBe(1);
-    run(S, SHIFT_DELAY_S + 0.02, IDLE);
+    run(S, SHIFT_DELAY_S + 0.02, IDLE, MANUAL);
     S.u = 10;
     shift(S, -1);
+    expect(S.gear).toBe(0);
+    run(S, SHIFT_DELAY_S + 0.02, IDLE, MANUAL);
+    const rej0 = S.shiftRejectSeq;
+    shift(S, -1);
+    expect(S.gear).toBe(0);
+    expect(S.shiftRejectSeq).toBe(rej0 + 1);
+  });
+
+  it('rev limiter: tenaga terputus berulang di redline saat gas ditahan', () => {
+    const S = createState();
+    movingAt(S, 16, 1);
+    let cuts = 0;
+    let resumes = 0;
+    let prevCut = S.revCut;
+    for (let i = 0; i < 120; i++) {
+      stepCar(S, DT, { ...IDLE, thr: 1 }, MANUAL);
+      if (S.revCut === 1 && prevCut === 0) cuts++;
+      if (S.revCut === 0 && prevCut === 1) resumes++;
+      prevCut = S.revCut;
+    }
+    expect(cuts).toBeGreaterThanOrEqual(2);
+    expect(resumes).toBeGreaterThanOrEqual(2);
+    expect(S.rpm).toBeLessThanOrEqual(7800);
+  });
+
+  it('penolakan turun gigi: ditolak jika gigi tujuan melewati redline', () => {
+    const S = createState();
+    movingAt(S, 32, 3);
+    const rej0 = S.shiftRejectSeq;
+    shift(S, -1);
+    expect(S.gear).toBe(3);
+    expect(S.shiftRejectSeq).toBe(rej0 + 1);
+  });
+
+  it('netral (N): tidak mendorong mobil dan RPM naik-turun bebas saat digas', () => {
+    const S = createState();
+    shift(S, -1);
+    run(S, SHIFT_DELAY_S + 0.02, IDLE, MANUAL);
+    expect(S.gear).toBe(0);
+    run(S, 0.4, { ...IDLE, thr: 1 }, MANUAL);
+    expect(S.u).toBeCloseTo(0, 5);
+    expect(S.rpm).toBeGreaterThan(4000);
+  });
+
+  it('manual: tidak ada pindah gigi otomatis di redline', () => {
+    const S = createState();
+    movingAt(S, 15, 1);
+    run(S, 0.3, { ...IDLE, thr: 1 }, MANUAL);
     expect(S.gear).toBe(1);
   });
 
@@ -142,6 +197,10 @@ describe('physics/car (port prototipe)', () => {
     const coasting = createState();
     shift(powered, -1);
     shift(coasting, -1);
+    run(powered, SHIFT_DELAY_S + 0.02, IDLE, MANUAL);
+    run(coasting, SHIFT_DELAY_S + 0.02, IDLE, MANUAL);
+    shift(powered, -1);
+    shift(coasting, -1);
     for (let i = 0; i < 35; i++) {
       stepCar(powered, DT, { ...IDLE, thr: 1 }, MANUAL);
       stepCar(coasting, DT, IDLE, MANUAL);
@@ -194,7 +253,7 @@ describe('physics/car (port prototipe)', () => {
     const S = createState();
     movingAt(S, 40, 3);
     const thr: Input = { ...IDLE, thr: 1 };
-    stepCar(S, DT, thr, DEFAULT_TUNING);
+    stepCar(S, DT, thr, AUTO);
     expect(S.gear).toBe(4);
     expect(S.shiftDir).toBe(1);
     expect(S.shiftTimer).toBeGreaterThan(0);
@@ -202,7 +261,7 @@ describe('physics/car (port prototipe)', () => {
     const u0 = S.u;
     const rpmAfterShift = S.rpm;
     const delaySteps = Math.ceil(SHIFT_DELAY_S / DT) - 2;
-    for (let i = 0; i < delaySteps; i++) stepCar(S, DT, thr, DEFAULT_TUNING);
+    for (let i = 0; i < delaySteps; i++) stepCar(S, DT, thr, AUTO);
     expect(S.u).toBeLessThan(u0);
     expect(Math.abs(S.rpm - rpmFromWheels(S))).toBeLessThan(50);
     expect(rpmAfterShift).toBeLessThan(6200);
@@ -213,14 +272,14 @@ describe('physics/car (port prototipe)', () => {
     const v = 80 / 3.6;
     S.u = -v; S.gear = 3;
     S.w = [-v, -v, -v, -v].map((x) => x / DEFAULT_SPEC.wheelRadius) as CarState['w'];
-    stepCar(S, DT, IDLE, DEFAULT_TUNING);
+    stepCar(S, DT, IDLE, AUTO);
     expect(S.gear).toBe(1);
     expect(S.rpm).toBe(1000);
 
     const u0 = S.u;
     let prev = u0;
     for (let i = 0; i < 240; i++) {
-      stepCar(S, DT, { ...IDLE, thr: 1 }, DEFAULT_TUNING);
+      stepCar(S, DT, { ...IDLE, thr: 1 }, AUTO);
       expect(S.gear).toBe(1);
       expect(S.rpm).toBe(1000);
       // gas di gigi maju tidak boleh membuat mobil makin kencang mundur
@@ -235,7 +294,7 @@ describe('physics/car (port prototipe)', () => {
     const S = createState();
     S.u = -5; S.v = 0; S.gear = 3; S.cool = 0.4;
     S.w = [10, 10, 60, 60];
-    stepCar(S, DT, { ...IDLE, thr: 1 }, DEFAULT_TUNING);
+    stepCar(S, DT, { ...IDLE, thr: 1 }, AUTO);
     expect(S.gear).toBe(1);
     expect(finite(S)).toBe(true);
   });
@@ -245,16 +304,18 @@ describe('physics/car (port prototipe)', () => {
     const v = 5;
     S.u = -v; S.gear = 3;
     S.w = [-v, -v, -v, -v].map((x) => x / DEFAULT_SPEC.wheelRadius) as CarState['w'];
-    stepCar(S, DT, IDLE, DEFAULT_TUNING);
+    stepCar(S, DT, IDLE, AUTO);
     expect(S.gear).toBe(1);
     expect(S.rpm).toBe(1000);
-    run(S, 8, IDLE);
+    run(S, 8, IDLE, AUTO);
     expect(Math.abs(S.u)).toBeLessThan(0.5);
     expect(finite(S)).toBe(true);
   });
 
   it('gigi mundur: gas menggerakkan mundur, dan engine braking melawan gerak maju', () => {
     const S = createState();
+    shift(S, -1);
+    run(S, SHIFT_DELAY_S + 0.02, IDLE);
     shift(S, -1);
     run(S, 2, { ...IDLE, thr: 1 });
     expect(S.u).toBeLessThan(-3);

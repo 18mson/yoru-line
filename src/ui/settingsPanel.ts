@@ -5,7 +5,7 @@ import { uiStore, type UiState } from './store';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 type TabId = 'grafik' | 'suara' | 'kontrol' | 'tentang';
-type SettingKey = 'preset' | 'motionBlur' | 'bloom' | 'rain' | 'cameraShake' | 'traffic' | 'sound' | 'volume';
+type SettingKey = 'preset' | 'motionBlur' | 'bloom' | 'rain' | 'cameraShake' | 'traffic' | 'sound' | 'volume' | 'transmission' | 'replayTutorial';
 
 const TABS: readonly TabId[] = ['grafik', 'suara', 'kontrol', 'tentang'];
 const PRESETS: readonly GraphicsPreset[] = ['low', 'medium', 'high'];
@@ -55,6 +55,7 @@ export class SettingsPanel {
   private openState = false;
 
   onClose: () => void = () => {};
+  onReplayTutorial: () => void = () => {};
 
   constructor(private readonly fx: UiFx) {
     this.tabs = Array.from(this.root.querySelectorAll<HTMLButtonElement>('[data-settings-tab]'));
@@ -246,6 +247,9 @@ export class SettingsPanel {
     setText('traffic', TRAFFIC_LEVELS[trafficLevelIndex(s)].label);
     setText('sound', onOff(s.soundEnabled));
     setText('volume', `${Math.round(s.soundVolume * 100)}%`);
+    setText('transmission', s.tuning.auto ? 'Otomatis' : 'Manual');
+    const replayBtn = this.valueButtons.get('replayTutorial');
+    if (replayBtn && replayBtn.textContent !== 'Mulai ulang') replayBtn.textContent = 'Mulai ulang';
   }
 
   private adjust(key: SettingKey, direction: number): void {
@@ -262,6 +266,8 @@ export class SettingsPanel {
       case 'rain': store.toggleRain(); break;
       case 'cameraShake': store.toggleCameraShake(); break;
       case 'sound': store.toggleSound(); break;
+      case 'transmission': store.setTuning({ auto: !store.tuning.auto }); break;
+      case 'replayTutorial': this.onReplayTutorial(); break;
       case 'volume': {
         const next = Math.max(0, Math.min(1, store.soundVolume + direction * 0.05));
         store.setSoundVolume(Math.round(next * 100) / 100);

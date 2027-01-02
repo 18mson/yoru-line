@@ -1,6 +1,7 @@
 import { createState, unpackState, type CarState, type Input, type Tuning } from '../physics/car';
 import { MAX_EXTRAPOLATE, SNAPSHOT_LENGTH, poseAt, type Pose } from '../physics/sim';
 import type { CollisionEvent, FromWorker, RunStatus, ToWorker } from '../physics/protocol';
+import type { ScriptedNpcSpec } from '../tutorial/tutorialSteps';
 import type { TrafficSector } from '../traffic/director';
 import { emptyRunStatus } from '../traffic/runScore';
 import { extrapolateTrafficCars, unpackTrafficCars, type TrafficCar } from '../traffic/traffic';
@@ -18,6 +19,8 @@ export class PhysicsClient {
   sector: TrafficSector = 'kota';
   sectorNext: TrafficSector = 'terowongan';
   sectorRemainingM = 3000;
+  leadNpcGapM: number | null = null;
+  hornNpcMoved = false;
   resetSeq = 0;
   private snap: Float64Array = new Float64Array(SNAPSHOT_LENGTH);
   private readonly latestTraffic: TrafficCar[] = [];
@@ -29,7 +32,7 @@ export class PhysicsClient {
 
   constructor() {
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => {
-      const { data, steps, traffic, trafficTimeMs, trafficPhase, trafficAhead, sector, sectorNext, sectorRemainingM, resetSeq, run, collisions } = e.data;
+      const { data, steps, traffic, trafficTimeMs, trafficPhase, trafficAhead, sector, sectorNext, sectorRemainingM, resetSeq, run, leadNpcGapM, hornNpcMoved, collisions } = e.data;
       unpackState(data, this.state);
       this.snap = data;
       this.steps = steps;
@@ -42,6 +45,8 @@ export class PhysicsClient {
       this.sectorRemainingM = sectorRemainingM;
       this.resetSeq = resetSeq;
       this.run = run;
+      this.leadNpcGapM = leadNpcGapM ?? null;
+      this.hornNpcMoved = hornNpcMoved ?? false;
       this.collisions = collisions ?? [];
     };
   }
@@ -94,5 +99,17 @@ export class PhysicsClient {
   setFreeze(frozen: boolean): void {
     this.frozen = frozen;
     this.post({ type: 'freeze', frozen });
+  }
+  setTutorial(enabled: boolean): void {
+    this.post({ type: 'tutorial', enabled });
+  }
+  setTutorialScenario(cars: readonly ScriptedNpcSpec[]): void {
+    this.post({ type: 'tutorialScenario', cars: [...cars] });
+  }
+  tutorialRetry(speedMs: number, laneX?: number): void {
+    this.post({ type: 'tutorialRetry', speedMs, laneX });
+  }
+  setTimeScale(scale: number): void {
+    this.post({ type: 'timeScale', scale });
   }
 }

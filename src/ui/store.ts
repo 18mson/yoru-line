@@ -16,6 +16,7 @@ type BoolToggleKey =
 
 export interface UiState {
   tuning: Tuning;
+  autoConfigured: boolean;
   cameraMode: 0 | 1;
   cameraShake: boolean;
   cameraFlash: boolean;
@@ -96,6 +97,8 @@ function extractPlayerSettings(s: UiState): PlayerSettings {
     cameraShake: s.cameraShake,
     soundEnabled: s.soundEnabled,
     soundVolume: s.soundVolume,
+    auto: s.tuning.auto,
+    autoConfigured: s.autoConfigured,
     trafficSame: s.trafficSame,
     trafficOpp: s.trafficOpp,
     manualOverrides: { ...s.manualOverrides },
@@ -119,6 +122,8 @@ function samePlayerSettings(a: PlayerSettings, b: PlayerSettings): boolean {
     && a.cameraShake === b.cameraShake
     && a.soundEnabled === b.soundEnabled
     && a.soundVolume === b.soundVolume
+    && a.auto === b.auto
+    && a.autoConfigured === b.autoConfigured
     && a.trafficSame === b.trafficSame
     && a.trafficOpp === b.trafficOpp
     && a.manualOverrides.motionBlur === b.manualOverrides.motionBlur
@@ -137,7 +142,8 @@ export const uiStore = createStore<UiState>((set) => {
   const stored = loadPlayerSettings();
 
   return {
-    tuning: { ...DEFAULT_TUNING },
+    tuning: { ...DEFAULT_TUNING, auto: stored.auto },
+    autoConfigured: stored.autoConfigured,
     cameraMode: 0,
     cameraShake: stored.cameraShake,
     cameraFlash: true,
@@ -169,7 +175,10 @@ export const uiStore = createStore<UiState>((set) => {
     expStreakLen: 4.5,
     expStreakInt: 0.55,
     assetInfo: '',
-    setTuning: (patch) => set((s) => ({ tuning: { ...s.tuning, ...patch } })),
+    setTuning: (patch) => set((s) => ({
+      tuning: { ...s.tuning, ...patch },
+      ...(patch.auto !== undefined ? { autoConfigured: true } : {}),
+    })),
     toggleCamera: () => set((s) => ({ cameraMode: s.cameraMode ? 0 : 1 })),
     toggleCameraShake: toggle('cameraShake'),
     toggleCameraFlash: toggle('cameraFlash'),

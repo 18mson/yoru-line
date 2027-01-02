@@ -24,6 +24,8 @@ export interface DriveAudioState {
   shiftCut: number;
   /** 0..1 blip gas saat turun gigi. */
   blip: number;
+  /** 1 saat rev limiter memutus tenaga di redline. */
+  revCut?: number;
 }
 
 const ASSET_BASE = `${import.meta.env.BASE_URL}audio/`;
@@ -100,6 +102,8 @@ export class CarAudio {
   private hornFilter: BiquadFilterNode | null = null;
   private hornGain: GainNode | null = null;
   private hornOn = false;
+  private drivePaused = false;
+  private lastRevCut = 0;
   private noiseBuffer: AudioBuffer | null = null;
 
   private oneShots = new Set<AudioBufferSourceNode>();
@@ -367,6 +371,11 @@ export class CarAudio {
     this.hornOn = on;
   }
 
+  /** Heningkan loop suara berkendara saat tutorial/menu dijeda; suara UI tetap aktif. */
+  setDrivePaused(paused: boolean): void {
+    this.drivePaused = paused;
+  }
+
   /** Efek pindah gigi: "thunk" pendek + letupan knalpot kecil saat naik gigi di RPM tinggi. */
   onShift(up: boolean, fromRpm: number): void {
     if (!this.ctx || !this.master || !this.enabled) return;
@@ -414,6 +423,31 @@ export class CarAudio {
       src.start(now, offset, 0.09);
       this.oneShots.add(src);
     }
+  }
+
+  /** Bunyi penolakan turun gigi (akan melewati redline) atau masuk R saat masih melaju. */
+  onShiftReject(): void {
+    if (!this.ctx || !this.master || !this.enabled) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(380, now);
+    osc.frequency.setValueAtTime(260, now + 0.055);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.085, now + 0.006);
+    g.gain.setValueAtTime(0.075, now + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+    osc.connect(g);
+    g.connect(this.master);
+    this.thunkOsc.add(osc);
+    osc.start(now);
+    osc.stop(now + 0.14);
+    osc.onended = () => {
+      this.thunkOsc.delete(osc);
+      try { osc.disconnect(); g.disconnect(); } catch { /* noop */ }
+    };
   }
 
   reset(): void {
@@ -558,14 +592,38 @@ export class CarAudio {
     const step = Math.max(0, Math.min(0.1, dt));
     const cut = clamp01(state.shiftCut);
     const blip = clamp01(state.blip);
+    const revCut = clamp01(state.revCut ?? 0);
     // Kopling terbuka saat pindah gigi: mesin diredam; turun gigi memicu blip gas.
-    const tone = engineTone(state.rpm, Math.max(clamp01(state.throttle) * (1 - cut), blip));
+    const tone = engineTone(state.rpm, Math.max(clamp01(state.throttle) * (1 - cut) * (1 - revCut), blip));
     if (cut > 0) {
       const atten = cut * (1 - 0.7 * blip);
       tone.gain *= 1 - 0.55 * atten;
       tone.cutoff *= 1 - 0.35 * atten;
       tone.exhaustGain *= 1 - 0.5 * atten;
     }
+    if (revCut > 0 && this.lastRevCut === 0 && this.ctx && this.master && this.enabled && this.noiseBuffer) {
+      const now = this.ctx.currentTime;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.value = 1150;
+      f.Q.value = 1.4;
+      const pg = this.ctx.createGain();
+      pg.gain.setValueAtTime(0.0001, now);
+      pg.gain.exponentialRampToValueAtTime(0.085, now + 0.003);
+      pg.gain.exponentialRampToValueAtTime(0.0001, now + 0.042);
+      src.connect(f);
+      f.connect(pg);
+      pg.connect(this.master);
+      src.onended = () => {
+        this.oneShots.delete(src);
+        try { f.disconnect(); pg.disconnect(); } catch { /* noop */ }
+      };
+      src.start(now, (this.oneShotSerial++ % 7) * 0.02, 0.05);
+      this.oneShots.add(src);
+    }
+    this.lastRevCut = revCut;
     const road = roadNoise(state.speedMs);
     const wind = windNoise(state.speedMs);
     const squealTarget = tireSquealAmount({
@@ -585,32 +643,34 @@ export class CarAudio {
     if (this.scrapePulse < 0.001) this.scrapePulse = 0;
 
     const sm = this.sm;
+    const muted = this.drivePaused;
     sm.master = damp(sm.master, this.enabled ? volumeGain(this.volume) : 0, step, SMOOTH_ATTACK);
     sm.engineRate = damp(sm.engineRate, tone.rate, step, SMOOTH_ENGINE);
-    sm.engineGain = damp(sm.engineGain, tone.gain, step, SMOOTH_ENGINE);
+    sm.engineGain = damp(sm.engineGain, muted ? 0 : tone.gain, step, SMOOTH_ENGINE);
     sm.engineCutoff = damp(sm.engineCutoff, tone.cutoff, step, SMOOTH_ENGINE);
     sm.subFreq = damp(sm.subFreq, tone.subFreq, step, SMOOTH_ENGINE);
-    sm.subGain = damp(sm.subGain, tone.subGain, step, SMOOTH_ENGINE);
+    sm.subGain = damp(sm.subGain, muted ? 0 : tone.subGain, step, SMOOTH_ENGINE);
     sm.exhaustFreq = damp(sm.exhaustFreq, tone.exhaustFreq, step, 0.08);
-    sm.exhaustGain = damp(sm.exhaustGain, tone.exhaustGain, step, 0.08);
-    sm.roadGain = damp(sm.roadGain, road.gain, step, 0.12);
+    sm.exhaustGain = damp(sm.exhaustGain, muted ? 0 : tone.exhaustGain, step, 0.08);
+    sm.roadGain = damp(sm.roadGain, muted ? 0 : road.gain, step, 0.12);
     sm.roadCutoff = damp(sm.roadCutoff, road.cutoff, step, 0.12);
-    sm.windGain = damp(sm.windGain, wind.gain, step, 0.15);
+    sm.windGain = damp(sm.windGain, muted ? 0 : wind.gain, step, 0.15);
     sm.windCutoff = damp(sm.windCutoff, wind.cutoff, step, 0.15);
-    sm.squeal = damp(sm.squeal, squeal * 0.34, step, SMOOTH_SQUEAL);
+    sm.squeal = damp(sm.squeal, muted ? 0 : squeal * 0.34, step, SMOOTH_SQUEAL);
     sm.squealRate = damp(sm.squealRate, 0.88 + 0.22 * clamp01(Math.abs(state.speedMs) / 45), step, 0.1);
-    sm.scrape = damp(sm.scrape, Math.min(0.42, this.scrapePulse * 0.42), step, SMOOTH_SCRAPE);
-    sm.horn = damp(sm.horn, this.hornOn ? 1 : 0, step, this.hornOn ? 0.018 : 0.045);
+    sm.scrape = damp(sm.scrape, muted ? 0 : Math.min(0.42, this.scrapePulse * 0.42), step, SMOOTH_SCRAPE);
+    sm.horn = damp(sm.horn, !muted && this.hornOn ? 1 : 0, step, this.hornOn ? 0.018 : 0.045);
 
     if (!this.ctx) return;
+    const limiterAtten = 1 - 0.72 * revCut;
     if (this.master) this.master.gain.value = sm.master;
     if (this.engineSource) this.engineSource.playbackRate.value = sm.engineRate;
-    if (this.engineFilter) this.engineFilter.frequency.value = sm.engineCutoff;
-    if (this.engineGain) this.engineGain.gain.value = sm.engineGain;
+    if (this.engineFilter) this.engineFilter.frequency.value = sm.engineCutoff * (1 - 0.35 * revCut);
+    if (this.engineGain) this.engineGain.gain.value = sm.engineGain * limiterAtten;
     if (this.subOsc) this.subOsc.frequency.value = sm.subFreq;
-    if (this.subGain) this.subGain.gain.value = sm.subGain;
+    if (this.subGain) this.subGain.gain.value = sm.subGain * limiterAtten;
     if (this.exhaustFilter) this.exhaustFilter.frequency.value = sm.exhaustFreq;
-    if (this.exhaustGain) this.exhaustGain.gain.value = sm.exhaustGain;
+    if (this.exhaustGain) this.exhaustGain.gain.value = sm.exhaustGain * limiterAtten;
     if (this.roadFilter) this.roadFilter.frequency.value = sm.roadCutoff;
     if (this.roadGain) this.roadGain.gain.value = sm.roadGain;
     if (this.windFilter) this.windFilter.frequency.value = sm.windCutoff;

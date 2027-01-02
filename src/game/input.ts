@@ -27,11 +27,15 @@ export class InputController {
   private navY = 0;
   private nextRepeatX = 0;
   private nextRepeatY = 0;
+  private lastDevice: 'keyboard' | 'gamepad' = 'keyboard';
+
+  get device(): 'keyboard' | 'gamepad' { return this.lastDevice; }
 
   constructor() {
     addEventListener('keydown', (e) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
       if (e.code === 'Space' || e.code.startsWith('Arrow') || e.code === 'F3') e.preventDefault();
+      this.lastDevice = 'keyboard';
       if (!e.repeat) {
         if (e.code === 'KeyE') this.onShift(1);
         if (e.code === 'KeyQ') this.onShift(-1);
@@ -83,14 +87,20 @@ export class InputController {
       const cur = !!p.buttons[i]?.pressed;
       const was = this.padPrev[i];
       this.padPrev[i] = cur;
+      if (cur) this.lastDevice = 'gamepad';
       if (!cur || was) continue;
       if (i === 0) this.onConfirm();
       else if (i === 1) this.onBack();
       else if (i === 2) this.onReplay();
+      else if (i === 4) this.onShift(-1);
+      else if (i === 5) this.onShift(1);
     }
 
     const axisX = p.axes[0] ?? 0;
     const axisY = p.axes[1] ?? 0;
+    if (Math.abs(axisX) > 0.25 || Math.abs(axisY) > 0.25 || (p.buttons[6]?.value ?? 0) > 0.2 || (p.buttons[7]?.value ?? 0) > 0.2) {
+      this.lastDevice = 'gamepad';
+    }
     const left = !!p.buttons[14]?.pressed || axisX < -STICK_THRESHOLD;
     const right = !!p.buttons[15]?.pressed || axisX > STICK_THRESHOLD;
     const up = !!p.buttons[12]?.pressed || axisY < -STICK_THRESHOLD;

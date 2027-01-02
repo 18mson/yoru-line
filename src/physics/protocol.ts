@@ -1,5 +1,6 @@
 import type { Input, Tuning } from './car';
 import type { TrafficSector } from '../traffic/director';
+import type { ScriptedNpcSpec } from '../tutorial/tutorialSteps';
 
 export type CollisionType = 'none' | 'scrape' | 'crash';
 
@@ -80,7 +81,12 @@ export type ToWorker =
   /** Latar Home: mobil melaju pelan otomatis tanpa mencatat run/tabrakan. */
   | { type: 'attract'; enabled: boolean }
   /** Latar Hasil: bekukan simulasi pada pose terakhir. */
-  | { type: 'freeze'; frozen: boolean };
+  | { type: 'freeze'; frozen: boolean }
+  /** Mode tutorial interaktif: jalan lurus, traffic skrip tanpa director, tanpa rekor. */
+  | { type: 'tutorial'; enabled: boolean }
+  | { type: 'tutorialScenario'; cars: readonly ScriptedNpcSpec[] }
+  | { type: 'tutorialRetry'; speedMs: number; laneX?: number }
+  | { type: 'timeScale'; scale: number };
 
 export type FromWorker = {
   type: 'snapshot';
@@ -101,6 +107,10 @@ export type FromWorker = {
   /** Nomor urut reset (naik setiap reset/ganti jalan) agar main bisa mengabaikan event shift palsu. */
   resetSeq: number;
   run: RunStatus;
+  /** Jarak bersih longitudinal ke NPC searah terdekat di depan pemain (m), atau null. */
+  leadNpcGapM: number | null;
+  /** True saat NPC skrip mulai minggir akibat klakson tutorial. */
+  hornNpcMoved: boolean;
   /** Ring 8 event tabrakan terakhir agar burst antar-snapshot tidak hilang. */
   collisions: CollisionEvent[];
 };

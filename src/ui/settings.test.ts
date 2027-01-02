@@ -21,6 +21,8 @@ describe('render/pengaturan pemain', () => {
       cameraShake: true,
       soundEnabled: true,
       soundVolume: 0.7,
+      auto: false,
+      autoConfigured: false,
       trafficSame: 36,
       trafficOpp: 4,
       manualOverrides: { motionBlur: false, bloom: false, rain: false },
@@ -46,6 +48,14 @@ describe('render/pengaturan pemain', () => {
     expect(parsed.trafficSame).toBe(36);
     expect(parsed.trafficOpp).toBe(0);
     expect(parsed.manualOverrides).toEqual({ motionBlur: false, bloom: true, rain: false });
+    expect(parsePlayerSettings(JSON.stringify({ auto: true }))).toMatchObject({
+      auto: false,
+      autoConfigured: false,
+    });
+    expect(parsePlayerSettings(JSON.stringify({ auto: true, autoConfigured: true }))).toMatchObject({
+      auto: true,
+      autoConfigured: true,
+    });
   });
 
   it('serialize dapat dibaca kembali', () => {
@@ -102,6 +112,8 @@ describe('render/pengaturan pemain', () => {
           cameraShake: false,
           soundEnabled: false,
           soundVolume: 0.25,
+          auto: true,
+          autoConfigured: true,
           trafficSame: 6,
           trafficOpp: 2,
           manualOverrides: { motionBlur: false, bloom: true, rain: false },
@@ -113,6 +125,7 @@ describe('render/pengaturan pemain', () => {
     const { uiStore } = await import('./store');
     const s = uiStore.getState();
     expect(s.preset).toBe('low');
+    expect(s.tuning.auto).toBe(true);
     expect(s.motionBlur).toBe(false);
     expect(s.bloom).toBe(true);
     expect(s.rain).toBe(false);
@@ -121,7 +134,6 @@ describe('render/pengaturan pemain', () => {
     expect(s.soundVolume).toBeCloseTo(0.25, 9);
     expect(s.trafficSame).toBe(6);
     expect(s.trafficOpp).toBe(2);
-    expect(s.bloom).toBe(true);
     expect(s.manualOverrides.bloom).toBe(true);
   });
 });

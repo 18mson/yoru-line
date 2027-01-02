@@ -59,7 +59,7 @@ export class PlayerRig {
 
     this.head = new THREE.SpotLight(0xfff2dc, PLAYER_HEADLIGHT_INTENSITY, 95, 0.34, 0.5, 1.3);
     this.head.position.set(0, 0.5, 1.72);
-    this.head.target.position.set(0, -1.25, 14);
+    this.head.target.position.set(0, -1.0, 16);
     this.rearBounceL = new THREE.PointLight(0xff1a0a, 0.5, 3.5, 2.0);
     this.rearBounceL.position.set(-0.60, 0.62, -1.90);
     this.rearBounceR = new THREE.PointLight(0xff1a0a, 0.5, 3.5, 2.0);

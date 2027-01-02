@@ -6,6 +6,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 
 export interface MenuHandlers {
   onStart: () => void;
+  onTutorial: () => void;
 }
 
 /** Menu utama (Home): fokus tombol aktif, navigasi keyboard/gamepad, dan panel Pengaturan bertab. */
@@ -27,6 +28,10 @@ export class MenuScreen {
     this.items = Array.from(this.root.querySelectorAll<HTMLElement>('[data-menu-item]'));
     this.settingsPanel = new SettingsPanel(fx);
     this.settingsPanel.onClose = () => this.closeSettings();
+    this.settingsPanel.onReplayTutorial = () => {
+      this.closeSettings();
+      this.handlers.onTutorial();
+    };
 
     this.buttons.forEach((btn) => {
       btn.addEventListener('pointerenter', () => {
@@ -123,6 +128,7 @@ export class MenuScreen {
   private actionFor(key: string): () => void {
     switch (key) {
       case 'start': return () => this.handlers.onStart();
+      case 'tutorial': return () => this.handlers.onTutorial();
       case 'settings': return () => this.openSettings();
       default: return () => {};
     }

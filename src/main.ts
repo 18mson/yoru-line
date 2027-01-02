@@ -26,12 +26,15 @@ import { addRunToBoard, loadRecordBoard, saveRecordBoard } from './ui/records';
 import { rankForScore } from './ui/rankConfig';
 import { UiFx, type ResultData, type UiSoundPort } from './ui/uiFx';
 import { uiStore } from './ui/store';
+import { TutorialMachine } from './tutorial/tutorialMachine';
+import { TutorialOverlay } from './tutorial/tutorialOverlay';
+import { isTutorialCompleted, setTutorialCompleted } from './tutorial/tutorialStorage';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const BLOOM = { strength: 0.35, threshold: 0.9 };
 const ZERO_INPUT: Input = { thr: 0, brk: 0, steer: 0, hand: 0 };
-type Screen = 'boot' | 'menu' | 'countdown' | 'playing' | 'result';
+type Screen = 'boot' | 'menu' | 'countdown' | 'playing' | 'tutorial' | 'result';
 
 const loading = new LoadingScreen();
 
@@ -171,8 +174,15 @@ async function main(): Promise<void> {
   let lastGear = 1;
   let lastRpm = 1000;
   let lastResetSeq = 0;
+  let lastShiftRejectSeq = 0;
   let sessionBest = loadRecordBoard().best;
   fx.setBestScore(sessionBest);
+
+  const tutorial = new TutorialMachine();
+  let lastTutFreeze = false;
+  let lastTutScale = 1;
+  let tutorialBaselineCollisions = 0;
+  let tutorialOverlay!: TutorialOverlay;
 
   const resultBtns = [$<HTMLButtonElement>('runAgain'), $<HTMLButtonElement>('runHome')];
   let resultFocus = 0;
@@ -205,11 +215,14 @@ async function main(): Promise<void> {
   };
 
   const beginCountdown = (): void => {
-    if (screen === 'boot' || screen === 'countdown' || screen === 'playing') return;
+    if (screen === 'boot' || screen === 'countdown' || screen === 'playing' || screen === 'tutorial') return;
     clearResultFocus();
     menu.hide();
     physics.setAttract(false);
+    physics.setTutorial(false);
+    physics.setTimeScale(1);
     physics.setFreeze(false);
+    collisionFx.audio.setDrivePaused(false);
     physics.reset();
     collisionFx.reset(cam.position);
     hud.reset();
@@ -220,6 +233,66 @@ async function main(): Promise<void> {
       screen = 'playing';
       document.body.dataset.screen = 'playing';
     });
+  };
+
+  const applyStoreRoad = (): void => {
+    const st = uiStore.getState();
+    world.setSplineRoad(st.roadSpline, st.roadSeed, st.roadStraight, st.roadStartS, st.roadRandom);
+    physics.setRoad(st.roadSpline, st.roadSeed, st.roadStraight, st.roadStartS, st.roadRandom);
+    cameraRig.resetLook();
+    world.sliceGroup.visible = !st.roadSpline;
+    world.splineGroup.visible = st.roadSpline;
+  };
+
+  const startTutorial = (): void => {
+    if (screen === 'boot' || screen === 'countdown' || screen === 'playing' || screen === 'tutorial') return;
+    const st = uiStore.getState();
+    clearResultFocus();
+    menu.hide();
+    world.setSplineRoad(true, st.roadSeed, true, 0, false);
+    physics.setRoad(true, st.roadSeed, true, 0, false);
+    cameraRig.resetLook();
+    world.sliceGroup.visible = false;
+    world.splineGroup.visible = true;
+    physics.setAttract(false);
+    physics.setTutorial(true);
+    physics.setTimeScale(1);
+    physics.setFreeze(false);
+    physics.reset();
+    collisionFx.reset(cam.position);
+    hud.reset();
+    lastTutFreeze = false;
+    lastTutScale = 1;
+    tutorialBaselineCollisions = 0;
+    tutorial.start(uiStore.getState().tuning.auto);
+    screen = 'tutorial';
+    document.body.dataset.screen = 'playing';
+    document.body.dataset.tutorial = '1';
+    tutorialOverlay.render(tutorial.getView());
+  };
+
+  const exitTutorial = (markDone: boolean): void => {
+    if (screen !== 'tutorial') return;
+    if (markDone) setTutorialCompleted(true);
+    tutorial.stop();
+    tutorialOverlay.render(tutorial.getView());
+    delete document.body.dataset.tutorial;
+    physics.setTutorial(false);
+    physics.setTimeScale(1);
+    physics.setFreeze(false);
+    collisionFx.audio.setDrivePaused(false);
+    lastTutFreeze = false;
+    lastTutScale = 1;
+    applyStoreRoad();
+    screen = 'menu';
+    document.body.dataset.screen = 'menu';
+    physics.setAttract(true);
+    physics.reset();
+    collisionFx.reset(cam.position);
+    hud.reset();
+    sessionBest = loadRecordBoard().best;
+    fx.setBestScore(sessionBest);
+    menu.show();
   };
 
   const restartFromResult = (): void => {
@@ -294,8 +367,41 @@ async function main(): Promise<void> {
   let hud!: RunHud;
   let menu!: MenuScreen;
   hud = new RunHud(fx, restartFromResult, goHomeFromResult);
+  tutorialOverlay = new TutorialOverlay({
+    onConfirmCard: () => {
+      if (screen === 'tutorial' && tutorial.confirmCard()) collisionFx.audio.uiMenuSelect();
+    },
+    onSelectTransmission: (auto) => {
+      if (screen !== 'tutorial') return;
+      uiStore.getState().setTuning({ auto });
+      collisionFx.audio.uiMenuMove();
+      tutorialOverlay.render({ ...tutorial.getView(), transmissionAuto: auto });
+    },
+    onContinueTransmission: () => {
+      if (screen === 'tutorial' && tutorial.confirmCard()) {
+        collisionFx.audio.uiMenuSelect();
+        if (!tutorial.isActive) exitTutorial(true);
+      }
+    },
+    onRequestSkip: () => {
+      if (screen === 'tutorial' && tutorial.requestSkip()) collisionFx.audio.uiMenuMove();
+    },
+    onConfirmSkip: () => {
+      if (screen === 'tutorial' && tutorial.confirmSkip()) {
+        collisionFx.audio.uiMenuSelect();
+        exitTutorial(true);
+      }
+    },
+    onCancelSkip: () => {
+      if (screen === 'tutorial' && tutorial.cancelSkip()) collisionFx.audio.uiMenuMove();
+    },
+  });
   menu = new MenuScreen(fx, {
-    onStart: () => beginCountdown(),
+    onStart: () => {
+      if (!isTutorialCompleted()) startTutorial();
+      else beginCountdown();
+    },
+    onTutorial: () => startTutorial(),
   });
   resultBtns.forEach((btn, i) => {
     btn.addEventListener('pointerenter', () => {
@@ -402,10 +508,16 @@ async function main(): Promise<void> {
   window.addEventListener('keydown', unlockAudio, { passive: true });
 
   const input = new InputController();
-  input.onShift = (d) => physics.shift(d);
+  input.onShift = (d) => {
+    if (screen === 'playing') physics.shift(d);
+    else if (screen === 'tutorial' && tutorial.handleShiftInput(d, S.gear)) {
+      physics.shift(d);
+    }
+  };
   input.onCamera = () => uiStore.getState().toggleCamera();
   input.onReset = () => {
     if (screen === 'playing') quickRestart();
+    else if (screen === 'tutorial') tutorial.failAndRetry();
     else if (screen === 'result') restartFromResult();
   };
   input.onDebug = () => uiStore.getState().toggleDebug();
@@ -420,14 +532,28 @@ async function main(): Promise<void> {
   };
   input.onConfirm = () => {
     if (screen === 'menu') menu.confirm();
-    else if (screen === 'result') {
+    else if (screen === 'tutorial') {
+      if (tutorial.currentPhase === 'card' && tutorial.confirmCard()) {
+        collisionFx.audio.uiMenuSelect();
+        if (!tutorial.isActive) exitTutorial(true);
+      } else if (tutorial.currentPhase === 'confirmSkip' && tutorial.confirmSkip()) {
+        collisionFx.audio.uiMenuSelect();
+        exitTutorial(true);
+      }
+    } else if (screen === 'result') {
       if (!fx.isResultDone) fx.skipResult();
       else confirmResultFocus();
     }
   };
   input.onBack = () => {
     if (screen === 'menu') menu.back();
-    else if (screen === 'result') goHomeFromResult();
+    else if (screen === 'tutorial') {
+      if (tutorial.currentPhase === 'confirmSkip') {
+        if (tutorial.cancelSkip()) collisionFx.audio.uiMenuMove();
+      } else if (tutorial.requestSkip()) {
+        collisionFx.audio.uiMenuMove();
+      }
+    } else if (screen === 'result') goHomeFromResult();
   };
   input.onNav = (d) => {
     if (screen === 'menu') menu.move(d);
@@ -435,7 +561,12 @@ async function main(): Promise<void> {
   };
   input.onNavX = (d) => {
     if (screen === 'menu') menu.moveX(d);
-    else if (screen === 'result') moveResultFocus(d);
+    else if (screen === 'tutorial' && tutorial.currentPhase === 'card' && tutorial.currentStep.isTransmissionCard) {
+      const auto = d < 0;
+      uiStore.getState().setTuning({ auto });
+      collisionFx.audio.uiMenuMove();
+      tutorialOverlay.render({ ...tutorial.getView(), transmissionAuto: auto });
+    } else if (screen === 'result') moveResultFocus(d);
   };
   input.onReplay = () => {
     if (screen === 'result') restartFromResult();
@@ -453,25 +584,76 @@ async function main(): Promise<void> {
     const el = Math.min(0.05, rawDt / 1000);
     last = now;
     input.poll(now);
-    const sceneDt = screen === 'result' ? 0 : el;
+    const renderMs = performance.timeOrigin + now;
+    const { x, z, psi, originX, originZ } = physics.poseAt(renderMs);
+    const meshStart = performance.now();
+    world.setWorldOrigin(originX, originZ);
+    const carProj = world.projectSpline(x, z);
+    const carSample = carProj ? carProj.sample : null;
+    const roadY = carSample ? carSample.y : 0;
+
+    let inp = screen === 'playing' ? input.read() : ZERO_INPUT;
+    let sceneDt = screen === 'result' ? 0 : el;
+    let tutHorn = false;
+    if (screen === 'tutorial') {
+      const rawInp = input.read();
+      if (physics.run.crashed || physics.run.collisions > tutorialBaselineCollisions) {
+        tutorialBaselineCollisions = physics.run.collisions;
+        tutorial.failAndRetry();
+      }
+      const cmd = tutorial.tick({
+        dt: el,
+        speedKmh: Math.abs(S.u) * 3.6,
+        playerS: carProj ? carProj.s : z,
+        playerD: carProj ? carProj.d : x,
+        leadNpcGapM: physics.leadNpcGapM,
+        hornNpcMoved: physics.hornNpcMoved,
+        gear: S.gear,
+        rpm: S.rpm,
+        nearMisses: physics.run.nearMisses,
+        horn: input.hornDown(),
+        autoMode: uiStore.getState().tuning.auto,
+        input: rawInp,
+        device: input.device,
+      });
+      if (cmd.retrySpeedMs !== null) {
+        physics.tutorialRetry(cmd.retrySpeedMs);
+        resetCollisionFx();
+        tutorialBaselineCollisions = physics.run.collisions;
+      }
+      if (cmd.spawnTraffic !== null) {
+        physics.setTutorialScenario(cmd.spawnTraffic);
+      }
+      if (cmd.freeze !== lastTutFreeze) {
+        lastTutFreeze = cmd.freeze;
+        physics.setFreeze(cmd.freeze);
+        collisionFx.audio.setDrivePaused(cmd.freeze);
+      }
+      if (cmd.timeScale !== lastTutScale) {
+        lastTutScale = cmd.timeScale;
+        physics.setTimeScale(cmd.timeScale);
+      }
+      inp = cmd.effectiveInput;
+      tutHorn = cmd.effectiveHorn;
+      sceneDt = cmd.freeze ? 0 : el * cmd.timeScale;
+      tutorialOverlay.render(tutorial.getView());
+      if (!tutorial.isActive) {
+        exitTutorial(true);
+      }
+    }
     sceneTime += sceneDt;
-    const inp = screen === 'playing' ? input.read() : ZERO_INPUT;
     physics.setInput(inp);
-    const hornOn = screen === 'playing' && !physics.run.crashed && input.hornDown();
+    const hornOn = screen === 'playing'
+      ? !physics.run.crashed && input.hornDown()
+      : screen === 'tutorial'
+        ? tutHorn
+        : false;
     physics.setHorn(hornOn);
     collisionFx.audio.setHorn(hornOn);
     const braking = inp.brk > 0.05 || inp.hand > 0.5 || physics.run.crashed;
     world.setBraking(braking);
     const rearInt = braking ? 1.45 : 0.5;
-
-    const renderMs = performance.timeOrigin + now;
-    const { x, z, psi, originX, originZ } = physics.poseAt(renderMs);
-    const meshStart = performance.now();
     const t = sceneTime;
-    world.setWorldOrigin(originX, originZ);
-    const carProj = world.projectSpline(x, z);
-    const carSample = carProj ? carProj.sample : null;
-    const roadY = carSample ? carSample.y : 0;
     rig.applyPose({ x, z, psi, roadY, dt: sceneDt, state: S });
 
     const camState = uiStore.getState();
@@ -503,8 +685,9 @@ async function main(): Promise<void> {
       // Snapshot pertama setelah reset/ganti jalan: jangan anggap perubahan gigi sebagai shift.
       lastResetSeq = physics.resetSeq;
       lastGear = S.gear;
+      lastShiftRejectSeq = S.shiftRejectSeq;
     } else if (S.gear !== lastGear) {
-      if (screen === 'playing' && !physics.run.crashed) {
+      if ((screen === 'playing' || screen === 'tutorial') && !physics.run.crashed) {
         const up = S.gear > lastGear;
         collisionFx.audio.onShift(up, lastRpm);
         if (camState.cameraShake) {
@@ -512,6 +695,14 @@ async function main(): Promise<void> {
         }
       }
       lastGear = S.gear;
+    }
+    if (S.shiftRejectSeq !== lastShiftRejectSeq) {
+      if ((screen === 'playing' || screen === 'tutorial') && !physics.run.crashed) {
+        collisionFx.audio.onShiftReject();
+        hud.flashShiftReject();
+        if (screen === 'tutorial') tutorial.notifyShiftRejected();
+      }
+      lastShiftRejectSeq = S.shiftRejectSeq;
     }
     lastRpm = S.rpm;
     const feedback = collisionFx.update(sceneDt, {
@@ -525,6 +716,7 @@ async function main(): Promise<void> {
       slipRatio: S.slipRatio,
       shiftCut: 1 - shiftDriveFactor(S),
       blip: shiftBlipAmount(S),
+      revCut: S.revCut,
     }, camState.cameraFlash);
     cameraRig.update(cam, {
       x,
@@ -560,8 +752,8 @@ async function main(): Promise<void> {
     rig.setRearBounceIntensity(rearInt * mirrorSide.farKeep);
 
     const speed = Math.abs(S.u);
-    if (screen === 'countdown' || screen === 'playing') {
-      hud.updateDrive({ speedKmh: speed * 3.6, gear: S.gear, rpm: S.rpm, dt: el });
+    if (screen === 'countdown' || screen === 'playing' || screen === 'tutorial') {
+      hud.updateDrive({ speedKmh: speed * 3.6, gear: S.gear, rpm: S.rpm, dt: el, auto: uiStore.getState().tuning.auto });
     }
     if (screen === 'playing') {
       const ended = hud.updateRun({

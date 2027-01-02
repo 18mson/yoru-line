@@ -1,5 +1,5 @@
 import { PHYSICS_DT, SNAP, Simulation } from './sim';
-import { SLICE_START, collideSlice500, emptyWallContact } from '../road/slice500';
+import { PLAYER_HALF_L, SLICE_START, collideSlice500, emptyWallContact, leftLaneCenterX } from '../road/slice500';
 import { CHUNK_LEN, RoadSpline, collideSpline } from '../road/spline';
 import { routeSectorAtS, routeSectorSpanAtS, type RouteSectorSpan } from '../road/route';
 import { TrafficManager, packTrafficCars, resetWreck } from '../traffic/traffic';
@@ -8,6 +8,7 @@ import { collideTraffic } from '../traffic/collision';
 import { collisionKindFor, pushCollisionEvent, snapshotCollisionRing } from '../traffic/collisionEvents';
 import { RunTracker } from '../traffic/runScore';
 import type { CollisionEvent, CollisionKind, FromWorker, ToWorker } from './protocol';
+import type { ScriptedNpcSpec } from '../tutorial/tutorialSteps';
 import { HITSTOP_MS } from '../ui/uiFx';
 
 const ORIGIN_THRESHOLD = 2000;
@@ -77,6 +78,8 @@ let npcWreck = true;
 let collisionDamage = true;
 let attractEnabled = false;
 let frozen = false;
+let tutorialEnabled = false;
+let tutorialTimeScale = 1;
 
 // Sektor traffic: rute tetap memakai tabel eksplisit; generator acak ?dev=1 memakai
 // siklus sementara lama agar kepadatan sektor tetap terdefinisi saat menguji seed.
@@ -114,9 +117,16 @@ const contactCooldown = new Map<number, number>();
 
 function resetTraffic(playerS: number): void {
   trafficMgr = new TrafficManager(
-    { seed: spline.seed, sameDirCount: trafficSame, oppDirCount: trafficOpp, sectorAt: sectorAtS },
+    {
+      seed: spline.seed,
+      sameDirCount: tutorialEnabled ? 0 : trafficSame,
+      oppDirCount: tutorialEnabled ? 0 : trafficOpp,
+      sectorAt: sectorAtS,
+    },
     playerS,
   );
+  trafficMgr.scriptedOnly = tutorialEnabled;
+  if (tutorialEnabled) trafficMgr.clearCars();
   trafficMgr.wreckEnabled = npcWreck;
   trafficMgr.setHorn(false);
   currentPlayerS = playerS;
@@ -283,7 +293,7 @@ const ctx = self as unknown as {
 
 ctx.onmessage = (e) => {
   const m = e.data;
-  if (m.type === 'input') sim.input = tracker.crashed ? { ...CRASH_INPUT } : m.input;
+  if (m.type === 'input') sim.input = (tracker.crashed && !tutorialEnabled) ? { ...CRASH_INPUT } : m.input;
   else if (m.type === 'tuning') sim.tuning = m.tuning;
   else if (m.type === 'shift') sim.shift(m.d);
   else if (m.type === 'horn') trafficMgr.setHorn(m.held);
@@ -301,7 +311,7 @@ ctx.onmessage = (e) => {
   } else if (m.type === 'trafficDensity') {
     trafficSame = Math.max(0, Math.floor(m.sameDir));
     trafficOpp = Math.max(0, Math.floor(m.oppDir));
-    trafficMgr.setDensity(trafficSame, trafficOpp, currentPlayerS);
+    if (!tutorialEnabled) trafficMgr.setDensity(trafficSame, trafficOpp, currentPlayerS);
   } else if (m.type === 'npcPassThrough') {
     npcPassThrough = m.enabled;
   } else if (m.type === 'npcWreck') {
@@ -328,8 +338,74 @@ ctx.onmessage = (e) => {
     }
   } else if (m.type === 'freeze') {
     frozen = m.frozen;
+  } else if (m.type === 'tutorial') {
+    tutorialEnabled = m.enabled;
+    tutorialTimeScale = 1;
+    trafficMgr.scriptedOnly = tutorialEnabled;
+    if (tutorialEnabled) {
+      attractEnabled = false;
+      trafficMgr.clearCars();
+      tracker.reset();
+    }
+  } else if (m.type === 'tutorialScenario') {
+    applyTutorialScenario(m.cars);
+  } else if (m.type === 'tutorialRetry') {
+    retryTutorialStep(m.speedMs, m.laneX);
+  } else if (m.type === 'timeScale') {
+    tutorialTimeScale = Math.max(0.05, Math.min(1, m.scale));
   }
 };
+
+function nearestPlayerLane(d: number): 0 | 1 | 2 {
+  let best: 0 | 1 | 2 = 1;
+  let bestDist = Infinity;
+  for (const lane of [0, 1, 2] as const) {
+    const dist = Math.abs(d - leftLaneCenterX(lane));
+    if (dist < bestDist) { bestDist = dist; best = lane; }
+  }
+  return best;
+}
+
+function currentPlayerD(): number {
+  if (!roadEnabled) return sim.state.x;
+  return spline.project(sim.state.x, sim.state.z, hintS).d;
+}
+
+function applyTutorialScenario(specs: readonly ScriptedNpcSpec[]): void {
+  const playerLane = nearestPlayerLane(currentPlayerD());
+  const blockerLane: 0 | 1 | 2 = playerLane === 1 ? 2 : playerLane === 0 ? 2 : 0;
+  trafficMgr.scriptedOnly = true;
+  trafficMgr.setScriptedCars(specs.map((sp) => ({
+    s: currentPlayerS + sp.sOffset,
+    lane: sp.lane === 'player' ? playerLane : sp.lane === 'blocker' ? blockerLane : sp.lane,
+    speedKmh: sp.speedKmh,
+    braking: sp.braking,
+  })));
+}
+
+function retryTutorialStep(speedMs: number, laneX?: number): void {
+  const targetD = laneX ?? SLICE_START.x;
+  const targetS = Math.max(SLICE_START.z, currentPlayerS);
+  const gear = speedMs > 16 ? 3 : speedMs > 15 ? 2 : 1;
+  if (roadEnabled) {
+    while (targetS + 750 > spline.totalLength) spline.appendChunk();
+    const sp = spline.sampleAt(targetS);
+    sim.placeAt(sp.x + targetD * sp.nx, sp.z + targetD * sp.nz, sp.yaw, speedMs, gear);
+    hintS = targetS;
+  } else {
+    sim.placeAt(targetD, targetS, 0, speedMs, gear);
+  }
+  currentPlayerS = targetS;
+  tracker.reset();
+  contactCooldown.clear();
+  collisionRing.length = 0;
+  wallEventTimer = 0;
+  carEventTimers.clear();
+  slowmoRemaining = 0;
+  hitstopRemaining = 0;
+  hitstopCooldown = 0;
+  sim.input = { thr: 0, brk: 0, steer: 0, hand: 0 };
+}
 
 const clampUnit = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 
@@ -370,11 +446,12 @@ setInterval(() => {
       if (hitstopRemaining > 1e-6) rawDt = 0;
     }
     if (attractEnabled) sim.input = attractInput();
-    else if (tracker.crashed) sim.input = { ...CRASH_INPUT };
+    else if (tracker.crashed && !tutorialEnabled) sim.input = { ...CRASH_INPUT };
     if (rawDt > 0) {
       const slowmo = slowmoRemaining > 0;
       if (slowmo) slowmoRemaining = Math.max(0, slowmoRemaining - rawDt);
-      sim.advance(rawDt * (slowmo ? SLOWMO_SCALE : 1));
+      const scale = slowmo ? SLOWMO_SCALE : tutorialTimeScale;
+      sim.advance(rawDt * scale);
     }
     if (roadEnabled && Math.hypot(sim.state.x, sim.state.z) > ORIGIN_THRESHOLD) {
       const dx = Math.round(sim.state.x);
@@ -390,6 +467,16 @@ setInterval(() => {
     data[SNAP.r] = 0;
   }
   const traffic = packTrafficCars(trafficMgr.cars);
+  let leadNpcGapM: number | null = null;
+  let hornNpcMoved = false;
+  for (const c of trafficMgr.cars) {
+    if (c.dir !== 1) continue;
+    const gap = c.s - currentPlayerS - c.halfL - PLAYER_HALF_L;
+    if (gap > 0 && (leadNpcGapM === null || gap < leadNpcGapM)) leadNpcGapM = gap;
+    if (tutorialEnabled && (c.targetLane !== c.lane || c.laneChangeProgress > 0.2)) {
+      hornNpcMoved = true;
+    }
+  }
   const span = sectorSpanAtS(currentPlayerS);
   const msg: FromWorker = {
     type: 'snapshot',
@@ -405,6 +492,8 @@ setInterval(() => {
     sectorRemainingM: span.remainingM,
     resetSeq,
     run: tracker.snapshot(),
+    leadNpcGapM,
+    hornNpcMoved,
     collisions: snapshotCollisionRing(collisionRing),
   };
   ctx.postMessage(msg, [data.buffer, traffic.buffer]);
