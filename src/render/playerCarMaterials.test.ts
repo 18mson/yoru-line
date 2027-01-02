@@ -9,6 +9,7 @@ describe('playerCarMaterialRole', () => {
     expect(playerCarMaterialRole('Lens')).toBe('lens');
     expect(playerCarMaterialRole('Trim')).toBe('trim');
     expect(playerCarMaterialRole('Chrome')).toBe('chrome');
+    expect(playerCarMaterialRole('Mirror')).toBe('mirror');
     expect(playerCarMaterialRole('Interior')).toBe('interior');
     expect(playerCarMaterialRole('Headlight')).toBe('headlight');
     expect(playerCarMaterialRole('Taillight')).toBe('taillight');

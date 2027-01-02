@@ -84,7 +84,7 @@ export type ToWorker =
   | { type: 'freeze'; frozen: boolean }
   /** Mode tutorial interaktif: jalan lurus, traffic skrip tanpa director, tanpa rekor. */
   | { type: 'tutorial'; enabled: boolean }
-  | { type: 'tutorialScenario'; cars: readonly ScriptedNpcSpec[] }
+  | { type: 'tutorialScenario'; cars: readonly ScriptedNpcSpec[]; reset?: boolean }
   | { type: 'tutorialRetry'; speedMs: number; laneX?: number }
   | { type: 'timeScale'; scale: number };
 
@@ -111,6 +111,8 @@ export type FromWorker = {
   leadNpcGapM: number | null;
   /** True saat NPC skrip mulai minggir akibat klakson tutorial. */
   hornNpcMoved: boolean;
+  /** True bila semua NPC tutorial sudah terlewati bersih ke belakang kamera. */
+  tutorialNpcsCleared: boolean;
   /** Ring 8 event tabrakan terakhir agar burst antar-snapshot tidak hilang. */
   collisions: CollisionEvent[];
 };

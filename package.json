@@ -10,7 +10,8 @@
     "test": "vitest run",
     "verify": "tsc --noEmit && vitest run",
     "assets:cars": "node scripts/split-car-pack.mjs",
-    "assets:player": "node scripts/prepare-player-car.mjs"
+    "assets:player": "node scripts/prepare-player-car.mjs",
+    "assets:driver": "node scripts/prepare-driver.mjs"
   },
   "dependencies": {
     "three": "^0.188.0",

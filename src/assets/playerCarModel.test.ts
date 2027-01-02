@@ -71,7 +71,11 @@ describe('model mobil pemain (car_player.glb)', () => {
         for (let i = 0; i < pos.length; i++) expect(Number.isFinite(pos[i])).toBe(true);
       }
     }
-    expect(totalTris).toBe(71700);
+    expect(totalTris).toBe(74440);
+    const bodyNode = root.listNodes().find((n) => n.getName() === 'body')!;
+    const mirrorPrim = bodyNode.getMesh()!.listPrimitives().find((p) => p.getMaterial()?.getName() === 'Mirror');
+    expect(mirrorPrim, 'primitif Mirror (spion kiri/kanan + cermin tengah)').toBeTruthy();
+    expect(mirrorPrim!.getIndices()!.getCount() / 3).toBe(146);
 
     const bboxCenterAndSizeYZ = (prim: Primitive) => {
       const pos = prim.getAttribute('POSITION')!.getArray()!;
@@ -278,6 +282,76 @@ describe('model mobil pemain (car_player.glb)', () => {
         expect(badCorners90 / (triCount * 3)).toBeLessThan(0.0005);
       }
     }
+  });
+
+  it('setir punya node steer_wheel terpisah di pivot pusat, sumbu putar Z lokal, material Interior', async () => {
+    const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
+    const doc = await io.read(new URL('../../public/models/car_player.glb', import.meta.url).pathname);
+    const root = doc.getRoot();
+    const node = root.listNodes().find((n) => n.getName() === 'steer_wheel');
+    expect(node).toBeTruthy();
+    expect(node!.getParentNode()?.getName()).toBe('car_player');
+    // Pivot di pusat cincin setir (ruang model mobil: +X kiri, +Y atas, +Z depan).
+    const t = node!.getTranslation();
+    expect(t[0]).toBeCloseTo(0.3524, 3);
+    expect(t[1]).toBeCloseTo(0.6213, 3);
+    expect(t[2]).toBeCloseTo(0.1776, 3);
+    // Rotasi dasar hanya tilt terhadap X (sumbu putar tetap Z lokal): X lokal = kiri mobil,
+    // Z lokal menghadap pengemudi dan miring ~18,15° ke atas dari garis pandang ke belakang.
+    const [qx, qy, qz, qw] = node!.getRotation();
+    expect(Math.hypot(qy, qz)).toBeLessThan(1e-4);
+    const rotX = (v: number[]): number[] => {
+      const [x, y, z] = v;
+      const ix = qw * x + qy * z - qz * y;
+      const iy = qw * y + qz * x - qx * z;
+      const iz = qw * z + qx * y - qy * x;
+      const iw = -qx * x - qy * y - qz * z;
+      return [
+        ix * qw + iw * -qx + iy * -qz - iz * -qy,
+        iy * qw + iw * -qy + iz * -qx - ix * -qz,
+        iz * qw + iw * -qz + ix * -qy - iy * -qx,
+      ];
+    };
+    const zAxis = rotX([0, 0, 1]);
+    const tiltDeg = (Math.acos(Math.min(1, Math.max(-1, zAxis[2] * -1))) * 180) / Math.PI;
+    expect(tiltDeg).toBeGreaterThan(18.0);
+    expect(tiltDeg).toBeLessThan(18.3);
+    expect(Math.abs(zAxis[0])).toBeLessThan(1e-3);
+    expect(zAxis[1]).toBeCloseTo(Math.sin((tiltDeg * Math.PI) / 180), 4);
+    expect(zAxis[2]).toBeLessThan(-0.94);
+    const xAxis = rotX([1, 0, 0]);
+    expect(xAxis[0]).toBeGreaterThan(0.999);
+
+    const mesh = node!.getMesh();
+    expect(mesh).toBeTruthy();
+    const prims = mesh!.listPrimitives();
+    expect(prims).toHaveLength(1);
+    expect(prims[0].getMaterial()?.getName()).toBe('Interior');
+    expect(prims[0].getIndices()!.getCount() / 3).toBe(3551);
+
+    // Geometri lokal: cincin ±0,181 × ±0,167 (elips karena regangan X bodi) dan
+    // batang kemudi memanjang ke depan (−Z lokal) hingga ~0,29 m.
+    const pos = prims[0].getAttribute('POSITION')!.getArray()!;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    let minZ = Infinity, maxZ = -Infinity, ringR = 0;
+    for (let i = 0; i < pos.length; i += 3) {
+      const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+      minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
+      if (z > -0.04) ringR = Math.max(ringR, Math.hypot(x, y));
+    }
+    expect(Math.abs(minX + maxX)).toBeLessThan(0.002);
+    expect(maxX - minX).toBeGreaterThan(0.35);
+    expect(maxX - minX).toBeLessThan(0.37);
+    expect(minY).toBeLessThan(-0.16);
+    expect(maxY).toBeGreaterThan(0.16);
+    expect(ringR).toBeGreaterThan(0.175);
+    expect(ringR).toBeLessThan(0.185);
+    expect(minZ).toBeLessThan(-0.27);
+    expect(minZ).toBeGreaterThan(-0.31);
+    expect(maxZ).toBeGreaterThan(0.01);
+    expect(maxZ).toBeLessThan(0.04);
   });
 
   it('ukuran OBB manifest mobil pemain tidak berubah', async () => {

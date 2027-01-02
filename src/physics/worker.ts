@@ -346,14 +346,19 @@ ctx.onmessage = (e) => {
   } else if (m.type === 'tutorial') {
     tutorialEnabled = m.enabled;
     tutorialTimeScale = 1;
+    frozen = false;
+    slowmoRemaining = 0;
     trafficMgr.scriptedOnly = tutorialEnabled;
     if (tutorialEnabled) {
       attractEnabled = false;
       trafficMgr.clearCars();
       tracker.reset();
+    } else {
+      // Lanjutkan langsung sebagai run resmi dari posisi & kecepatan saat ini.
+      tracker.reset();
     }
   } else if (m.type === 'tutorialScenario') {
-    applyTutorialScenario(m.cars);
+    applyTutorialScenario(m.cars, m.reset ?? true);
   } else if (m.type === 'tutorialRetry') {
     retryTutorialStep(m.speedMs, m.laneX);
   } else if (m.type === 'timeScale') {
@@ -376,7 +381,7 @@ function currentPlayerD(): number {
   return spline.project(sim.state.x, sim.state.z, hintS).d;
 }
 
-function applyTutorialScenario(specs: readonly ScriptedNpcSpec[]): void {
+function applyTutorialScenario(specs: readonly ScriptedNpcSpec[], reset = true): void {
   const playerLane = nearestPlayerLane(currentPlayerD());
   const blockerLane: 0 | 1 | 2 = playerLane === 1 ? 2 : playerLane === 0 ? 2 : 0;
   trafficMgr.scriptedOnly = true;
@@ -385,7 +390,7 @@ function applyTutorialScenario(specs: readonly ScriptedNpcSpec[]): void {
     lane: sp.lane === 'player' ? playerLane : sp.lane === 'blocker' ? blockerLane : sp.lane,
     speedKmh: sp.speedKmh,
     braking: sp.braking,
-  })));
+  })), reset, currentPlayerS);
 }
 
 function retryTutorialStep(speedMs: number, laneX?: number): void {
@@ -485,10 +490,12 @@ setInterval(() => {
   const traffic = packTrafficCars(trafficMgr.cars);
   let leadNpcGapM: number | null = null;
   let hornNpcMoved = false;
+  let tutorialNpcsCleared = true;
   for (const c of trafficMgr.cars) {
     if (c.dir !== 1) continue;
     const gap = c.s - currentPlayerS - c.halfL - PLAYER_HALF_L;
     if (gap > 0 && (leadNpcGapM === null || gap < leadNpcGapM)) leadNpcGapM = gap;
+    if (c.s + c.halfL >= currentPlayerS - 10) tutorialNpcsCleared = false;
     if (tutorialEnabled && (c.targetLane !== c.lane || c.laneChangeProgress > 0.2)) {
       hornNpcMoved = true;
     }
@@ -510,6 +517,7 @@ setInterval(() => {
     run: tracker.snapshot(),
     leadNpcGapM,
     hornNpcMoved,
+    tutorialNpcsCleared,
     collisions: snapshotCollisionRing(collisionRing),
   };
   ctx.postMessage(msg, [data.buffer, traffic.buffer]);

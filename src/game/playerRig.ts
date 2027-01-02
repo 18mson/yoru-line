@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { loadCar, parseGlb, type LoadedCar } from '../assets/loader';
 import { MANIFEST } from '../assets/manifest';
 import type { CarState } from '../physics/car';
+import { CockpitGaugeCluster } from '../render/cockpitGauge';
 import { CONTACT_SHADOW_Y, createContactShadowMesh, createDynamicCastShadowMesh } from '../render/contactShadow';
 import { smoothDynamicShadow, type DynamicShadowState } from '../render/dynamicShadowMath';
 import { DEFAULT_BODY_ENV_INTENSITY, setPlayerBodyEnvIntensity, setPlayerDentUniforms, upgradeCarMaterials } from '../render/carMaterials';
@@ -11,6 +12,9 @@ import { LAMP_FRONT_LEFT, LAMP_FRONT_RIGHT, LAMP_REAR_LEFT, LAMP_REAR_RIGHT, lam
 import type { Slice31World } from '../render/slice31';
 import { composeWheelPose } from '../render/wheelPose';
 import { uiStore } from '../ui/store';
+import { COCKPIT_EYE, type CockpitPose } from './cockpitCamera';
+import { DriverRig } from './driverRig';
+import { composeSteerWheelPose, steeringWheelAngle } from './steeringWheel';
 
 export const PLAYER_HEADLIGHT_INTENSITY = 46;
 
@@ -34,6 +38,8 @@ export class PlayerRig {
   private readonly castShadow: THREE.Mesh;
   private dynShadowState: DynamicShadowState = { localX: 0, localZ: 0, scaleX: 1, scaleZ: 1, opacity: 0 };
   private model: LoadedCar | null = null;
+  private readonly driver = new DriverRig();
+  private readonly gauge = new CockpitGaugeCluster();
   private bodyEnvIntensity = DEFAULT_BODY_ENV_INTENSITY;
   private lampMask = 0;
   /** Transformasi balik ruang lokal mobil → ruang geometri mesh bodi (untuk penyok visual). */
@@ -42,7 +48,10 @@ export class PlayerRig {
   private readonly meshDents: Dent[] = [];
   private rearBounceBase = 0;
   private readonly wheelBase: THREE.Quaternion[] = [];
+  private steerWheelBase: THREE.Quaternion | null = null;
   private readonly spin = [0, 0, 0, 0];
+  private readonly cockpitEye = new THREE.Vector3(COCKPIT_EYE[0], COCKPIT_EYE[1], COCKPIT_EYE[2]);
+  private readonly cockpitTmp = new THREE.Vector3();
 
   constructor(scene: THREE.Scene, private readonly world: Slice31World) {
     // mobil: car (posisi, yaw) > body (pitch, roll) > model dari manifest
@@ -69,6 +78,8 @@ export class PlayerRig {
   }
 
   private setModel(m: LoadedCar): void {
+    this.driver.detach();
+    this.gauge.detach();
     if (this.model) this.body.remove(this.model.root);
     this.model = m;
     upgradeCarMaterials(m.root, true, this.world.taillightIntensity, this.bodyEnvIntensity, this.world.brakeLightIntensity);
@@ -83,9 +94,15 @@ export class PlayerRig {
       }
     });
     this.body.add(m.root);
+    // Pengemudi & kluster instrumen 3D hanya cocok dengan interior car_player.glb (bukan placeholder/unggahan lain).
+    if (m.id === 'car.player' && m.source === 'glb') {
+      this.driver.attach(m.model, m.steerWheel);
+      this.gauge.attach(m.model);
+    }
     this.world.setMaterialsEnabled(true, m.root);
     this.wheelBase.length = 0;
     m.wheels.forEach((w) => this.wheelBase.push(w.quaternion.clone()));
+    this.steerWheelBase = m.steerWheel ? m.steerWheel.quaternion.clone() : null;
     this.applyDentUniforms();
     uiStore.getState().setAssetInfo(m.message);
   }
@@ -125,7 +142,8 @@ export class PlayerRig {
   }
 
   async loadInitialModel(): Promise<void> {
-    this.setModel(await loadCar('car.player'));
+    const [car] = await Promise.all([loadCar('car.player'), this.driver.load()]);
+    this.setModel(car);
   }
 
   async loadModelFile(file: File): Promise<void> {
@@ -144,6 +162,7 @@ export class PlayerRig {
     this.car.position.set(x, roadY, z);
     this.car.rotation.set(-Math.atan(slopeAlong), psi, 0);
     this.body.rotation.set(-state.pitch * 0.004, 0, state.roll * 0.005);
+    let wheelAngle = 0;
     if (this.model) {
       this.model.wheels.forEach((w, i) => {
         this.spin[i] += state.w[i] * dt;
@@ -152,7 +171,56 @@ export class PlayerRig {
         const q = composeWheelPose(i < 2 ? state.steer : 0, [b.x, b.y, b.z, b.w], this.spin[i]);
         w.quaternion.set(q[0], q[1], q[2], q[3]);
       });
+      const steerWheel = this.model.steerWheel;
+      if (steerWheel && this.steerWheelBase) {
+        const b = this.steerWheelBase;
+        wheelAngle = steeringWheelAngle(state.steer);
+        const q = composeSteerWheelPose([b.x, b.y, b.z, b.w], wheelAngle);
+        steerWheel.quaternion.set(q[0], q[1], q[2], q[3]);
+      }
     }
+    this.driver.update(dt, wheelAngle);
+  }
+
+  /** Sembunyikan kepala+helm pengemudi (untuk kamera POV kokpit). */
+  setDriverHeadVisible(visible: boolean): void {
+    this.driver.setHeadVisible(visible);
+  }
+
+  /** Kedipkan peringatan merah pada panel instrumen 3D saat turun gigi ditolak di redline. */
+  flashShiftReject(): void {
+    this.gauge.flashShiftReject();
+  }
+
+  /** Perbarui speedometer & takometer 3D di dashboard (hanya menggambar ulang saat kokpit aktif). */
+  updateCockpitGauge(
+    dt: number,
+    speedKmh: number,
+    rpm: number,
+    gear: number,
+    auto: boolean,
+    cockpitActive: boolean,
+  ): void {
+    this.gauge.update(dt, speedKmh, rpm, gear, auto, cockpitActive);
+  }
+
+  /** Isi pose kamera POV kokpit di dunia dari node model mobil (koordinat lokal = glb-world). */
+  getCockpitPose(out: CockpitPose): void {
+    const anchor = this.model?.model ?? this.body;
+    anchor.updateWorldMatrix(true, false);
+    const m = anchor.matrixWorld;
+    this.cockpitTmp.copy(this.cockpitEye).applyMatrix4(m);
+    out.x = this.cockpitTmp.x;
+    out.y = this.cockpitTmp.y;
+    out.z = this.cockpitTmp.z;
+    this.cockpitTmp.set(0, 0, 1).transformDirection(m).normalize();
+    out.fx = this.cockpitTmp.x;
+    out.fy = this.cockpitTmp.y;
+    out.fz = this.cockpitTmp.z;
+    this.cockpitTmp.set(0, 1, 0).transformDirection(m).normalize();
+    out.ux = this.cockpitTmp.x;
+    out.uy = this.cockpitTmp.y;
+    out.uz = this.cockpitTmp.z;
   }
 
   updateDynamicShadow(

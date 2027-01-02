@@ -17,7 +17,8 @@ type BoolToggleKey =
 export interface UiState {
   tuning: Tuning;
   autoConfigured: boolean;
-  cameraMode: 0 | 1;
+  /** 0 = chase normal, 1 = chase dekat, 2 = POV kokpit (siklus tombol C). */
+  cameraMode: 0 | 1 | 2;
   cameraShake: boolean;
   cameraFlash: boolean;
   /** Suara mesin & efek (default nyala; AudioContext aktif setelah gestur pertama). */
@@ -179,7 +180,7 @@ export const uiStore = createStore<UiState>((set) => {
       tuning: { ...s.tuning, ...patch },
       ...(patch.auto !== undefined ? { autoConfigured: true } : {}),
     })),
-    toggleCamera: () => set((s) => ({ cameraMode: s.cameraMode ? 0 : 1 })),
+    toggleCamera: () => set((s) => ({ cameraMode: ((s.cameraMode + 1) % 3) as 0 | 1 | 2 })),
     toggleCameraShake: toggle('cameraShake'),
     toggleCameraFlash: toggle('cameraFlash'),
     toggleSound: toggle('soundEnabled'),

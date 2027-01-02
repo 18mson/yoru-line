@@ -1,11 +1,14 @@
 import type * as THREE from 'three/webgpu';
 import type { SplineProjection } from '../road/spline';
 import { OUTER_BARRIER_X } from '../road/slice500';
+import {
+  COCKPIT_LOOK_AHEAD, COCKPIT_LOOK_DOWN, cockpitFov, type CockpitPose,
+} from './cockpitCamera';
 import { SIDE_CAM_HEIGHT, sideCamOffset, smoothSideBlend } from './sideCamera';
 import { computeCinematicMenuCamera } from './cinematicCamera';
 
 export interface CameraState {
-  cameraMode: 0 | 1;
+  cameraMode: 0 | 1 | 2;
   cameraShake: boolean;
   expCamStreak: boolean;
   expCamDist: number;
@@ -23,6 +26,8 @@ export interface CameraFrameInput {
   timeSec: number;
   sideInput: number;
   cinematic?: boolean;
+  /** Pose mata pengemudi di dunia; dipakai saat state.cameraMode === 2. */
+  cockpit?: CockpitPose;
   state: CameraState;
   /** Getaran & tendangan FOV dari CollisionFeedback (sebelumnya dikali toggle cameraShake). */
   feedbackShake: number;
@@ -52,9 +57,11 @@ export class CameraRig {
   update(cam: THREE.PerspectiveCamera, frame: CameraFrameInput, out: CameraFrameResult): CameraFrameResult {
     const { x, z, psi, roadY, speedMs, dt, timeSec: t, state, projectSpline } = frame;
     const camMode = state.cameraMode;
+    const cockpitOn = camMode === 2 && !frame.cinematic && !!frame.cockpit;
     const speed = speedMs;
     const sh = state.cameraShake ? Math.max(0, speed - 30) * 0.0004 : 0;
     const collisionShake = state.cameraShake ? frame.feedbackShake : 0;
+    const fovKick = state.cameraShake ? frame.feedbackFovKick : 0;
     // Noise halus berbasis waktu (bukan acak per frame) agar getaran tidak memicu crawl texel refleksi.
     const shakeX = (Math.sin(t * 7.3) + Math.sin(t * 13.7 + 1.3) + Math.sin(t * 23.1 + 4.1)) / 3;
     const shakeY = (Math.sin(t * 9.1 + 2.2) + Math.sin(t * 17.3 + 0.7) + Math.sin(t * 27.9 + 5.0)) / 3;
@@ -63,20 +70,20 @@ export class CameraRig {
     // Bekukan arah kamera saat berhenti: jitter mikro pose pemain saat idle tidak boleh
     // menggeser pandang; fitur jauh subpiksel (kepala lampu) akan berkedip karenanya.
     if (speed > 0.3) this.look += deltaPsi * Math.min(1, dt * 7);
-    this.sideBlend = smoothSideBlend(this.sideBlend, frame.sideInput, dt);
+    this.sideBlend = smoothSideBlend(this.sideBlend, cockpitOn ? 0 : frame.sideInput, dt);
     const expOn = state.expCamStreak && !camMode;
-    const h = camMode ? psi : this.look;
+    const h = camMode === 1 ? psi : this.look;
     const fx = Math.sin(h);
     const fz = Math.cos(h);
-    const back = camMode ? -0.3 : expOn ? -state.expCamDist : -6.2;
+    const back = camMode === 1 ? -0.3 : expOn ? -state.expCamDist : -6.2;
     const baseCamX = x + fx * back;
     const baseCamZ = z + fz * back;
-    const baseCamHeight = camMode ? 1.45 : expOn ? state.expCamHeight : 2.2;
+    const baseCamHeight = camMode === 1 ? 1.45 : expOn ? state.expCamHeight : 2.2;
     const side = sideCamOffset(this.sideBlend, h);
     let camX = baseCamX + (x + side.x - baseCamX) * side.weight + shakeX * 0.5 * sh;
     const camHeight = baseCamHeight + (SIDE_CAM_HEIGHT - baseCamHeight) * side.weight;
     let camZ = baseCamZ + (z + side.z - baseCamZ) * side.weight;
-    if (!camMode) {
+    if (!cockpitOn) {
       const camProj = projectSpline(camX, camZ);
       const maxCamD = OUTER_BARRIER_X - 0.6;
       if (camProj && Math.abs(camProj.d) > maxCamD) {
@@ -85,27 +92,48 @@ export class CameraRig {
         camZ = camProj.sample.z + clampedD * camProj.sample.nz;
       }
     }
-    const camProjFinal = projectSpline(camX, camZ);
-    const camGroundY = camProjFinal ? camProjFinal.sample.y : roadY;
-    cam.position.set(camX, camGroundY + camHeight + shakeY * 0.5 * sh, camZ);
-    if (collisionShake > 0) {
-      cam.position.x += shakeX * 0.28 * collisionShake;
-      cam.position.y += shakeY * 0.18 * collisionShake;
-      cam.position.z += shakeZ * 0.24 * collisionShake;
+    let camY: number;
+    let lookX: number;
+    let lookY: number;
+    let lookZ: number;
+    let finalFov: number;
+    let upX = 0;
+    let upY = 1;
+    let upZ = 0;
+    const cockpit = cockpitOn ? frame.cockpit! : null;
+    if (cockpit) {
+      // Kamera menempel kaku di mata pengemudi: ikut yaw, elevasi jalan, pitch & roll bodi.
+      camX = cockpit.x + shakeX * 0.2 * sh;
+      camY = cockpit.y + shakeY * 0.2 * sh;
+      camZ = cockpit.z + shakeZ * 0.2 * sh;
+      upX = cockpit.ux;
+      upY = cockpit.uy;
+      upZ = cockpit.uz;
+      lookX = cockpit.x + cockpit.fx * COCKPIT_LOOK_AHEAD;
+      lookY = cockpit.y + cockpit.fy * COCKPIT_LOOK_AHEAD - COCKPIT_LOOK_DOWN;
+      lookZ = cockpit.z + cockpit.fz * COCKPIT_LOOK_AHEAD;
+      finalFov = cockpitFov(speed, fovKick);
+    } else {
+      const camProjFinal = projectSpline(camX, camZ);
+      const camGroundY = camProjFinal ? camProjFinal.sample.y : roadY;
+      camY = camGroundY + camHeight + shakeY * 0.5 * sh;
+      const baseLookX = x + fx * 12;
+      const baseLookZ = z + fz * 12;
+      lookX = baseLookX + (x + fx * 0.4 - baseLookX) * side.weight;
+      lookZ = baseLookZ + (z + fz * 0.4 - baseLookZ) * side.weight;
+      const lookProj = projectSpline(baseLookX, baseLookZ);
+      const lookGroundY = lookProj ? lookProj.sample.y : roadY;
+      const baseLookY = lookGroundY + (camMode === 1 ? 1.2 : expOn ? 0.75 : 0.9);
+      lookY = baseLookY + (roadY + 0.85 - baseLookY) * side.weight;
+      finalFov = (expOn ? state.expCamFov : 65) + Math.min(22, speed * 0.3) + fovKick;
     }
-    const baseLookX = x + fx * 12;
-    const baseLookZ = z + fz * 12;
-    const lookX = baseLookX + (x + fx * 0.4 - baseLookX) * side.weight;
-    const lookZ = baseLookZ + (z + fz * 0.4 - baseLookZ) * side.weight;
-    const lookProj = projectSpline(baseLookX, baseLookZ);
-    const lookGroundY = lookProj ? lookProj.sample.y : roadY;
-    const baseLookY = lookGroundY + (camMode ? 1.2 : expOn ? 0.75 : 0.9);
-    const lookY = baseLookY + (roadY + 0.85 - baseLookY) * side.weight;
-    const fovKick = state.cameraShake ? frame.feedbackFovKick : 0;
-    let finalFov = (expOn ? state.expCamFov : 65) + Math.min(22, speed * 0.3) + fovKick;
-    let finalLookX = lookX;
-    let finalLookY = lookY;
-    let finalLookZ = lookZ;
+    cam.position.set(camX, camY, camZ);
+    if (collisionShake > 0) {
+      const amp = cockpit ? 0.35 : 1;
+      cam.position.x += shakeX * 0.28 * collisionShake * amp;
+      cam.position.y += shakeY * 0.18 * collisionShake * amp;
+      cam.position.z += shakeZ * 0.24 * collisionShake * amp;
+    }
 
     const cinTarget = frame.cinematic ? 1 : 0;
     const step = Math.min(1, Math.max(0, dt));
@@ -135,16 +163,17 @@ export class CameraRig {
       const eased = w * w * (3 - 2 * w);
       const baseCamY = cam.position.y;
       camX = camX + (cx - camX) * eased;
-      const camY = baseCamY + (cy - baseCamY) * eased;
+      const blendedY = baseCamY + (cy - baseCamY) * eased;
       camZ = camZ + (cz - camZ) * eased;
-      cam.position.set(camX, camY, camZ);
-      finalLookX = lookX + (cin.lookX - lookX) * eased;
-      finalLookY = lookY + (cin.lookY - lookY) * eased;
-      finalLookZ = lookZ + (cin.lookZ - lookZ) * eased;
+      cam.position.set(camX, blendedY, camZ);
+      lookX = lookX + (cin.lookX - lookX) * eased;
+      lookY = lookY + (cin.lookY - lookY) * eased;
+      lookZ = lookZ + (cin.lookZ - lookZ) * eased;
       finalFov = finalFov + (cin.fov - finalFov) * eased;
     }
 
-    cam.lookAt(finalLookX, finalLookY, finalLookZ);
+    cam.up.set(upX, upY, upZ);
+    cam.lookAt(lookX, lookY, lookZ);
     cam.fov = finalFov;
     cam.updateProjectionMatrix();
     out.camX = camX;

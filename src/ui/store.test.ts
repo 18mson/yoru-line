@@ -102,6 +102,20 @@ describe('preset dan pilihan manual pemain', () => {
 });
 
 describe('toggle feedback tabrakan (Fase 6.2)', () => {
+  it('siklus kamera berputar chase → dekat → kokpit → chase', () => {
+    try {
+      uiStore.setState({ cameraMode: 0 });
+      uiStore.getState().toggleCamera();
+      expect(uiStore.getState().cameraMode).toBe(1);
+      uiStore.getState().toggleCamera();
+      expect(uiStore.getState().cameraMode).toBe(2);
+      uiStore.getState().toggleCamera();
+      expect(uiStore.getState().cameraMode).toBe(0);
+    } finally {
+      uiStore.setState({ cameraMode: 0 });
+    }
+  });
+
   it('shake dan flash default nyala dan bisa dimatikan terpisah', () => {
     expect(uiStore.getState().cameraShake).toBe(true);
     expect(uiStore.getState().cameraFlash).toBe(true);

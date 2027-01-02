@@ -1,18 +1,28 @@
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
-import { MANIFEST, type AssetEntry, type AssetId } from './manifest';
+import { DRIVER, MANIFEST, type AssetEntry, type AssetId } from './manifest';
 import { buildPlaceholderCar } from './placeholders';
 
 export interface LoadedCar {
   id: AssetId;
   root: THREE.Object3D;
+  /** Node gltf.scene asli (sudah di-fitCar); koordinat lokalnya = ruang glb-world. */
+  model: THREE.Object3D;
   /** urutan: FL, FR, RL, RR. Kosong jika model tidak punya keempat node roda. */
   wheels: THREE.Object3D[];
+  /** Node steer_wheel (pivot di pusat setir, sumbu putar Z lokal); null jika tak ada. */
+  steerWheel: THREE.Object3D | null;
   source: 'glb' | 'placeholder';
   triangles: number;
   size: THREE.Vector3;
   message: string;
+}
+
+export interface LoadedDriver {
+  root: THREE.Group;
+  clips: THREE.AnimationClip[];
+  triangles: number;
 }
 
 let sharedKtx2: KTX2Loader | null = null;
@@ -55,10 +65,11 @@ function fitCar(id: AssetId, entry: AssetEntry, model: THREE.Object3D, source: '
   holder.updateMatrixWorld(true);
   const found = entry.wheelNodes.map((n) => model.getObjectByName(n)).filter((n): n is THREE.Object3D => !!n);
   const wheels = found.length === 4 ? found : [];
+  const steerWheel = model.getObjectByName('steer_wheel') ?? null;
   const size = new THREE.Box3().setFromObject(holder).getSize(new THREE.Vector3());
   const tri = countTriangles(holder);
   const message = `${source}: ${tri} segitiga, ${size.x.toFixed(2)} × ${size.y.toFixed(2)} × ${size.z.toFixed(2)} m, roda ${found.length}/4`;
-  return { id, root: holder, wheels, source, triangles: tri, size, message };
+  return { id, root: holder, model, wheels, steerWheel, source, triangles: tri, size, message };
 }
 
 export function loadPlaceholder(id: AssetId): LoadedCar {
@@ -90,4 +101,23 @@ export async function loadCar(id: AssetId): Promise<LoadedCar> {
     fallback.message = `GAGAL memuat ${entry.url} (${String(err)}). Pakai placeholder. ${fallback.message}`;
     return fallback;
   }
+}
+
+/** Parse GLB pengemudi (meter, origin di Hips t=0, menghadap +Z). */
+export function parseDriverGlb(data: ArrayBuffer): Promise<LoadedDriver> {
+  return new Promise((resolve, reject) => {
+    makeGltfLoader().parse(
+      data,
+      '',
+      (gltf) => resolve({ root: gltf.scene, clips: gltf.animations, triangles: countTriangles(gltf.scene) }),
+      reject,
+    );
+  });
+}
+
+/** Muat pengemudi dari manifest; melempar error agar pemanggil bisa memilih tanpa pengemudi. */
+export async function loadDriver(): Promise<LoadedDriver> {
+  const res = await fetch(DRIVER.url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return parseDriverGlb(await res.arrayBuffer());
 }

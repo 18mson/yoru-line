@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { initAssetLoader } from './assets/loader';
 import { bodySlip, shiftBlipAmount, shiftDriveFactor, type Input } from './physics/car';
 import { CameraRig, type CameraFrameResult } from './game/cameraRig';
+import type { CockpitPose } from './game/cockpitCamera';
 import { CollisionFx } from './game/collisionFx';
 import { FrameRenderer } from './game/frameRenderer';
 import { InputController } from './game/input';
@@ -10,6 +11,7 @@ import { PhysicsClient } from './game/physicsClient';
 import {
   DEFAULT_BODY_ENV_INTENSITY, playerDropsClear, playerDropsSpeed, playerDropsStrength, playerDropsTime,
 } from './render/carMaterials';
+import { CockpitMirrorRenderer } from './render/cockpitMirrors';
 import { smokeDensityForPreset } from './render/debrisMath';
 import { brokenLampCount } from './traffic/lampDamage';
 import { createScenePipeline } from './render/pipeline';
@@ -154,6 +156,9 @@ async function main(): Promise<void> {
   world.setExpStreak(initSt.expCamStreak, initSt.expStreakLen, initSt.expStreakInt);
   const cameraRig = new CameraRig();
   const cameraOut: CameraFrameResult = { camX: 0, camZ: 0, collisionShake: 0, expOn: false };
+  const cockpitPose: CockpitPose = { x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: 1, ux: 0, uy: 1, uz: 0 };
+  const cockpitMirrors = new CockpitMirrorRenderer();
+  let lastCockpitActive = false;
 
   const soundPort: UiSoundPort = {
     tick: () => collisionFx.audio.uiTick(),
@@ -254,11 +259,13 @@ async function main(): Promise<void> {
     const st = uiStore.getState();
     clearResultFocus();
     menu.hide();
-    world.setSplineRoad(true, st.roadSeed, true, 0, false);
-    physics.setRoad(true, st.roadSeed, true, 0, false);
+    // Pakai konfigurasi jalan tol utama mulai s = 0 agar setelah tutorial selesai,
+    // tikungan, elevasi, dan terowongan berlanjut mulus tanpa reset jalan.
+    world.setSplineRoad(st.roadSpline, st.roadSeed, st.roadStraight, 0, st.roadRandom);
+    physics.setRoad(st.roadSpline, st.roadSeed, st.roadStraight, 0, st.roadRandom);
     cameraRig.resetLook();
-    world.sliceGroup.visible = false;
-    world.splineGroup.visible = true;
+    world.sliceGroup.visible = !st.roadSpline;
+    world.splineGroup.visible = st.roadSpline;
     physics.setAttract(false);
     physics.setTutorial(true);
     physics.setTimeScale(1);
@@ -274,6 +281,24 @@ async function main(): Promise<void> {
     document.body.dataset.screen = 'playing';
     document.body.dataset.tutorial = '1';
     tutorialOverlay.render(tutorial.getView());
+  };
+
+  const finishTutorialIntoRun = (): void => {
+    if (screen !== 'tutorial') return;
+    setTutorialCompleted(true);
+    tutorial.stop();
+    tutorialOverlay.render(tutorial.getView());
+    delete document.body.dataset.tutorial;
+    physics.setTutorial(false);
+    physics.setTimeScale(1);
+    physics.setFreeze(false);
+    collisionFx.audio.setDrivePaused(false);
+    lastTutFreeze = false;
+    lastTutScale = 1;
+    tutorialBaselineCollisions = 0;
+    hud.reset();
+    screen = 'playing';
+    document.body.dataset.screen = 'playing';
   };
 
   const exitTutorial = (markDone: boolean): void => {
@@ -387,7 +412,7 @@ async function main(): Promise<void> {
     onContinueTransmission: () => {
       if (screen === 'tutorial' && tutorial.confirmCard()) {
         collisionFx.audio.uiMenuSelect();
-        if (!tutorial.isActive) exitTutorial(true);
+        if (!tutorial.isActive) finishTutorialIntoRun();
       }
     },
     onRequestSkip: () => {
@@ -542,7 +567,7 @@ async function main(): Promise<void> {
     else if (screen === 'tutorial') {
       if (tutorial.currentPhase === 'card' && tutorial.confirmCard()) {
         collisionFx.audio.uiMenuSelect();
-        if (!tutorial.isActive) exitTutorial(true);
+        if (!tutorial.isActive) finishTutorialIntoRun();
       } else if (tutorial.currentPhase === 'confirmSkip' && tutorial.confirmSkip()) {
         collisionFx.audio.uiMenuSelect();
         exitTutorial(true);
@@ -615,6 +640,7 @@ async function main(): Promise<void> {
         playerD: carProj ? carProj.d : x,
         leadNpcGapM: physics.leadNpcGapM,
         hornNpcMoved: physics.hornNpcMoved,
+        tutorialNpcsCleared: physics.tutorialNpcsCleared,
         gear: S.gear,
         rpm: S.rpm,
         nearMisses: physics.run.nearMisses,
@@ -629,7 +655,7 @@ async function main(): Promise<void> {
         tutorialBaselineCollisions = physics.run.collisions;
       }
       if (cmd.spawnTraffic !== null) {
-        physics.setTutorialScenario(cmd.spawnTraffic);
+        physics.setTutorialScenario(cmd.spawnTraffic, cmd.resetTraffic);
       }
       if (cmd.freeze !== lastTutFreeze) {
         lastTutFreeze = cmd.freeze;
@@ -645,7 +671,7 @@ async function main(): Promise<void> {
       sceneDt = cmd.freeze ? 0 : el * cmd.timeScale;
       tutorialOverlay.render(tutorial.getView());
       if (!tutorial.isActive) {
-        exitTutorial(true);
+        finishTutorialIntoRun();
       }
     }
     sceneTime += sceneDt;
@@ -712,6 +738,7 @@ async function main(): Promise<void> {
       if ((screen === 'playing' || screen === 'tutorial') && !physics.run.crashed) {
         collisionFx.audio.onShiftReject();
         hud.flashShiftReject();
+        rig.flashShiftReject();
         if (screen === 'tutorial') tutorial.notifyShiftRejected();
       }
       lastShiftRejectSeq = S.shiftRejectSeq;
@@ -730,6 +757,14 @@ async function main(): Promise<void> {
       blip: shiftBlipAmount(S),
       revCut: S.revCut,
     }, camState.cameraFlash);
+    const cockpitActive = camState.cameraMode === 2 && screen !== 'menu';
+    if (cockpitActive !== lastCockpitActive) {
+      lastCockpitActive = cockpitActive;
+      if (cockpitActive) document.body.dataset.cockpit = '1';
+      else delete document.body.dataset.cockpit;
+    }
+    rig.setDriverHeadVisible(!cockpitActive);
+    if (cockpitActive) rig.getCockpitPose(cockpitPose);
     cameraRig.update(cam, {
       x,
       z,
@@ -740,6 +775,7 @@ async function main(): Promise<void> {
       timeSec: t,
       sideInput: screen === 'menu' ? 0 : input.sideView(),
       cinematic: screen === 'menu',
+      cockpit: cockpitPose,
       state: camState,
       feedbackShake: feedback.shake,
       feedbackFovKick: feedback.fovKick,
@@ -765,9 +801,11 @@ async function main(): Promise<void> {
     rig.setRearBounceIntensity(rearInt * mirrorSide.farKeep);
 
     const speed = Math.abs(S.u);
+    const autoGear = uiStore.getState().tuning.auto;
     if (screen === 'countdown' || screen === 'playing' || screen === 'tutorial') {
-      hud.updateDrive({ speedKmh: speed * 3.6, gear: S.gear, rpm: S.rpm, dt: el, auto: uiStore.getState().tuning.auto });
+      hud.updateDrive({ speedKmh: speed * 3.6, gear: S.gear, rpm: S.rpm, dt: el, auto: autoGear });
     }
+    rig.updateCockpitGauge(el, speed * 3.6, S.rpm, S.gear, autoGear, cockpitActive);
     if (screen === 'playing') {
       const ended = hud.updateRun({
         dt: el,
@@ -809,7 +847,12 @@ async function main(): Promise<void> {
     });
     collisionFx.sparks.update(sceneDt, cam.position);
     collisionFx.debris.update(sceneDt, cam.position, cam.quaternion);
-    frameRenderer.renderFrame(flags, screen === 'result' ? 0 : S.u);
+    if (!cockpitActive) cockpitMirrors.setActive(false);
+    frameRenderer.renderFrame(
+      flags,
+      screen === 'result' ? 0 : S.u,
+      cockpitActive ? () => cockpitMirrors.render(renderer, scene, rig.body) : undefined,
+    );
 
     const nowEnd = performance.now();
     debug.tick(rawDt, nowEnd - cpuStart, {

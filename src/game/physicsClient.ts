@@ -21,6 +21,7 @@ export class PhysicsClient {
   sectorRemainingM = 3000;
   leadNpcGapM: number | null = null;
   hornNpcMoved = false;
+  tutorialNpcsCleared = true;
   resetSeq = 0;
   private snap: Float64Array = new Float64Array(SNAPSHOT_LENGTH);
   private readonly latestTraffic: TrafficCar[] = [];
@@ -32,7 +33,7 @@ export class PhysicsClient {
 
   constructor() {
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => {
-      const { data, steps, traffic, trafficTimeMs, trafficPhase, trafficAhead, sector, sectorNext, sectorRemainingM, resetSeq, run, leadNpcGapM, hornNpcMoved, collisions } = e.data;
+      const { data, steps, traffic, trafficTimeMs, trafficPhase, trafficAhead, sector, sectorNext, sectorRemainingM, resetSeq, run, leadNpcGapM, hornNpcMoved, tutorialNpcsCleared, collisions } = e.data;
       unpackState(data, this.state);
       this.snap = data;
       this.steps = steps;
@@ -47,6 +48,7 @@ export class PhysicsClient {
       this.run = run;
       this.leadNpcGapM = leadNpcGapM ?? null;
       this.hornNpcMoved = hornNpcMoved ?? false;
+      this.tutorialNpcsCleared = tutorialNpcsCleared ?? true;
       this.collisions = collisions ?? [];
     };
   }
@@ -103,8 +105,8 @@ export class PhysicsClient {
   setTutorial(enabled: boolean): void {
     this.post({ type: 'tutorial', enabled });
   }
-  setTutorialScenario(cars: readonly ScriptedNpcSpec[]): void {
-    this.post({ type: 'tutorialScenario', cars: [...cars] });
+  setTutorialScenario(cars: readonly ScriptedNpcSpec[], reset = true): void {
+    this.post({ type: 'tutorialScenario', cars: [...cars], reset });
   }
   tutorialRetry(speedMs: number, laneX?: number): void {
     this.post({ type: 'tutorialRetry', speedMs, laneX });

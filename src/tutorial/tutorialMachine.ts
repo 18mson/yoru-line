@@ -30,6 +30,8 @@ export interface TutorialSnapshot {
   leadNpcGapM: number | null;
   /** True jika NPC skrip mulai minggir akibat klakson. */
   hornNpcMoved: boolean;
+  /** True bila semua NPC tutorial sudah terlewati bersih ke belakang kamera. */
+  tutorialNpcsCleared: boolean;
   gear: number;
   rpm: number;
   nearMisses: number;
@@ -44,6 +46,8 @@ export interface TutorialCommands {
   timeScale: number;
   /** Skenario traffic skrip yang perlu dipasang ke worker pada frame ini (jika berubah). */
   spawnTraffic: readonly ScriptedNpcSpec[] | null;
+  /** True saat mulai/retry agar traffic dibersihkan; false saat lanjut langkah agar NPC tetap lewat alami. */
+  resetTraffic: boolean;
   /** Reset pose pemain ke awal langkah saat gagal/tabrakan (kecepatan m/s). */
   retrySpeedMs: number | null;
   /** Input yang diteruskan ke fisika (tombol lain diabaikan saat freeze/waitAction). */
@@ -67,6 +71,8 @@ export interface TutorialUiView {
   showHoldBar: boolean;
   progress: number;
   device: TutorialInputDevice;
+  /** True saat prompt instruksi aksi harus tampil (hilang begitu tombol ditekan). */
+  showActionPrompt: boolean;
   /** True saat kartu penjelasan standar tampil (bukan kartu opsional transmisi). */
   showCard: boolean;
   /** True saat kartu opsional pilihan transmisi tampil. */
@@ -99,6 +105,7 @@ export class TutorialMachine {
   private slowmoRemaining = 0;
   private pendingFreezePhase: 'card' | 'waitAction' = 'waitAction';
   private pendingTraffic: readonly ScriptedNpcSpec[] | null = null;
+  private pendingResetTraffic = false;
   private pendingRetrySpeedMs: number | null = null;
 
   // State per langkah
@@ -106,13 +113,16 @@ export class TutorialMachine {
   private sawScriptedNpc = false;
   private entrySpeedKmh = 65;
   private brakeTargetKmh = 40;
-  private entryPlayerD = 6.325;
+  private overtakeLaneEntered = false;
   private baselineNearMisses: number | null = null;
+  private nearMissEarned = false;
   private hornPressed = false;
+  private hornSuccessSeen = false;
   private manualUpDone = false;
   private manualGearAfterUp = 2;
   private manualDownRejected = false;
   private progress = 0;
+  private actionAcknowledged = false;
   private retryNoticeTimer = 0;
   private retryCount = 0;
 
@@ -137,18 +147,19 @@ export class TutorialMachine {
     this.retryCount = 0;
     this.retryNoticeTimer = 0;
     this.autoMode = autoMode;
-    this.enterStep(0, false, 0);
+    this.enterStep(0, false, 0, true);
   }
 
   stop(): void {
     this.phase = 'inactive';
     this.pendingTraffic = null;
+    this.pendingResetTraffic = false;
     this.pendingRetrySpeedMs = null;
     this.slowmoRemaining = 0;
     this.retryNoticeTimer = 0;
   }
 
-  private enterStep(idx: number, isRetry: boolean, currentSpeedKmh: number): void {
+  private enterStep(idx: number, isRetry: boolean, currentSpeedKmh: number, resetTraffic = isRetry): void {
     let targetIdx = idx;
     while (
       targetIdx < TUTORIAL_STEPS.length
@@ -160,6 +171,7 @@ export class TutorialMachine {
     if (targetIdx >= TUTORIAL_STEPS.length) {
       this.phase = 'done';
       this.pendingTraffic = [];
+      this.pendingResetTraffic = resetTraffic;
       return;
     }
 
@@ -169,14 +181,19 @@ export class TutorialMachine {
     this.sawScriptedNpc = false;
     this.entrySpeedKmh = Math.max(45, currentSpeedKmh);
     this.brakeTargetKmh = Math.max(step.brakeMinTargetKmh ?? 24, this.entrySpeedKmh - (step.brakeDropKmh ?? 24));
+    this.overtakeLaneEntered = false;
     this.baselineNearMisses = null;
+    this.nearMissEarned = false;
     this.hornPressed = false;
+    this.hornSuccessSeen = false;
     this.manualUpDone = false;
     this.manualGearAfterUp = 2;
     this.manualDownRejected = false;
     this.progress = 0;
+    this.actionAcknowledged = false;
     this.slowmoRemaining = 0;
     this.pendingTraffic = step.traffic;
+    this.pendingResetTraffic = resetTraffic;
     this.pendingRetrySpeedMs = isRetry ? step.retrySpeedMs : null;
 
     if (step.pauseKind === 'card') {
@@ -201,11 +218,12 @@ export class TutorialMachine {
       this.enterStep(this.stepIdx + 1, false, 0);
       return true;
     }
+    this.actionAcknowledged = false;
     this.phase = 'active';
     return true;
   }
 
-  /** Terima input pindah gigi (d = +1/-1) di langkah 7; kembalikan true jika boleh diteruskan ke fisika. */
+  /** Terima input pindah gigi (d = +1/-1) di langkah gigi manual; kembalikan true jika boleh diteruskan ke fisika. */
   handleShiftInput(d: number, currentGear: number): boolean {
     if (!this.isActive || this.phase === 'card' || this.phase === 'confirmSkip') return false;
     if (this.phase === 'waitAction') {
@@ -213,18 +231,23 @@ export class TutorialMachine {
         this.manualUpDone = true;
         this.manualGearAfterUp = Math.min(6, Math.max(1, currentGear) + 1);
         this.progress = 0.5;
+        this.actionAcknowledged = false;
         this.phase = 'active';
         return true;
       }
       return false;
     }
+    if (this.currentStep.id === 'manualGear' && this.manualUpDone && d < 0) {
+      this.actionAcknowledged = true;
+    }
     return true;
   }
 
-  /** Tandai penolakan turun gigi di langkah 7 agar petunjuk menyarankan rem sedikit. */
+  /** Tandai penolakan turun gigi di langkah gigi manual agar petunjuk menyarankan rem sedikit. */
   notifyShiftRejected(): void {
     if (this.isActive && this.currentStep.id === 'manualGear' && this.manualUpDone) {
       this.manualDownRejected = true;
+      this.actionAcknowledged = false;
     }
   }
 
@@ -268,6 +291,8 @@ export class TutorialMachine {
 
     const spawnTraffic = this.pendingTraffic;
     this.pendingTraffic = null;
+    const resetTraffic = this.pendingResetTraffic;
+    this.pendingResetTraffic = false;
     const retrySpeedMs = this.pendingRetrySpeedMs;
     this.pendingRetrySpeedMs = null;
 
@@ -276,6 +301,7 @@ export class TutorialMachine {
         freeze: false,
         timeScale: 1,
         spawnTraffic,
+        resetTraffic,
         retrySpeedMs,
         effectiveInput: snap.input,
         effectiveHorn: snap.horn,
@@ -289,6 +315,7 @@ export class TutorialMachine {
         freeze: true,
         timeScale: 1,
         spawnTraffic,
+        resetTraffic,
         retrySpeedMs,
         effectiveInput: ZERO_INPUT,
         effectiveHorn: false,
@@ -303,6 +330,7 @@ export class TutorialMachine {
           freeze: true,
           timeScale: 1,
           spawnTraffic,
+          resetTraffic,
           retrySpeedMs,
           effectiveInput: ZERO_INPUT,
           effectiveHorn: false,
@@ -312,6 +340,7 @@ export class TutorialMachine {
         freeze: false,
         timeScale: TUTORIAL_STEP_THRESHOLDS.slowmoScale,
         spawnTraffic,
+        resetTraffic,
         retrySpeedMs,
         effectiveInput: snap.input,
         effectiveHorn: false,
@@ -319,14 +348,16 @@ export class TutorialMachine {
     }
 
     if (this.phase === 'waitAction') {
-      // Tombol yang benar mencairkan game; tombol lain diabaikan.
+      // Tombol yang benar mencairkan game dan menyembunyikan instruksi; tombol lain diabaikan.
       if (this.isExpectedActionPressed(step, snap)) {
         this.phase = 'active';
+        this.actionAcknowledged = true;
         if (step.id === 'horn') this.hornPressed = true;
         return {
           freeze: false,
           timeScale: 1,
           spawnTraffic,
+          resetTraffic,
           retrySpeedMs,
           effectiveInput: snap.input,
           effectiveHorn: step.id === 'horn' ? snap.horn : false,
@@ -336,6 +367,7 @@ export class TutorialMachine {
         freeze: true,
         timeScale: 1,
         spawnTraffic,
+        resetTraffic,
         retrySpeedMs,
         effectiveInput: ZERO_INPUT,
         effectiveHorn: false,
@@ -345,7 +377,7 @@ export class TutorialMachine {
     if (this.phase === 'approach') {
       if (step.trigger.kind === 'npcGap') {
         if (snap.leadNpcGapM !== null) this.sawScriptedNpc = true;
-        else if (this.sawScriptedNpc) {
+        else if (this.sawScriptedNpc && snap.tutorialNpcsCleared) {
           this.failAndRetry();
           return this.flushPendingCmd(snap, false);
         }
@@ -353,18 +385,21 @@ export class TutorialMachine {
         if (snap.leadNpcGapM !== null && snap.leadNpcGapM > 0 && snap.leadNpcGapM <= gapThreshold) {
           this.entrySpeedKmh = Math.max(snap.speedKmh, 45);
           this.brakeTargetKmh = Math.max(step.brakeMinTargetKmh ?? 24, this.entrySpeedKmh - (step.brakeDropKmh ?? 24));
-          this.entryPlayerD = snap.playerD;
-          return this.beginFreezeTransition(step, snap, spawnTraffic, retrySpeedMs);
+          return this.beginFreezeTransition(step, snap, spawnTraffic, resetTraffic, retrySpeedMs);
         }
       } else if (step.trigger.kind === 'shiftLight') {
+        if (snap.input.thr >= TUTORIAL_STEP_THRESHOLDS.holdThreshold) {
+          this.actionAcknowledged = true;
+        }
         if (snap.rpm >= DRIVE_CONFIG.transmission.shiftLightRpm && snap.gear >= 1 && snap.gear < 6) {
-          return this.beginFreezeTransition(step, snap, spawnTraffic, retrySpeedMs);
+          return this.beginFreezeTransition(step, snap, spawnTraffic, resetTraffic, retrySpeedMs);
         }
       }
       return {
         freeze: false,
         timeScale: 1,
         spawnTraffic,
+        resetTraffic,
         retrySpeedMs,
         effectiveInput: snap.input,
         effectiveHorn: snap.horn,
@@ -372,26 +407,36 @@ export class TutorialMachine {
     }
 
     // phase === 'active'
-    if (step.traffic.length > 0) {
-      if (snap.leadNpcGapM !== null) this.sawScriptedNpc = true;
-      else if (this.sawScriptedNpc && (step.id === 'nearmiss' || step.id === 'horn' || (step.id === 'overtake' && snap.playerD > TUTORIAL_STEP_THRESHOLDS.overtakeRightMaxD))) {
-        // Melewati semua NPC skrip tanpa menyelesaikan syarat -> ulang langkah.
-        this.failAndRetry();
-        return this.flushPendingCmd(snap, false);
-      }
+    if (step.traffic.length > 0 && snap.leadNpcGapM !== null) {
+      this.sawScriptedNpc = true;
     }
 
     this.updateStepProgress(step, snap);
+    if (
+      step.traffic.length > 0
+      && this.sawScriptedNpc
+      && snap.tutorialNpcsCleared
+      && this.progress < 1
+      && (step.id === 'overtake' || step.id === 'nearmiss' || step.id === 'horn')
+    ) {
+      // Semua NPC skrip sudah terlewati hilang di belakang tanpa menyelesaikan syarat -> ulang langkah.
+      this.failAndRetry();
+      return this.flushPendingCmd(snap, false);
+    }
+
     if (this.progress >= 1) {
-      this.enterStep(this.stepIdx + 1, false, snap.speedKmh);
+      this.enterStep(this.stepIdx + 1, false, snap.speedKmh, false);
       const nextPhase = this.currentPhase;
       const nextSpawn = this.pendingTraffic;
       this.pendingTraffic = null;
+      const nextReset = this.pendingResetTraffic;
+      this.pendingResetTraffic = false;
       const nextFreeze = nextPhase === 'card' || nextPhase === 'waitAction';
       return {
         freeze: nextFreeze,
         timeScale: nextPhase === 'enteringFreeze' ? TUTORIAL_STEP_THRESHOLDS.slowmoScale : 1,
         spawnTraffic: nextSpawn ?? spawnTraffic,
+        resetTraffic: nextSpawn ? nextReset : resetTraffic,
         retrySpeedMs,
         effectiveInput: nextFreeze ? ZERO_INPUT : snap.input,
         effectiveHorn: false,
@@ -402,6 +447,7 @@ export class TutorialMachine {
       freeze: false,
       timeScale: 1,
       spawnTraffic,
+      resetTraffic,
       retrySpeedMs,
       effectiveInput: snap.input,
       effectiveHorn: snap.horn,
@@ -412,9 +458,11 @@ export class TutorialMachine {
     step: TutorialStepDef,
     snap: TutorialSnapshot,
     spawnTraffic: readonly ScriptedNpcSpec[] | null,
+    resetTraffic: boolean,
     retrySpeedMs: number | null,
   ): TutorialCommands {
     this.pendingFreezePhase = 'waitAction';
+    this.actionAcknowledged = false;
     if (step.slowmoEntryS > 0 && snap.speedKmh > 10) {
       this.phase = 'enteringFreeze';
       this.slowmoRemaining = step.slowmoEntryS;
@@ -422,6 +470,7 @@ export class TutorialMachine {
         freeze: false,
         timeScale: TUTORIAL_STEP_THRESHOLDS.slowmoScale,
         spawnTraffic,
+        resetTraffic,
         retrySpeedMs,
         effectiveInput: snap.input,
         effectiveHorn: false,
@@ -432,6 +481,7 @@ export class TutorialMachine {
       freeze: true,
       timeScale: 1,
       spawnTraffic,
+      resetTraffic,
       retrySpeedMs,
       effectiveInput: ZERO_INPUT,
       effectiveHorn: false,
@@ -441,12 +491,15 @@ export class TutorialMachine {
   private flushPendingCmd(snap: TutorialSnapshot, freeze: boolean): TutorialCommands {
     const spawnTraffic = this.pendingTraffic;
     this.pendingTraffic = null;
+    const resetTraffic = this.pendingResetTraffic;
+    this.pendingResetTraffic = false;
     const retrySpeedMs = this.pendingRetrySpeedMs;
     this.pendingRetrySpeedMs = null;
     return {
       freeze,
       timeScale: 1,
       spawnTraffic,
+      resetTraffic,
       retrySpeedMs,
       effectiveInput: freeze ? ZERO_INPUT : snap.input,
       effectiveHorn: false,
@@ -463,6 +516,9 @@ export class TutorialMachine {
 
   private updateStepProgress(step: TutorialStepDef, snap: TutorialSnapshot): void {
     if (step.id === 'gas') {
+      if (snap.input.thr >= TUTORIAL_STEP_THRESHOLDS.holdThreshold) {
+        this.actionAcknowledged = true;
+      }
       const target = step.targetSpeedKmh ?? 60;
       this.progress = clamp01(snap.speedKmh / target);
       return;
@@ -472,14 +528,21 @@ export class TutorialMachine {
       const leftD = TUTORIAL_STEP_THRESHOLDS.steerLeftMinD;
       const rightD = TUTORIAL_STEP_THRESHOLDS.steerRightMaxD;
       if (!this.steerLeftDone) {
+        if (snap.input.steer >= TUTORIAL_STEP_THRESHOLDS.holdThreshold) {
+          this.actionAcknowledged = true;
+        }
         if (snap.playerD >= leftD) {
           this.steerLeftDone = true;
+          this.actionAcknowledged = false;
           this.progress = 0.5;
         } else {
           const frac = clamp01((snap.playerD - 6.325) / (leftD - 6.325));
           this.progress = Math.max(this.progress, frac * 0.5);
         }
       } else {
+        if (snap.input.steer <= -TUTORIAL_STEP_THRESHOLDS.holdThreshold) {
+          this.actionAcknowledged = true;
+        }
         if (snap.playerD <= rightD) {
           this.progress = 1;
         } else {
@@ -497,32 +560,48 @@ export class TutorialMachine {
     }
 
     if (step.id === 'overtake') {
-      const targetD = TUTORIAL_STEP_THRESHOLDS.overtakeRightMaxD;
-      if (this.entryPlayerD <= targetD) {
-        // Jika sudah di lajur kanan, tahan D atau lewati celah menyelesaikan langkah.
-        if (snap.input.steer <= -TUTORIAL_STEP_THRESHOLDS.holdThreshold || snap.leadNpcGapM === null) {
-          this.progress = 1;
-        }
-        return;
+      if (snap.playerD <= TUTORIAL_STEP_THRESHOLDS.overtakeRightMaxD) {
+        this.overtakeLaneEntered = true;
       }
-      const span = Math.max(1.2, this.entryPlayerD - targetD);
-      this.progress = clamp01((this.entryPlayerD - snap.playerD) / span);
+      if (this.overtakeLaneEntered && this.sawScriptedNpc && snap.tutorialNpcsCleared) {
+        this.progress = 1;
+      } else {
+        this.progress = this.overtakeLaneEntered ? 0.5 : 0;
+      }
       return;
     }
 
     if (step.id === 'nearmiss') {
+      if (
+        snap.input.thr >= TUTORIAL_STEP_THRESHOLDS.holdThreshold
+        || Math.abs(snap.input.steer) >= TUTORIAL_STEP_THRESHOLDS.holdThreshold
+      ) {
+        this.actionAcknowledged = true;
+      }
       if (this.baselineNearMisses === null) this.baselineNearMisses = snap.nearMisses;
-      if (snap.nearMisses > this.baselineNearMisses) this.progress = 1;
+      if (snap.nearMisses > this.baselineNearMisses) this.nearMissEarned = true;
+      if (this.nearMissEarned && this.sawScriptedNpc && snap.tutorialNpcsCleared) {
+        this.progress = 1;
+      }
       return;
     }
 
     if (step.id === 'horn') {
-      if (snap.horn) this.hornPressed = true;
-      if (this.hornPressed && snap.hornNpcMoved) this.progress = 1;
+      if (snap.horn) {
+        this.hornPressed = true;
+        this.actionAcknowledged = true;
+      }
+      if (this.hornPressed && snap.hornNpcMoved) this.hornSuccessSeen = true;
+      if (this.hornSuccessSeen && this.sawScriptedNpc && snap.tutorialNpcsCleared) {
+        this.progress = 1;
+      }
       return;
     }
 
     if (step.id === 'manualGear') {
+      if (this.manualUpDone && this.manualDownRejected && snap.input.brk >= TUTORIAL_STEP_THRESHOLDS.holdThreshold) {
+        this.actionAcknowledged = true;
+      }
       if (this.manualUpDone && snap.gear < this.manualGearAfterUp) {
         this.progress = 1;
       }
@@ -599,6 +678,14 @@ export class TutorialMachine {
 
     const isTransCard = this.phase === 'card' && !!step.isTransmissionCard;
     const isNormalCard = this.phase === 'card' && !step.isTransmissionCard;
+    const isConfirmSkip = this.phase === 'confirmSkip';
+    const showActionPrompt =
+      this.isActive
+      && !isTransCard
+      && !isNormalCard
+      && !isConfirmSkip
+      && this.phase !== 'enteringFreeze'
+      && !this.actionAcknowledged;
     const completedSteps = step.isTransmissionCard
       ? step.totalSteps
       : step.stepNumber - (this.phase === 'done' ? 0 : 1);
@@ -618,9 +705,10 @@ export class TutorialMachine {
       showHoldBar,
       progress: this.progress,
       device: this.device,
+      showActionPrompt,
       showCard: isNormalCard,
       showTransmissionCard: isTransCard,
-      showConfirmSkip: this.phase === 'confirmSkip',
+      showConfirmSkip: isConfirmSkip,
       transmissionAuto: this.autoMode,
       cardButtonLabel: isTransCard
         ? (gp ? 'Lanjutkan (A)' : 'Lanjutkan (Enter)')

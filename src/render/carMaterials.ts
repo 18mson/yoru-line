@@ -11,6 +11,9 @@ import {
 } from './pjuConfig';
 import { PJU_LIGHT_TAG } from './lighting34';
 import { MAX_NPC_DENTS, MAX_PLAYER_DENTS, type Dent } from '../traffic/dentDamage';
+import {
+  cockpitMirrorActive, createCockpitMirrorEmissiveNode,
+} from './cockpitMirrors';
 import { playerCarMaterialRole } from './playerCarMaterials';
 import { buildDropletNormalMap, DROPLET_TEXTURE_SIZE, DROPLET_TILE_METERS } from './rainDroplets';
 import {
@@ -151,8 +154,12 @@ function clampSpecularLuminance(spec: THREE.Node<'vec3'>): THREE.Node<'vec3'> {
  * Material lain (aspal, lampu belakang, kaca, krom) tetap memakai model physical standar.
  */
 class BodyPhysicalLightingModel extends THREE.PhysicalLightingModel {
-  constructor() {
+  private readonly matteMask: THREE.Node<'float'> | null;
+
+  /** `matteMask` = 1 pada fragmen yang seluruh spekular (langsung, lingkungan, clearcoat) dibuang. */
+  constructor(matteMask: THREE.Node<'float'> | null = null) {
     super(true);
+    this.matteMask = matteMask;
   }
 
   override direct(lightData: THREE.LightingModelDirectInput, _builder: THREE.NodeBuilder): void {
@@ -209,12 +216,15 @@ class BodyPhysicalLightingModel extends THREE.PhysicalLightingModel {
       outgoingLight: THREE.Node<'vec3'>;
       reflectedLight: { directSpecular: THREE.Node<'vec3'>; indirectSpecular: THREE.Node<'vec3'> };
     };
+    const keepSpecular = this.matteMask ? float(1).sub(this.matteMask) : float(1);
     const specular = reflectedLight.directSpecular.add(reflectedLight.indirectSpecular);
-    outgoingLight.assign(outgoingLight.sub(specular).add(clampSpecularLuminance(specular)));
+    outgoingLight.assign(
+      outgoingLight.sub(specular).add(clampSpecularLuminance(specular).mul(keepSpecular)),
+    );
     if (this.clearcoatSpecularDirect && this.clearcoatSpecularIndirect) {
       const direct = this.clearcoatSpecularDirect as THREE.Node<'vec3'>;
       const indirect = this.clearcoatSpecularIndirect as THREE.Node<'vec3'>;
-      direct.assign(clampSpecularLuminance(direct.add(indirect)));
+      direct.assign(clampSpecularLuminance(direct.add(indirect)).mul(keepSpecular));
       indirect.assign(vec3(0));
     }
     super.finish(builder);
@@ -623,17 +633,40 @@ export function upgradeCarMaterials(
       mesh.material = detailMat;
     } else if (role === 'glass') {
       const glassMat = new THREE.MeshPhysicalNodeMaterial({
-        envMapIntensity: 1.2,
+        envMapIntensity: 1.5,
         ior: 1.5,
       });
-      glassMat.color.setHex(0x05080d);
+      glassMat.color.setHex(0x07101a);
       glassMat.metalness = 0.05;
       glassMat.roughness = Math.max(0.08, GLASS_MIN_ROUGHNESS);
       glassMat.clearcoat = 0.0;
       glassMat.transparent = true;
-      glassMat.opacity = 0.62;
+      glassMat.opacity = 0.42;
       glassMat.depthWrite = true;
-      glassMat.normalNode = createDropletNormalNode(DROPLET_GLASS_SCALE);
+      // Kaca penutup kluster instrumen di dalam kabin (x≈0,18..0,54, y≈0,58..0,74, z≈0,33..0,40)
+      // tidak boleh kena tetesan hujan atau kilau PJU agar speedometer 3D selalu jernih.
+      const inGaugeGlass = step(float(0.18), positionLocal.x)
+        .mul(step(positionLocal.x, float(0.54)))
+        .mul(step(float(0.58), positionLocal.y))
+        .mul(step(positionLocal.y, float(0.74)))
+        .mul(step(float(0.33), positionLocal.z))
+        .mul(step(positionLocal.z, float(0.4)));
+      const outsideGlass = float(1).sub(inGaugeGlass);
+      // Kaca samping tetap gelap dan memantul di malam hari, tetapi cukup tembus saat dilihat
+      // lurus dari samping agar pengemudi terbaca sebagai siluet; makin landai makin pekat.
+      const extOpacity = mix(
+        float(0.42),
+        float(0.82),
+        pow(float(1).sub(abs(dot(normalView.normalize(), positionViewDirection.normalize()))), float(3)),
+      );
+      glassMat.opacityNode = mix(extOpacity, float(0.12), inGaugeGlass);
+      glassMat.normalNode = mix(
+        transformNormalToView(normalLocal.normalize()),
+        createDropletNormalNode(DROPLET_GLASS_SCALE),
+        outsideGlass,
+      ).normalize();
+      // Hilangkan kilauan spekular langsung dari lampu PJU pada kaca kabin & penutup dashboard.
+      glassMat.setupLightingModel = () => new BodyPhysicalLightingModel(inGaugeGlass);
       mesh.material = glassMat;
     } else if (role === 'lens') {
       // Kaca penutup lampu depan: bening kebiruan, sangat mengilap, berembun.
@@ -652,22 +685,52 @@ export function upgradeCarMaterials(
       lensMat.normalNode = createDropletNormalNode(DROPLET_GLASS_SCALE);
       mesh.material = lensMat;
     } else if (role === 'trim') {
-      mesh.material = new THREE.MeshPhysicalMaterial({
-        color: 0x0b0d12, metalness: 0.35, roughness: 0.46,
-        clearcoat: 0.35, clearcoatRoughness: 0.18, envMapIntensity: 0.8,
+      // Trim plastik hitam eksterior & lis dashboard: bebas kilauan langsung PJU; matte di area kabin.
+      const inDashTrim = step(abs(positionLocal.x), float(0.74))
+        .mul(step(float(0.48), positionLocal.y))
+        .mul(step(positionLocal.y, float(0.88)))
+        .mul(step(float(0.12), positionLocal.z))
+        .mul(step(positionLocal.z, float(0.72)));
+      const trimMat = new THREE.MeshPhysicalNodeMaterial({
+        color: 0x0b0d12,
+        envMapIntensity: 0.45,
+        clearcoatRoughness: 0.22,
       });
+      trimMat.metalnessNode = mix(float(0.3), float(0.02), inDashTrim);
+      trimMat.roughnessNode = mix(float(0.5), float(0.95), inDashTrim);
+      trimMat.clearcoatNode = mix(float(0.28), float(0.0), inDashTrim);
+      trimMat.setupLightingModel = () => new BodyPhysicalLightingModel(inDashTrim);
+      mesh.material = trimMat;
     } else if (role === 'chrome') {
-      // Lis krom, cermin spion, aksen logam: pantulan lingkungan tajam.
+      // Lis krom, aksen logam: pantulan lingkungan tajam.
       mesh.material = new THREE.MeshPhysicalMaterial({
         color: 0xd7dde6, metalness: 1.0, roughness: Math.max(0.1, CHROME_MIN_ROUGHNESS),
         clearcoat: 0.55, clearcoatRoughness: 0.05, envMapIntensity: 1.35,
       });
+    } else if (role === 'mirror') {
+      // Kaca spion kiri/kanan & cermin tengah: krom reflektif dari luar, pantulan kamera belakang saat kokpit.
+      const mirMat = new THREE.MeshPhysicalNodeMaterial({
+        roughness: 0.06,
+        clearcoat: 0.45,
+        clearcoatRoughness: 0.04,
+        envMapIntensity: 1.25,
+      });
+      mirMat.colorNode = mix(vec3(0.84, 0.87, 0.91), vec3(0.015, 0.02, 0.03), cockpitMirrorActive);
+      mirMat.metalnessNode = float(1).sub(cockpitMirrorActive.mul(0.95));
+      mirMat.emissiveNode = createCockpitMirrorEmissiveNode();
+      mesh.material = mirMat;
     } else if (role === 'interior') {
-      const intMat = new THREE.MeshStandardNodeMaterial({
-        roughness: 0.85, metalness: 0.05, envMapIntensity: 0.35,
+      // Kabin & dashboard matte anti-silau: tanpa kilauan spekular langsung dari lampu PJU.
+      const intMat = new THREE.MeshPhysicalNodeMaterial({
+        roughness: 0.96,
+        metalness: 0.0,
+        clearcoat: 0.0,
+        envMapIntensity: 0.12,
       });
       if (mat.map) intMat.colorNode = texture(mat.map, uv()).rgb;
       else intMat.color.setHex(0x15171b);
+      // Kabin sepenuhnya matte: buang spekular langsung maupun pantulan lingkungan.
+      intMat.setupLightingModel = () => new BodyPhysicalLightingModel(float(1));
       mesh.material = intMat;
     } else if (role === 'headlight') {
       // Rumah lampu depan (lampu utama + kabut): berpendar hangat mengikuti toggle 3.4.

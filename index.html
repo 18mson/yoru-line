@@ -142,6 +142,7 @@ body[data-screen="boot"] #hudLayer,body[data-screen="menu"] #hudLayer,body[data-
 #nearToast[data-tier="insane"] #nearTier{color:var(--red)}
 #nearToast .nbSub{display:block;margin-top:4px;font-size:16px;line-height:1.1;color:var(--amber);white-space:nowrap}
 #tacho{position:absolute;left:1070px;top:450px;width:340px;height:340px}
+body[data-cockpit="1"] #tacho{display:none}
 .tachoGlass{position:absolute;left:10px;top:10px;width:320px;height:320px;border-radius:50%;background:rgba(5,7,14,.62);pointer-events:none}
 #tacho svg{position:absolute;inset:0;width:340px;height:340px;overflow:visible}
 #tacho svg text{font-family:var(--font-ui);font-variant-numeric:tabular-nums}
@@ -513,7 +514,7 @@ body[data-screen="result"] #debug{top:12px;right:12px;bottom:auto}
         <div class="setKeyRow"><span class="setName">Rem tangan</span><span class="keys"><kbd>Spasi</kbd></span></div>
         <div class="setKeyRow"><span class="setName">Turun / naik gigi</span><span class="keys"><kbd>Q</kbd><kbd>E</kbd></span></div>
         <div class="setKeyRow"><span class="setName">Klakson</span><span class="keys"><kbd>F</kbd></span></div>
-        <div class="setKeyRow"><span class="setName">Ganti kamera</span><span class="keys"><kbd>C</kbd></span></div>
+        <div class="setKeyRow"><span class="setName">Ganti kamera (jauh / dekat / kokpit)</span><span class="keys"><kbd>C</kbd></span></div>
         <div class="setKeyRow"><span class="setName">Reset run</span><span class="keys"><kbd>R</kbd></span></div>
         <div class="setKeyRow"><span class="setName">Suara</span><span class="keys"><kbd>M</kbd></span></div>
         <div class="setKeyRow"><span class="setName">Kembali / menu</span><span class="keys"><kbd>Esc</kbd></span></div>

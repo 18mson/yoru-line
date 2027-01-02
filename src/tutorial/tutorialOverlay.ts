@@ -135,7 +135,7 @@ export class TutorialOverlay {
       this.transManualBtn.classList.toggle('active', !view.transmissionAuto);
     }
 
-    const showAction = !view.showCard && !view.showTransmissionCard && !view.showConfirmSkip;
+    const showAction = view.showActionPrompt;
     this.actionWrap.hidden = !showAction;
 
     if (view.retryNotice !== this.lastRetry) {

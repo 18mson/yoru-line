@@ -30,6 +30,12 @@ const TARGET_LENGTH = 3.91;
 const TARGET_BODY_WIDTH = 1.77;
 
 /**
+ * Geser kaca cermin tengah ke arah pengemudi (-Z) agar berada di depan panel Interior
+ * yang menutupi tepi atasnya; tanpa ini pantulan cermin tampak terpotong diagonal.
+ */
+const CENTER_MIRROR_OFFSET_M = 0.003;
+
+/**
  * Profil ban: sumber sangat low-profile (~46 mm dinding samping, 17% radius luar).
  * Tebalkan dinding samping ke 25% radius luar (~67 mm) tanpa mengubah diameter luar
  * ban maupun lebar tapak: pelek + bead ban ditarik radial ke dalam, tapak dibiarkan.
@@ -49,6 +55,9 @@ const SIMPLIFY = {
   RK_chrome_OUTER: { ratio: 0.25, error: 0.002, weld: 'position' },
   RK_chrome_INNER: { ratio: 0.08, error: 0.015, weld: 'position' },
   INTERIOR_LOD0: { ratio: 0.12, error: 0.01 },
+  // Setir dipecah dari interior sebelum decimation: rim tipis butuh budget lebih besar dari kabin.
+  STEER_RING: { ratio: 0.42, error: 0.001 },
+  STEER_HUB: { ratio: 0.14, error: 0.004 },
   plastic2: { ratio: 0.2, error: 0.005 },
   NODAMAGE_LOD0: { ratio: 0.22, error: 0.003 },
   LIGHTS_lod0: { ratio: 0.24, error: 0.02 },
@@ -98,7 +107,7 @@ const BODY_TARGET = {
   INTERIOR_LOD0: 'Interior',
   chrome: 'Chrome',
   'chrome.002': 'Chrome',
-  mirror: 'Chrome',
+  mirror: 'Mirror',
   redglass: 'TaillightRed',
   detail_glass_red: 'TaillightRed',
   reflector: 'Reflector',
@@ -113,6 +122,7 @@ const BODY_SPECS = [
   { name: 'Lens', base: [0.5, 0.62, 0.72, 0.4], metal: 0, rough: 0.05, alphaMode: 'BLEND', doubleSided: true },
   { name: 'Trim', base: [0.035, 0.04, 0.05, 1], metal: 0.1, rough: 0.55 },
   { name: 'Chrome', base: [0.85, 0.88, 0.93, 1], metal: 1, rough: 0.1, doubleSided: true },
+  { name: 'Mirror', base: [0.85, 0.88, 0.93, 1], metal: 1, rough: 0.04, doubleSided: true },
   { name: 'Interior', base: [1, 1, 1, 1], metal: 0, rough: 0.85, tex: 1, texMax: 512, doubleSided: true },
   { name: 'Headlight', base: [0.85, 0.85, 0.85, 1], metal: 0, rough: 0.3, tex: 2, texMax: 1024, doubleSided: true },
   { name: 'Taillight', base: [0.85, 0.8, 0.8, 1], metal: 0, rough: 0.25, tex: 2, texMax: 1024, doubleSided: true },
@@ -225,6 +235,25 @@ function simplifyItem(item, ratio, error, weldMode) {
   return { ...item, pos, nrm: outNrm, uv: outUv, idx };
 }
 
+/**
+ * Geser komponen cermin tengah (komponen Mirror di dekat sumbu tengah bodi) sejauh
+ * `offsetMeters` ke arah pengemudi (-Z) di ruang final. Komponen spion kiri/kanan tetap.
+ */
+function shiftCenterMirror(item, offsetMeters, bodyCenterX, scaleS, scaleXS) {
+  const pos = item.pos.slice();
+  const dz = offsetMeters / scaleS;
+  for (const comp of componentsOf(item)) {
+    const cxFinal = (((comp.minX + comp.maxX) / 2) - bodyCenterX) * scaleS * scaleXS;
+    if (Math.abs(cxFinal) > 0.3) continue;
+    const verts = new Set();
+    for (const t of comp.tris) {
+      for (let k = 0; k < 3; k++) verts.add(item.idx[t * 3 + k]);
+    }
+    for (const v of verts) pos[v * 3 + 2] -= dz;
+  }
+  return { ...item, pos };
+}
+
 /** Kelompokkan segitiga menjadi komponen terhubung (lewat indeks vertex). */
 function componentsOf(item) {
   const vCount = item.pos.length / 3;
@@ -257,6 +286,190 @@ function componentsOf(item) {
     }
   }
   return comps;
+}
+
+/**
+ * Komponen terhubung dengan welding posisi (abaikan normal/UV), dipakai untuk memilah
+ * bagian setir dari material Interior yang memiliki banyak seam atribut.
+ */
+function weldedComponentsOf(item, quant = 1e-3) {
+  const n = item.pos.length / 3;
+  const keyToId = new Map();
+  const weldOf = new Int32Array(n);
+  const rep = [];
+  for (let i = 0; i < n; i++) {
+    const x = item.pos[i * 3], y = item.pos[i * 3 + 1], z = item.pos[i * 3 + 2];
+    const key = `${Math.round(x / quant)},${Math.round(y / quant)},${Math.round(z / quant)}`;
+    let id = keyToId.get(key);
+    if (id === undefined) {
+      id = rep.length;
+      keyToId.set(key, id);
+      rep.push([x, y, z]);
+    }
+    weldOf[i] = id;
+  }
+  const parent = new Int32Array(rep.length);
+  for (let i = 0; i < parent.length; i++) parent[i] = i;
+  const find = (a) => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
+  const union = (a, b) => { a = find(a); b = find(b); if (a !== b) parent[a] = b; };
+  const triCount = item.idx.length / 3;
+  for (let t = 0; t < triCount; t++) {
+    union(weldOf[item.idx[t * 3]], weldOf[item.idx[t * 3 + 1]]);
+    union(weldOf[item.idx[t * 3 + 1]], weldOf[item.idx[t * 3 + 2]]);
+  }
+  const map = new Map();
+  for (let t = 0; t < triCount; t++) {
+    const root = find(weldOf[item.idx[t * 3]]);
+    let c = map.get(root);
+    if (!c) {
+      c = { tris: [], ids: new Set(), minX: Infinity, minY: Infinity, minZ: Infinity, maxX: -Infinity, maxY: -Infinity, maxZ: -Infinity };
+      map.set(root, c);
+    }
+    c.tris.push(t);
+    for (let k = 0; k < 3; k++) {
+      const id = weldOf[item.idx[t * 3 + k]];
+      if (c.ids.has(id)) continue;
+      c.ids.add(id);
+      const p = rep[id];
+      if (p[0] < c.minX) c.minX = p[0]; if (p[0] > c.maxX) c.maxX = p[0];
+      if (p[1] < c.minY) c.minY = p[1]; if (p[1] > c.maxY) c.maxY = p[1];
+      if (p[2] < c.minZ) c.minZ = p[2]; if (p[2] > c.maxZ) c.maxZ = p[2];
+    }
+  }
+  return { comps: [...map.values()], rep };
+}
+
+function solve3(m, rhs) {
+  const a = m.map((row, i) => [...row, rhs[i]]);
+  for (let i = 0; i < 3; i++) {
+    let piv = i;
+    for (let r = i + 1; r < 3; r++) if (Math.abs(a[r][i]) > Math.abs(a[piv][i])) piv = r;
+    [a[i], a[piv]] = [a[piv], a[i]];
+    for (let r = i + 1; r < 3; r++) {
+      const f = a[r][i] / a[i][i];
+      for (let c = i; c < 4; c++) a[r][c] -= f * a[i][c];
+    }
+  }
+  const out = [0, 0, 0];
+  for (let i = 2; i >= 0; i--) {
+    let sum = a[i][3];
+    for (let j = i + 1; j < 3; j++) sum -= a[i][j] * out[j];
+    out[i] = sum / a[i][i];
+  }
+  return out;
+}
+
+function pcaNormal(points) {
+  const n = points.length;
+  const mean = [0, 0, 0];
+  for (const p of points) for (let j = 0; j < 3; j++) mean[j] += p[j] / n;
+  const cov = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  for (const p of points) {
+    const d = [p[0] - mean[0], p[1] - mean[1], p[2] - mean[2]];
+    for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) cov[a][b] += (d[a] * d[b]) / n;
+  }
+  let axis = minEigenvector3(cov);
+  if (axis[2] < 0) axis = axis.map((v) => -v);
+  return { mean, normal: axis };
+}
+
+/**
+ * Pasang bidang & pusat setir dari cincin (rim + palang) di ruang final:
+ * pusat lingkaran rim, normal bidang (menghadap depan-atas), serta basis ortogonal.
+ */
+function fitSteerRing(pts, roughCenter) {
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+  let center = roughCenter.slice();
+  let outer = pts.filter((p) => Math.hypot(p[0] - center[0], p[1] - center[1], p[2] - center[2]) > 0.12);
+  let N = pcaNormal(outer).normal;
+  let U = norm(sub([1, 0, 0], mul(N, N[0])));
+  let V = norm(cross(N, U));
+  let radius = 0;
+  for (let it = 0; it < 6; it++) {
+    const uv = pts.map((p) => { const d = sub(p, center); return [dot(d, U), dot(d, V)]; });
+    const ring = uv.filter((q) => Math.hypot(q[0], q[1]) > 0.12);
+    let Su = 0, Sv = 0, Suu = 0, Svv = 0, Suv = 0, Suuu = 0, Svvv = 0, Suvv = 0, Svuu = 0;
+    for (const [u, v] of ring) {
+      Su += u; Sv += v; Suu += u * u; Svv += v * v; Suv += u * v;
+      Suuu += u * u * u; Svvv += v * v * v; Suvv += u * v * v; Svuu += v * u * u;
+    }
+    const [A, B, C] = solve3(
+      [[Suu, Suv, Su], [Suv, Svv, Sv], [Su, Sv, ring.length]],
+      [Suuu + Suvv, Svvv + Svuu, Suu + Svv],
+    );
+    const cx = A / 2, cy = B / 2;
+    radius = Math.sqrt(Math.max(0, C + cx * cx + cy * cy));
+    center = add(center, add(mul(U, cx), mul(V, cy)));
+    const ringPts = pts.filter((p) => {
+      const d = sub(p, center);
+      return Math.hypot(dot(d, U), dot(d, V)) > 0.12;
+    });
+    N = pcaNormal(ringPts).normal;
+    U = norm(sub([1, 0, 0], mul(N, N[0])));
+    V = norm(cross(N, U));
+  }
+  // Sumbu lokal node: X = U (kiri mobil), Y = -V (bawah bidang), Z = -N (menghadap pengemudi).
+  // Rotasi positif terhadap Z lokal = setir berputar ke kiri (berlawanan jarum jam dari kokpit).
+  const Z = mul(N, -1);
+  const Y = mul(V, -1);
+  return { center, normal: N, radius, xAxis: U, yAxis: Y, zAxis: Z };
+}
+
+/**
+ * Pisahkan material Interior menjadi setir (ring+palang, hub depan) dan interior diam.
+ * Komponen cincin & hub diukur di ruang final agar ambang sama dengan hasil generator.
+ */
+function splitInteriorSteer(item, finalPos) {
+  const { comps, rep } = weldedComponentsOf(item);
+  const info = comps.map((c) => {
+    const lo = finalPos(c.minX, c.minY, c.minZ);
+    const hi = finalPos(c.maxX, c.maxY, c.maxZ);
+    return {
+      comp: c,
+      tris: c.tris.length,
+      min: lo,
+      max: hi,
+      span: [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]],
+      center: [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2],
+    };
+  });
+  const ringInfo = info
+    .filter((c) => c.center[0] > 0.25 && c.center[0] < 0.45 && c.center[1] > 0.5 && c.center[1] < 0.72
+      && c.span[0] > 0.3 && c.span[2] < 0.16 && c.tris > 500)
+    .sort((a, b) => b.tris - a.tris)[0];
+  const hubColInfo = info
+    .filter((c) => c !== ringInfo && c.center[0] > 0.28 && c.center[0] < 0.42 && c.center[1] > 0.5 && c.center[1] < 0.72
+      && c.span[0] < 0.25 && c.span[2] > 0.25 && c.tris > 500)
+    .sort((a, b) => b.tris - a.tris)[0];
+  if (!ringInfo || !hubColInfo) throw new Error('Komponen setir (rim/hub) tidak ditemukan di Interior');
+
+  const ringPts = [...ringInfo.comp.ids].map((id) => finalPos(rep[id][0], rep[id][1], rep[id][2]));
+  const rough = [
+    (ringInfo.min[0] + ringInfo.max[0]) / 2,
+    (ringInfo.min[1] + ringInfo.max[1]) / 2,
+    (ringInfo.min[2] + ringInfo.max[2]) / 2,
+  ];
+  const fit = fitSteerRing(ringPts, rough);
+
+  // Hub + palang + batang kemudi ikut berputar bersama setir: batang simetris terhadap
+  // sumbu putar dan sebagian besar tersembunyi di dashboard, sedangkan memotongnya dari
+  // hub meninggalkan tepi terbuka yang ikut berputar relatif terhadap bodi.
+  const hubTris = hubColInfo.comp.tris;
+
+  const used = new Set([...ringInfo.comp.tris, ...hubColInfo.comp.tris]);
+  const restTris = [];
+  for (let t = 0; t < item.idx.length / 3; t++) if (!used.has(t)) restTris.push(t);
+
+  const ringItem = { ...subsetItem(item, ringInfo.comp.tris), matName: 'STEER_RING', steerPart: true };
+  const hubItem = { ...subsetItem(item, hubTris), matName: 'STEER_HUB', steerPart: true };
+  const restItem = { ...subsetItem(item, restTris), matName: 'INTERIOR_LOD0' };
+  console.log(`setir: ring ${ringInfo.tris} tris, hub+palang+batang ${hubTris.length}; pusat [${fit.center.map((v) => v.toFixed(4)).join(', ')}], sumbu [${fit.zAxis.map((v) => v.toFixed(4)).join(', ')}], jari ${fit.radius.toFixed(4)} m`);
+  return { items: [ringItem, hubItem, restItem], align: fit };
 }
 
 /**
@@ -559,8 +772,17 @@ async function main() {
   ];
 
   // Pisahkan cakram rem (berputar) dari kaliper (diam di body) sebelum pengukuran & decimation.
+  // Material Interior juga dipecah: cincin+palang & hub setir menjadi node steer_wheel,
+  // batang kemudi dan kabin tetap di body.
   const preSplitItems = [];
+  let steerAlign = null;
   for (const it of items) {
+    if (it.matName === 'INTERIOR_LOD0' && !steerAlign) {
+      const split = splitInteriorSteer(it, finalPos);
+      steerAlign = split.align;
+      preSplitItems.push(...split.items);
+      continue;
+    }
     if (it.matName !== 'BRAKES') { preSplitItems.push(it); continue; }
     const discTris = [], caliperTris = [];
     for (const comp of componentsOf(it)) {
@@ -570,6 +792,7 @@ async function main() {
     preSplitItems.push({ ...subsetItem(it, discTris), matName: 'BRAKES_DISC' });
     preSplitItems.push({ ...subsetItem(it, caliperTris), matName: 'BRAKES_CALIPER' });
   }
+  if (!steerAlign) throw new Error('Material INTERIOR_LOD0 tidak ditemukan');
 
   // Roda sumber punya camber tepat ±5,00° sehingga sumbu roda tidak sejajar sumbu X mobil.
   // Ukur poros silinder roda dari barrel velg krom (`RK_chrome`) di ruang skala seragam (`uniPos`)
@@ -713,14 +936,24 @@ async function main() {
 
   // Sederhanakan lalu kelompokkan segitiga ke bucket "body:<Mat>" / "wheel_xx:<Mat>".
   const buckets = new Map();
-  const addTri = (bucket, item, t, align, role) => {
+  const addTri = (bucket, item, t, align, role, steer) => {
     let g = buckets.get(bucket);
     if (!g) { g = { pos: [], nrm: [], uv: [], idx: [], verts: new Map() }; buckets.set(bucket, g); }
     for (let k = 0; k < 3; k++) {
       const v = item.idx[t * 3 + k];
       let p;
       let nx, ny, nz;
-      if (align) {
+      if (steer) {
+        // Koordinat lokal node steer_wheel: X=U (kiri), Y=-V (bawah), Z=-N (ke pengemudi).
+        const fp = finalPos(item.pos[v * 3], item.pos[v * 3 + 1], item.pos[v * 3 + 2]);
+        const d = [fp[0] - steer.center[0], fp[1] - steer.center[1], fp[2] - steer.center[2]];
+        const axes = [steer.xAxis, steer.yAxis, steer.zAxis];
+        const rnx = item.nrm[v * 3] / XS, rny = item.nrm[v * 3 + 1], rnz = item.nrm[v * 3 + 2];
+        p = axes.map((ax) => d[0] * ax[0] + d[1] * ax[1] + d[2] * ax[2]);
+        nx = axes[0][0] * rnx + axes[0][1] * rny + axes[0][2] * rnz;
+        ny = axes[1][0] * rnx + axes[1][1] * rny + axes[1][2] * rnz;
+        nz = axes[2][0] * rnx + axes[2][1] * rny + axes[2][2] * rnz;
+      } else if (align) {
         const u = uniPos(item.pos[v * 3], item.pos[v * 3 + 1], item.pos[v * 3 + 2]);
         const r = align.rot;
         const ux = r[0] * u[0] + r[1] * u[1] + r[2] * u[2];
@@ -764,7 +997,9 @@ async function main() {
     const triCount = item.idx.length / 3;
     const matName = item.matName;
 
-    if (rawItem.wheel) {
+    if (rawItem.steerPart) {
+      for (let t = 0; t < triCount; t++) addTri('steer_wheel:Interior', item, t, null, null, steerAlign);
+    } else if (rawItem.wheel) {
       const align = wheelAlign.get(rawItem.wheel);
       for (let t = 0; t < triCount; t++) {
         addTri(`${rawItem.wheel}:${rawItem.role}`, item, t, align, rawItem.role);
@@ -779,6 +1014,9 @@ async function main() {
         const role = cz > 0 ? 'body:Headlight' : cy > 3.2 ? 'body:BrakeLight' : 'body:Taillight';
         addTri(role, item, t);
       }
+    } else if (matName === 'mirror') {
+      const shifted = shiftCenterMirror(item, CENTER_MIRROR_OFFSET_M, bodyCenterX, S, XS);
+      for (let t = 0; t < triCount; t++) addTri('body:Mirror', shifted, t);
     } else {
       const target = BODY_TARGET[matName];
       if (!target) throw new Error(`Material sumber tidak dipetakan: "${matName}"`);
@@ -957,6 +1195,17 @@ async function main() {
     const pivot = wheelPivot.get(wheel);
     carNode.addChild(buildNode(wheel, WHEEL_SPECS, wheel, pivot, wheel));
   }
+  // steer_wheel: geometri sudah dalam basis lokal (X=kiri, Y=bawah, Z=ke pengemudi);
+  // node menyimpan translasi pusat setir + rotasi dasar, sehingga sumbu putar = Z lokal.
+  const steerSpec = BODY_SPECS.find((sp) => sp.name === 'Interior');
+  const steerNode = buildNode('steer_wheel', [steerSpec], 'steer_wheel', [0, 0, 0], null);
+  steerNode.setTranslation(steerAlign.center);
+  steerNode.setRotation(quatFromMat([
+    steerAlign.xAxis[0], steerAlign.yAxis[0], steerAlign.zAxis[0],
+    steerAlign.xAxis[1], steerAlign.yAxis[1], steerAlign.zAxis[1],
+    steerAlign.xAxis[2], steerAlign.yAxis[2], steerAlign.zAxis[2],
+  ]));
+  carNode.addChild(steerNode);
 
   await dstDoc.transform(prune());
   fs.mkdirSync(path.dirname(OUT_PATH), { recursive: true });
@@ -976,6 +1225,7 @@ async function main() {
     const counts = WHEEL_SPECS.map((s) => `${s.name}:${Math.round((buckets.get(`${wheel}:${s.name}`)?.idx.length ?? 0) / 3)}`).join(' ');
     console.log(`${wheel} (${WHEEL_LABEL[wheel]}) pivot ${p.join(', ')} | ${counts}`);
   }
+  console.log(`steer_wheel pusat ${steerAlign.center.map((v) => +v.toFixed(4)).join(', ')} | Interior:${Math.round((buckets.get('steer_wheel:Interior')?.idx.length ?? 0) / 3)}`);
 }
 
 main().catch((err) => {

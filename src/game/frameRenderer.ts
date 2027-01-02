@@ -53,10 +53,11 @@ export class FrameRenderer {
     };
   }
 
-  renderFrame(flags: FrameFlags, speedMs: number): void {
+  renderFrame(flags: FrameFlags, speedMs: number, preRender?: () => void): void {
     const motionBlurStrength = motionBlurSpeedFactor(Math.abs(speedMs) * 3.6) * 0.35;
     this.ctx.renderer.info.reset();
     this.gpuTimer.begin();
+    if (preRender) preRender();
     this.ctx.pipeline.render({
       ao: flags.aoOn,
       mirrorActive: flags.mirrorActive,

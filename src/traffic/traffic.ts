@@ -674,17 +674,43 @@ export class TrafficManager {
     this.nextId = 0;
   }
 
-  /** Tempatkan NPC deterministik untuk skenario tutorial. */
+  /** Tempatkan NPC deterministik untuk skenario tutorial. Bila reset=false, pertahankan NPC yang masih terlihat. */
   setScriptedCars(
     specs: readonly { s: number; lane: 0 | 1 | 2; speedKmh: number; braking?: boolean }[],
+    reset = true,
+    playerS = 0,
   ): void {
-    this.clearCars();
+    if (reset) {
+      this.clearCars();
+    } else {
+      for (let i = this.cars.length - 1; i >= 0; i--) {
+        const c = this.cars[i];
+        if (c.s + c.halfL < playerS - 35) {
+          this.aiStates.delete(c.id);
+          this.cars.splice(i, 1);
+        } else if (c.braking) {
+          c.braking = false;
+          c.targetSpeed = Math.max(c.targetSpeed, 75 / 3.6);
+        }
+      }
+    }
     for (const sp of specs) {
+      let spawnS = sp.s;
+      if (!reset) {
+        let guard = 0;
+        while (
+          guard < 8
+          && this.cars.some((c) => c.dir === 1 && (c.lane === sp.lane || c.targetLane === sp.lane) && Math.abs(c.s - spawnS) < 18)
+        ) {
+          spawnS += 20;
+          guard++;
+        }
+      }
       const id = this.nextId++;
       const modelId = TRAFFIC_MODEL_IDS[id % TRAFFIC_MODEL_IDS.length];
       const [w, , l] = MANIFEST[modelId].size;
       const targetSpeed = Math.max(0, sp.speedKmh / 3.6);
-      const car = this.spawnInitialCar(id, modelId, 1, sp.lane, sp.s, targetSpeed, w * 0.5, l * 0.5);
+      const car = this.spawnInitialCar(id, modelId, 1, sp.lane, spawnS, targetSpeed, w * 0.5, l * 0.5);
       if (sp.braking) {
         car.v = targetSpeed + 2.8;
         car.braking = true;

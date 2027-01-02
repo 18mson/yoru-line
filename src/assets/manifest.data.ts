@@ -1,10 +1,12 @@
-import type { AssetEntry } from './manifest';
+import type { AssetEntry, DriverAsset } from './manifest';
 
 const WHEELS = ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr'] as const;
 const PACK_LICENSE =
   'Generic passenger car pack oleh Comrade1280 (https://sketchfab.com/3d-models/generic-passenger-car-pack-20f9af9b8a404d5cb022ac6fe87f21f5), CC BY 4.0 (model diubah)';
 const PLAYER_LICENSE =
   'Car oleh Tech developers (https://sketchfab.com/3d-models/car-2f00a5cb6263445cbee828fabd7e0632), CC BY 4.0 (dimodifikasi: material dikonsolidasikan, decimation, tekstur KTX2, roda dipisah, skala disesuaikan)';
+const DRIVER_LICENSE =
+  'Karakter Racer (Ch20) dan animasi Driving oleh Adobe Mixamo (https://www.mixamo.com/), lisensi Mixamo (atribusi tidak diwajibkan); dimodifikasi: postur bersandar + IK tangan/kaki dipanggang ke klip, mesh dipisah driver_body/driver_head, weld + simplifikasi, tekstur KTX2, akar dinormalkan ke meter';
 
 function packCar(slug: string, size: readonly [number, number, number]): AssetEntry {
   return {
@@ -49,3 +51,18 @@ export const MANIFEST = {
 } as const satisfies Record<string, AssetEntry>;
 
 export type AssetId = keyof typeof MANIFEST;
+
+/**
+ * Pengemudi berhelm untuk car_player. Diukur terhadap interior car_player.glb:
+ * postur bersandar, tangan di rim setir, kaki di footwell, puncak helm di bawah plafon.
+ * Dipasang ke node model mobil (gltf.scene) agar koordinatnya sama dengan hasil ukur.
+ */
+export const DRIVER = {
+  url: '/models/driver/racer.glb',
+  scale: 0.78,
+  offset: [0.36, 0.355, -0.19],
+  helmetTopY: 0.965,
+  headNode: 'driver_head',
+  clip: 'Driving',
+  license: DRIVER_LICENSE,
+} as const satisfies DriverAsset;
