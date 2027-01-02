@@ -66,6 +66,7 @@ export type ToWorker =
   | { type: 'input'; input: Input }
   | { type: 'tuning'; tuning: Tuning }
   | { type: 'shift'; d: number }
+  | { type: 'horn'; held: boolean }
   | { type: 'reset' }
   | { type: 'road'; enabled: boolean; seed: number; straightOnly: boolean; startS?: number; random?: boolean }
   | { type: 'trafficDensity'; sameDir: number; oppDir: number }

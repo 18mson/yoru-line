@@ -90,6 +90,11 @@ export class CarAudio {
   private squealGain: GainNode | null = null;
   private scrapeSource: AudioBufferSourceNode | null = null;
   private scrapeGain: GainNode | null = null;
+  private hornOscA: OscillatorNode | null = null;
+  private hornOscB: OscillatorNode | null = null;
+  private hornFilter: BiquadFilterNode | null = null;
+  private hornGain: GainNode | null = null;
+  private hornOn = false;
 
   private oneShots = new Set<AudioBufferSourceNode>();
   private oneShotSerial = 0;
@@ -111,6 +116,7 @@ export class CarAudio {
     squeal: 0,
     squealRate: 1,
     scrape: 0,
+    horn: 0,
   };
 
   setEnabled(enabled: boolean): void {
@@ -270,6 +276,26 @@ export class CarAudio {
     this.scrapeGain = ctx.createGain();
     this.scrapeGain.gain.value = 0;
     this.scrapeGain.connect(master);
+
+    // Klakson dua nada (prosedural): aktif selama tombol ditekan.
+    this.hornOscA = ctx.createOscillator();
+    this.hornOscA.type = 'sawtooth';
+    this.hornOscA.frequency.value = 415;
+    this.hornOscB = ctx.createOscillator();
+    this.hornOscB.type = 'square';
+    this.hornOscB.frequency.value = 523;
+    this.hornFilter = ctx.createBiquadFilter();
+    this.hornFilter.type = 'lowpass';
+    this.hornFilter.frequency.value = 1800;
+    this.hornFilter.Q.value = 0.8;
+    this.hornGain = ctx.createGain();
+    this.hornGain.gain.value = 0;
+    this.hornOscA.connect(this.hornFilter);
+    this.hornOscB.connect(this.hornFilter);
+    this.hornFilter.connect(this.hornGain);
+    this.hornGain.connect(master);
+    this.hornOscA.start();
+    this.hornOscB.start();
   }
 
   private async loadSamples(ctx: AudioContext): Promise<void> {
@@ -328,8 +354,16 @@ export class CarAudio {
     }
   }
 
+  /** Klakson berbunyi selama `on` true (selama tombol ditekan). */
+  setHorn(on: boolean): void {
+    this.hornOn = on;
+  }
+
   reset(): void {
     this.scrapePulse = 0;
+    this.hornOn = false;
+    this.sm.horn = 0;
+    if (this.hornGain) this.hornGain.gain.value = 0;
     for (const src of this.oneShots) {
       try { src.stop(); } catch { /* sudah berhenti */ }
     }
@@ -496,6 +530,7 @@ export class CarAudio {
     sm.squeal = damp(sm.squeal, squeal * 0.34, step, SMOOTH_SQUEAL);
     sm.squealRate = damp(sm.squealRate, 0.88 + 0.22 * clamp01(Math.abs(state.speedMs) / 45), step, 0.1);
     sm.scrape = damp(sm.scrape, Math.min(0.42, this.scrapePulse * 0.42), step, SMOOTH_SCRAPE);
+    sm.horn = damp(sm.horn, this.hornOn ? 1 : 0, step, this.hornOn ? 0.018 : 0.045);
 
     if (!this.ctx) return;
     if (this.master) this.master.gain.value = sm.master;
@@ -514,6 +549,7 @@ export class CarAudio {
     if (this.squealGain) this.squealGain.gain.value = sm.squeal;
     if (this.scrapeSource) this.scrapeSource.playbackRate.value = 0.94 + (this.oneShotSerial % 5) * 0.03;
     if (this.scrapeGain) this.scrapeGain.gain.value = sm.scrape;
+    if (this.hornGain) this.hornGain.gain.value = sm.horn * 0.16;
   }
 
   /** Ringkasan untuk overlay debug F3. */

@@ -29,6 +29,42 @@ const PLAYER_LAT_MARGIN = 0.45;
 const PLAYER_LATERAL_HORIZON_S = 0.9;
 const PLAYER_LONG_HORIZON_S = 3.0;
 const LANE_CHANGE_TIME_S = 1.6;
+/** Klakson pemain: NPC searah di lajur pemain sampai jarak ini di depan bereaksi. */
+export const HORN_RANGE_M = 40;
+export const HORN_LATERAL_M = 2.2;
+/** Jeda reaksi NPC setelah klakson (dtk). */
+export const HORN_REACTION_MIN_S = 0.3;
+export const HORN_REACTION_MAX_S = 0.6;
+/** Cooldown reaksi per NPC (dtk). */
+export const HORN_COOLDOWN_S = 3;
+/** Sebagian NPC cuek terhadap klakson. */
+export const HORN_IGNORE_CHANCE = 0.2;
+/** Tambahan kecepatan halus saat tidak ada lajur aman untuk minggir (m/s). */
+export const HORN_BOOST_MS = 3.0;
+export const HORN_BOOST_DECAY_MS2 = 1.5;
+export const HORN_ACCEL_MS2 = 1.4;
+/** Truk/van berat: akselerasi & tambahan kecepatan jauh lebih kecil agar tidak melonjak. */
+export const HORN_TRUCK_BOOST_MS = 1.0;
+export const HORN_TRUCK_DECAY_MS2 = 0.4;
+export const HORN_TRUCK_ACCEL_MS2 = 0.5;
+const HORN_TRUCK_MODELS: readonly AssetId[] = ['car.minivan', 'car.pickup'];
+
+/** Model berat/truk (tanpa model truk khusus, minivan & pickup mewakili kendaraan besar). */
+export function isTruckModel(id: AssetId): boolean {
+  return HORN_TRUCK_MODELS.includes(id);
+}
+
+/** Sifat cuek deterministik per NPC (~20% dari id). */
+export function isHornDeaf(id: number): boolean {
+  let h = Math.imul(id + 1, 2654435761) >>> 0;
+  h ^= h >>> 15;
+  h = Math.imul(h, 2246822519) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 3266489917) >>> 0;
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296 < HORN_IGNORE_CHANCE;
+}
+
 /** Mundur menjauh saat terhalang pemain yang berhenti. */
 const REVERSE_TRIGGER_GAP = 5.0;
 const REVERSE_TARGET_GAP = 8.5;
@@ -48,10 +84,25 @@ interface CarAiState {
   reverseTimer: number;
   reverseCooldown: number;
   laneChangeCooldown: number;
+  /** Sisa cooldown reaksi klakson per NPC (dtk). */
+  hornCooldown: number;
+  /** Hitung mundur jeda reaksi klakson; 0 = tidak ada reaksi tertunda. */
+  hornDelay: number;
+  /** Tambahan kecepatan halus aktif (m/s), meluruh linear. */
+  hornBoost: number;
+  hornBoostDecay: number;
 }
 
 function newAiState(): CarAiState {
-  return { reverseTimer: 0, reverseCooldown: 0, laneChangeCooldown: 0 };
+  return {
+    reverseTimer: 0,
+    reverseCooldown: 0,
+    laneChangeCooldown: 0,
+    hornCooldown: 0,
+    hornDelay: 0,
+    hornBoost: 0,
+    hornBoostDecay: 0,
+  };
 }
 
 export const TRAFFIC_MODEL_IDS: readonly AssetId[] = [
@@ -1100,6 +1151,68 @@ export class TrafficManager {
       s.reverseTimer = 0;
       s.reverseCooldown = 0;
       s.laneChangeCooldown = 0;
+      s.hornCooldown = 0;
+      s.hornDelay = 0;
+      s.hornBoost = 0;
+      s.hornBoostDecay = 0;
+    }
+  }
+
+  private hornHeld = false;
+  private hornPulse = false;
+
+  /** Status klakson pemain (true selama ditekan); tepi tekan memicu reaksi NPC. */
+  setHorn(held: boolean): void {
+    if (held && !this.hornHeld) this.hornPulse = true;
+    this.hornHeld = held;
+  }
+
+  /** Jadwalkan reaksi untuk NPC searah di lajur pemain sampai HORN_RANGE_M di depan. */
+  private triggerHorn(playerS: number, playerD: number): void {
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (c.dir !== 1 || c.wrecked) continue;
+      const ahead = c.s - playerS;
+      if (ahead <= 0 || ahead > HORN_RANGE_M) continue;
+      if (Math.abs(c.d - playerD) > HORN_LATERAL_M) continue;
+      const ai = this.aiFor(c.id);
+      if (ai.hornCooldown > 0 || ai.hornDelay > 0) continue;
+      if (isHornDeaf(c.id)) continue;
+      ai.hornDelay = HORN_REACTION_MIN_S
+        + this.rnd() * (HORN_REACTION_MAX_S - HORN_REACTION_MIN_S);
+    }
+  }
+
+  /** Reaksi setelah jeda: minggir dengan sein bila lajur sebelah aman, jika tidak naik kecepatan halus. */
+  private reactToHorn(
+    c: TrafficCar,
+    carIdx: number,
+    ai: CarAiState,
+    playerS: number,
+    playerD: number,
+    playerDfut: number,
+    playerV: number,
+  ): void {
+    ai.hornCooldown = HORN_COOLDOWN_S;
+    if (c.lane === c.targetLane && c.blinker === 0 && ai.laneChangeCooldown <= 0) {
+      const candidates: (0 | 1 | 2)[] = c.lane === 0 ? [1] : c.lane === 2 ? [1] : [0, 2];
+      for (const nextLane of candidates) {
+        if (!this.isLaneClearFor(c, carIdx, nextLane, playerS, playerD, playerDfut, playerV)) continue;
+        if (this.createsWallAt(carIdx, c.dir, laneCenterD(c.dir, nextLane), c.s, c.halfW, c.halfL)) continue;
+        c.targetLane = nextLane;
+        c.blinker = ((nextLane - c.lane) * c.dir > 0 ? 1 : -1) as -1 | 1;
+        c.blinkerTimer = BLINKER_TIME_S;
+        c.laneChangeProgress = 0;
+        c.fromD = c.d;
+        c.toD = laneCenterD(c.dir, nextLane);
+        return;
+      }
+    }
+    const truck = isTruckModel(c.modelId);
+    const boost = truck ? HORN_TRUCK_BOOST_MS : HORN_BOOST_MS;
+    if (boost > ai.hornBoost) {
+      ai.hornBoost = boost;
+      ai.hornBoostDecay = truck ? HORN_TRUCK_DECAY_MS2 : HORN_BOOST_DECAY_MS2;
     }
   }
 
@@ -1200,6 +1313,10 @@ export class TrafficManager {
     const stepDt = Math.min(0.05, Math.max(0, dt));
     if (stepDt <= 0) return;
     const playerDfut = playerD + playerVd * PLAYER_LATERAL_HORIZON_S;
+    if (this.hornPulse) {
+      this.hornPulse = false;
+      this.triggerHorn(playerS, playerD);
+    }
 
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
@@ -1228,16 +1345,27 @@ export class TrafficManager {
       const ai = this.aiFor(c.id);
       if (ai.reverseCooldown > 0) ai.reverseCooldown = Math.max(0, ai.reverseCooldown - stepDt);
       if (ai.laneChangeCooldown > 0) ai.laneChangeCooldown = Math.max(0, ai.laneChangeCooldown - stepDt);
+      if (ai.hornCooldown > 0) ai.hornCooldown = Math.max(0, ai.hornCooldown - stepDt);
+      if (ai.hornBoost > 0) {
+        ai.hornBoost = Math.max(0, ai.hornBoost - ai.hornBoostDecay * stepDt);
+      }
       const reverseActive = ai.reverseTimer > 0;
       if (ai.reverseTimer > 0) ai.reverseTimer = Math.max(0, ai.reverseTimer - stepDt);
+      if (ai.hornDelay > 0) {
+        ai.hornDelay = Math.max(0, ai.hornDelay - stepDt);
+        if (ai.hornDelay <= 0 && !reverseActive) {
+          this.reactToHorn(c, i, ai, playerS, playerD, playerDfut, playerV);
+        }
+      }
 
       const curForward = c.v * c.dir;
       const curSpeed = Math.abs(curForward);
       const latLimit = c.halfW + PLAYER_HALF_W + PLAYER_LAT_MARGIN;
+      const cruiseSpeed = c.targetSpeed + ai.hornBoost;
 
       // 2a. Cari kendaraan NPC terdekat di depan (car-following / jaga jarak)
       let minGap = Infinity;
-      let leadSpeed = c.targetSpeed;
+      let leadSpeed = cruiseSpeed;
       let laneLeadGap = Infinity;
       let laneLeadSpeed = 0;
       for (let j = 0; j < this.cars.length; j++) {
@@ -1286,7 +1414,7 @@ export class TrafficManager {
         const a = FOLLOW_COMFORT_DECEL;
         const T = FOLLOW_REACTION_S;
         const base = -a * T + Math.sqrt((a * T) * (a * T) + 2 * a * avail);
-        playerAllowed = clamp(base + playerLeadV, 0, c.targetSpeed);
+        playerAllowed = clamp(base + playerLeadV, 0, cruiseSpeed);
         const ttc = playerClosing > 0.2 ? playerGap / playerClosing : Infinity;
         playerHardBrake = playerGap < curSpeed * 0.45 + 1.8
           || ttc < 1.05
@@ -1299,13 +1427,13 @@ export class TrafficManager {
 
       // 3. Kontrol kecepatan target: kurva pengereman kinematis (jarak berhenti + reaksi)
       const safeDist = 7.5 + curSpeed * 1.25;
-      let desiredSpeed = c.targetSpeed;
+      let desiredSpeed = cruiseSpeed;
       if (minGap < 140) {
         const avail = Math.max(0, minGap - 3.5);
         const a = FOLLOW_COMFORT_DECEL;
         const T = FOLLOW_REACTION_S;
         const base = -a * T + Math.sqrt((a * T) * (a * T) + 2 * a * avail);
-        desiredSpeed = Math.min(desiredSpeed, clamp(base + leadSpeed, 0, c.targetSpeed));
+        desiredSpeed = Math.min(desiredSpeed, clamp(base + leadSpeed, 0, cruiseSpeed));
       }
       if (minGap < safeDist) {
         const ratio = clamp((minGap - 3.5) / Math.max(1, safeDist - 3.5), 0, 1);
@@ -1323,6 +1451,7 @@ export class TrafficManager {
           );
         }
       }
+      desiredSpeed = Math.min(desiredSpeed, TRAFFIC_MAX_SPEED_MS);
       const closing = curForward - leadSpeed;
       const ttc = closing > 0.2 ? minGap / closing : Infinity;
       const hardBrake = playerHardBrake
@@ -1427,7 +1556,10 @@ export class TrafficManager {
       if (targetForward >= 0) {
         if (curForward >= 0) {
           const brakeRate = hardBrake ? FOLLOW_EMERGENCY_DECEL : 8.5;
-          nextForward = Math.max(0, curForward + clamp(targetForward - curForward, -brakeRate * stepDt, 3.2 * stepDt));
+          const accelRate = ai.hornBoost > 0
+            ? (isTruckModel(c.modelId) ? HORN_TRUCK_ACCEL_MS2 : HORN_ACCEL_MS2)
+            : 3.2;
+          nextForward = Math.max(0, curForward + clamp(targetForward - curForward, -brakeRate * stepDt, accelRate * stepDt));
         } else {
           // Selesai mundur: tahan laju mundur lalu maju perlahan
           nextForward = Math.min(targetForward, curForward + clamp(targetForward - curForward, -5.5 * stepDt, 4.2 * stepDt));

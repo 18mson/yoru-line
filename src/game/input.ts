@@ -34,6 +34,14 @@ export class InputController {
     addEventListener('blur', () => { this.keys = {}; });
   }
 
+  /** Klakson: F atau tombol Y (indeks 3) gamepad. */
+  hornDown(): boolean {
+    if (this.keys.KeyF) return true;
+    const pads = navigator.getGamepads ? [...navigator.getGamepads()] : [];
+    const p = pads.find((g): g is Gamepad => !!g);
+    return !!p?.buttons[3]?.pressed;
+  }
+
   /** -1 = J (kamera ke sisi kiri mobil), +1 = L (sisi kanan), 0 = tidak ditekan. */
   sideView(): number {
     return (this.keys.KeyL ? 1 : 0) - (this.keys.KeyJ ? 1 : 0);

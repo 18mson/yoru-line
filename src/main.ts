@@ -395,6 +395,9 @@ async function main(): Promise<void> {
     last = now;
     const inp = screen === 'playing' ? input.read() : ZERO_INPUT;
     physics.setInput(inp);
+    const hornOn = screen === 'playing' && !physics.run.crashed && input.hornDown();
+    physics.setHorn(hornOn);
+    collisionFx.audio.setHorn(hornOn);
     const braking = inp.brk > 0.05 || inp.hand > 0.5 || physics.run.crashed;
     world.setBraking(braking);
     const rearInt = braking ? 1.45 : 0.5;

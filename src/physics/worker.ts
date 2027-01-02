@@ -115,6 +115,7 @@ function resetTraffic(playerS: number): void {
     playerS,
   );
   trafficMgr.wreckEnabled = npcWreck;
+  trafficMgr.setHorn(false);
   currentPlayerS = playerS;
   tracker.reset();
   contactCooldown.clear();
@@ -271,6 +272,7 @@ ctx.onmessage = (e) => {
   if (m.type === 'input') sim.input = tracker.crashed ? { ...CRASH_INPUT } : m.input;
   else if (m.type === 'tuning') sim.tuning = m.tuning;
   else if (m.type === 'shift') sim.shift(m.d);
+  else if (m.type === 'horn') trafficMgr.setHorn(m.held);
   else if (m.type === 'reset') resetToRoadStart();
   else if (m.type === 'road') {
     spline = new RoadSpline({

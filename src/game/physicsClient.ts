@@ -57,7 +57,16 @@ export class PhysicsClient {
   setInput(input: Input): void { this.post({ type: 'input', input }); }
   setTuning(tuning: Tuning): void { this.post({ type: 'tuning', tuning }); }
   shift(d: number): void { this.post({ type: 'shift', d }); }
-  reset(): void { this.post({ type: 'reset' }); }
+  private hornHeld = false;
+  setHorn(held: boolean): void {
+    if (held === this.hornHeld) return;
+    this.hornHeld = held;
+    this.post({ type: 'horn', held });
+  }
+  reset(): void {
+    this.hornHeld = false;
+    this.post({ type: 'reset' });
+  }
   setRoad(enabled: boolean, seed: number, straightOnly: boolean, startS = 0, random = false): void {
     this.post({ type: 'road', enabled, seed, straightOnly, startS, random });
   }

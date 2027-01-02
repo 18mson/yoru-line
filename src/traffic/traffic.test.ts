@@ -4,9 +4,11 @@ import { OUTER_BARRIER_X } from '../road/slice500';
 import { BLINKER_PERIOD_S, BLINKER_TIME_S, blinkerOnAt } from './blinker';
 import { obbOverlap, trafficObb } from './collision';
 import {
+  HORN_ACCEL_MS2, HORN_COOLDOWN_S, HORN_IGNORE_CHANCE, HORN_RANGE_M,
+  HORN_REACTION_MAX_S, HORN_REACTION_MIN_S, HORN_TRUCK_ACCEL_MS2,
   TRAFFIC_MODEL_IDS, TRAFFIC_PACK_STRIDE, TRAFFIC_ZONE, TrafficManager, WRECK_BRAKE_DECEL,
-  WRECK_LATERAL_DECEL, extrapolateTrafficCars, laneCenterD, packTrafficCars, stepWreckCar,
-  trafficLateralHalf, unpackTrafficCars, type TrafficCar,
+  WRECK_LATERAL_DECEL, extrapolateTrafficCars, hasThreeLaneWall, isHornDeaf, isTruckModel, laneCenterD,
+  packTrafficCars, stepWreckCar, trafficLateralHalf, unpackTrafficCars, type TrafficCar,
 } from './traffic';
 
 const [PLAYER_W, , PLAYER_L] = MANIFEST['car.player'].size;
@@ -488,6 +490,215 @@ describe('TrafficManager (Langkah 5.1)', () => {
         minGap = Math.min(minGap, minPlayerGap(tm, playerS, playerD));
       }
       expect(minGap).toBeGreaterThan(1);
+    }
+  });
+
+  it('klakson: NPC searah di lajur pemain minggir dengan sein jika lajur sebelah aman', () => {
+    const tm = new TrafficManager({ seed: 7, sameDirCount: 1, oppDirCount: 0 }, 0);
+    const c = tm.cars[0];
+    c.id = 1; // id non-cuek
+    c.lane = 2; c.targetLane = 2;
+    c.d = laneCenterD(1, 2); c.fromD = c.d; c.toD = c.d;
+    c.s = 120; c.v = 20; c.targetSpeed = 20;
+    const playerS = 81;
+    const playerD = laneCenterD(1, 2);
+    const dt = 0.01;
+    tm.setHorn(true);
+    let t = 0;
+    let signalAt = -1;
+    let moveAt = -1;
+    let stayedOnWhileMoving = true;
+    let finished = false;
+    const laneNow = (): number => c.lane;
+    const targetLaneNow = (): number => c.targetLane;
+    for (let step = 0; step < 500; step++) {
+      tm.update(dt, playerS, playerD, 0);
+      t += dt;
+      if (step === 0) tm.setHorn(false);
+      if (signalAt < 0 && c.blinker !== 0) signalAt = t;
+      if (signalAt >= 0 && c.blinker === 0 && laneNow() !== 1) stayedOnWhileMoving = false;
+      if (signalAt >= 0 && moveAt < 0 && Math.abs(c.d - laneCenterD(1, 2)) > 0.02) moveAt = t;
+      if (laneNow() === 1 && targetLaneNow() === 1 && c.blinker === 0) {
+        finished = true;
+        break;
+      }
+    }
+    expect(signalAt).toBeGreaterThanOrEqual(HORN_REACTION_MIN_S - 0.02);
+    expect(signalAt).toBeLessThanOrEqual(HORN_REACTION_MAX_S + 0.02);
+    expect(moveAt).toBeGreaterThanOrEqual(signalAt + 0.5);
+    expect(stayedOnWhileMoving).toBe(true);
+    expect(finished).toBe(true);
+    expect(c.d).toBeCloseTo(laneCenterD(1, 1), 6);
+  });
+
+  it('klakson: bila lajur sebelah tertutup, NPC menambah kecepatan halus (bukan lonjakan)', () => {
+    const tm = new TrafficManager({ seed: 8, sameDirCount: 3, oppDirCount: 0 }, 0);
+    const [target, left, right] = tm.cars;
+    target.id = 1; left.id = 2; right.id = 3;
+    for (const [car, lane] of [[target, 1], [left, 0], [right, 2]] as const) {
+      car.lane = lane; car.targetLane = lane;
+      car.d = laneCenterD(1, lane); car.fromD = car.d; car.toD = car.d;
+      car.s = 140; car.v = 22; car.targetSpeed = 22;
+    }
+    const playerS = 105;
+    const playerD = laneCenterD(1, 1);
+    const dt = 0.01;
+    const startV = target.v;
+    tm.setHorn(true);
+    let maxDv = 0;
+    let maxV = startV;
+    let reactedAt = -1;
+    for (let step = 0; step < 250; step++) {
+      const before = target.v;
+      tm.update(dt, playerS, playerD, 0);
+      if (step === 0) tm.setHorn(false);
+      maxDv = Math.max(maxDv, target.v - before);
+      maxV = Math.max(maxV, target.v);
+      if (reactedAt < 0 && target.v > startV + 1e-4) reactedAt = step * dt;
+      expect(target.lane).toBe(1);
+      expect(target.blinker).toBe(0);
+    }
+    expect(reactedAt).toBeGreaterThanOrEqual(HORN_REACTION_MIN_S - 0.02);
+    expect(reactedAt).toBeLessThanOrEqual(HORN_REACTION_MAX_S + 0.05);
+    expect(maxV).toBeGreaterThan(startV + 1.0);
+    expect(Math.abs(target.v - startV)).toBeLessThan(0.15);
+    expect(maxDv).toBeLessThanOrEqual(HORN_ACCEL_MS2 * dt + 1e-6);
+    expect(left.v).toBeCloseTo(22, 6);
+    expect(right.v).toBeCloseTo(22, 6);
+  });
+
+  it('klakson: truk/van berat tidak menambah kecepatan mendadak', () => {
+    const tm = new TrafficManager({ seed: 9, sameDirCount: 3, oppDirCount: 0 }, 0);
+    const [target, left, right] = tm.cars;
+    target.id = 1; left.id = 2; right.id = 3;
+    target.modelId = 'car.pickup';
+    for (const [car, lane] of [[target, 1], [left, 0], [right, 2]] as const) {
+      car.lane = lane; car.targetLane = lane;
+      car.d = laneCenterD(1, lane); car.fromD = car.d; car.toD = car.d;
+      car.s = 140; car.v = 20; car.targetSpeed = 20;
+    }
+    const playerS = 105;
+    const playerD = laneCenterD(1, 1);
+    const dt = 0.01;
+    tm.setHorn(true);
+    let maxDv = 0;
+    let maxV = target.v;
+    for (let step = 0; step < 250; step++) {
+      const before = target.v;
+      tm.update(dt, playerS, playerD, 0);
+      if (step === 0) tm.setHorn(false);
+      maxDv = Math.max(maxDv, target.v - before);
+      maxV = Math.max(maxV, target.v);
+    }
+    expect(maxDv).toBeLessThanOrEqual(HORN_TRUCK_ACCEL_MS2 * dt + 1e-6);
+    expect(maxV).toBeGreaterThan(20 + 0.2);
+    expect(maxV).toBeLessThan(20 + 1.2);
+    expect(target.lane).toBe(1);
+  });
+
+  it('klakson: hanya NPC searah di lajur pemain sampai 40 m; NPC deaf cuek; cooldown 3 dtk', () => {
+    let deafCount = 0;
+    const sampleIds = 10000;
+    for (let id = 0; id < sampleIds; id++) if (isHornDeaf(id)) deafCount++;
+    expect(deafCount / sampleIds).toBeGreaterThan(HORN_IGNORE_CHANCE - 0.03);
+    expect(deafCount / sampleIds).toBeLessThan(HORN_IGNORE_CHANCE + 0.03);
+    expect(isTruckModel('car.pickup')).toBe(true);
+    expect(isTruckModel('car.compact')).toBe(false);
+
+    // Filter jarak & lajur.
+    const tm = new TrafficManager({ seed: 10, sameDirCount: 2, oppDirCount: 0 }, 0);
+    const [farCar, sideCar] = tm.cars;
+    farCar.id = 1; sideCar.id = 2;
+    farCar.lane = 1; farCar.targetLane = 1;
+    farCar.d = laneCenterD(1, 1); farCar.fromD = farCar.d; farCar.toD = farCar.d;
+    farCar.s = 100 + HORN_RANGE_M + 5; farCar.v = 20; farCar.targetSpeed = 20;
+    sideCar.lane = 0; sideCar.targetLane = 0;
+    sideCar.d = laneCenterD(1, 0); sideCar.fromD = sideCar.d; sideCar.toD = sideCar.d;
+    sideCar.s = 130; sideCar.v = 20; sideCar.targetSpeed = 20;
+    tm.setHorn(true);
+    for (let step = 0; step < 160; step++) {
+      tm.update(0.01, 100, laneCenterD(1, 1), 0);
+      if (step === 0) tm.setHorn(false);
+    }
+    expect(farCar.blinker).toBe(0);
+    expect(farCar.v).toBeCloseTo(20, 6);
+    expect(sideCar.blinker).toBe(0);
+    expect(sideCar.v).toBeCloseTo(20, 6);
+
+    // Deaf: car dengan id cuek tidak bereaksi walau berada di lajur pemain & lajur sebelah tertutup.
+    let deafId = 0;
+    while (!isHornDeaf(deafId)) deafId++;
+    const tmDeaf = new TrafficManager({ seed: 11, sameDirCount: 3, oppDirCount: 0 }, 0);
+    const [dTarget, dLeft, dRight] = tmDeaf.cars;
+    dTarget.id = deafId; dLeft.id = 1; dRight.id = 2;
+    for (const [car, lane] of [[dTarget, 1], [dLeft, 0], [dRight, 2]] as const) {
+      car.lane = lane; car.targetLane = lane;
+      car.d = laneCenterD(1, lane); car.fromD = car.d; car.toD = car.d;
+      car.s = 140; car.v = 20; car.targetSpeed = 20;
+    }
+    tmDeaf.setHorn(true);
+    let deafSeen = false;
+    for (let step = 0; step < 150; step++) {
+      tmDeaf.update(0.01, 105, laneCenterD(1, 1), 0);
+      if (step === 0) tmDeaf.setHorn(false);
+      if (dTarget.v > 20.001) deafSeen = true;
+    }
+    expect(deafSeen).toBe(false);
+    expect(dTarget.blinker).toBe(0);
+
+    // Cooldown: tekan ulang sebelum 3 dtk tidak memicu boost lagi; setelah 3 dtk memicu lagi.
+    const tmCd = new TrafficManager({ seed: 12, sameDirCount: 3, oppDirCount: 0 }, 0);
+    const [cTarget, cLeft, cRight] = tmCd.cars;
+    cTarget.id = 1; cLeft.id = 2; cRight.id = 3;
+    for (const [car, lane] of [[cTarget, 1], [cLeft, 0], [cRight, 2]] as const) {
+      car.lane = lane; car.targetLane = lane;
+      car.d = laneCenterD(1, lane); car.fromD = car.d; car.toD = car.d;
+      car.s = 140; car.v = 20; car.targetSpeed = 20;
+    }
+    let pS = 105;
+    const horn = (): void => {
+      tmCd.setHorn(true);
+      tmCd.update(0.05, pS, laneCenterD(1, 1), 0);
+      tmCd.setHorn(false);
+      pS += 20 * 0.05;
+    };
+    const advance = (seconds: number): void => {
+      const steps = Math.round(seconds / 0.01);
+      for (let k = 0; k < steps; k++) {
+        tmCd.update(0.01, pS, laneCenterD(1, 1), 0);
+        pS += 20 * 0.01;
+      }
+    };
+    horn();
+    advance(2.7); // boost pertama (~0.6 dtk reaksi + ~2 dtk luruh) sudah selesai, cooldown masih berjalan
+    expect(Math.abs(cTarget.v - 20)).toBeLessThan(0.15);
+    const beforeSecond = cTarget.v;
+    horn();
+    advance(0.9);
+    expect(cTarget.v).toBeLessThanOrEqual(beforeSecond + 0.05);
+    advance(0.9); // total > 3 dtk sejak reaksi pertama
+    const beforeThird = cTarget.v;
+    horn();
+    advance(1.2);
+    expect(cTarget.v).toBeGreaterThan(beforeThird + 0.15);
+    expect(HORN_COOLDOWN_S).toBe(3);
+  });
+
+  it('klakson di lalu lintas padat tetap tanpa tembok 3 lajur dan tumpang tindih', () => {
+    for (const seed of [2026, 77]) {
+      const tm = new TrafficManager({ seed, sameDirCount: 18, oppDirCount: 4 }, 40);
+      let playerS = 40;
+      const playerV = 30;
+      const playerD = laneCenterD(1, 1);
+      for (let step = 0; step < 400; step++) {
+        if (step % 40 === 0) tm.setHorn(true);
+        playerS += playerV * 0.05;
+        tm.update(0.05, playerS, playerD, playerV);
+        if (step % 40 === 0) tm.setHorn(false);
+        assertNoOverlap(tm);
+        expect(hasThreeLaneWall(tm.cars, 1)).toBe(false);
+        expect(hasThreeLaneWall(tm.cars, -1)).toBe(false);
+      }
     }
   });
 
