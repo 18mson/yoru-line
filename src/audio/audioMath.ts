@@ -110,3 +110,12 @@ export function collisionSound(kind: CollisionKind, impactKmh: number, slideKmh:
 export function volumeGain(volume: number): number {
   return Math.pow(clamp01(volume), 1.5) * 1.05;
 }
+
+/** Ambang RPM untuk letupan knalpot kecil saat naik gigi. */
+export const SHIFT_POP_RPM = 5600;
+
+/** 0..1 kekuatan letupan knalpot: hanya naik gigi di RPM tinggi, 0 selain itu. */
+export function shiftPopAmount(up: boolean, rpm: number): number {
+  if (!up) return 0;
+  return clamp01((rpm - SHIFT_POP_RPM) / (AUDIO_RPM_REDLINE - SHIFT_POP_RPM));
+}

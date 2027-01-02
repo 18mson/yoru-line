@@ -94,6 +94,8 @@ export type FromWorker = {
   sector: TrafficSector;
   sectorNext: TrafficSector;
   sectorRemainingM: number;
+  /** Nomor urut reset (naik setiap reset/ganti jalan) agar main bisa mengabaikan event shift palsu. */
+  resetSeq: number;
   run: RunStatus;
   /** Ring 8 event tabrakan terakhir agar burst antar-snapshot tidak hilang. */
   collisions: CollisionEvent[];

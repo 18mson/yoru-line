@@ -5,6 +5,7 @@ import {
   damp,
   engineTone,
   roadNoise,
+  shiftPopAmount,
   tireSquealAmount,
   volumeGain,
   windNoise,
@@ -19,6 +20,10 @@ export interface DriveAudioState {
   slipFront: number;
   slipRear: number;
   slipRatio: number;
+  /** 0..1 redaman mesin selama jeda pindah gigi. */
+  shiftCut: number;
+  /** 0..1 blip gas saat turun gigi. */
+  blip: number;
 }
 
 const ASSET_BASE = `${import.meta.env.BASE_URL}audio/`;
@@ -95,8 +100,10 @@ export class CarAudio {
   private hornFilter: BiquadFilterNode | null = null;
   private hornGain: GainNode | null = null;
   private hornOn = false;
+  private noiseBuffer: AudioBuffer | null = null;
 
   private oneShots = new Set<AudioBufferSourceNode>();
+  private thunkOsc = new Set<OscillatorNode>();
   private oneShotSerial = 0;
   private scrapePulse = 0;
 
@@ -202,6 +209,7 @@ export class CarAudio {
     this.master = master;
 
     const noise = makeNoiseBuffer(ctx);
+    this.noiseBuffer = noise;
 
     const startNoise = (offset: number): AudioBufferSourceNode => {
       const src = ctx.createBufferSource();
@@ -359,6 +367,55 @@ export class CarAudio {
     this.hornOn = on;
   }
 
+  /** Efek pindah gigi: "thunk" pendek + letupan knalpot kecil saat naik gigi di RPM tinggi. */
+  onShift(up: boolean, fromRpm: number): void {
+    if (!this.ctx || !this.master || !this.enabled) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const thunk = ctx.createOscillator();
+    thunk.type = 'sine';
+    thunk.frequency.setValueAtTime(155, now);
+    thunk.frequency.exponentialRampToValueAtTime(58, now + 0.07);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.0001, now);
+    tg.gain.exponentialRampToValueAtTime(0.075, now + 0.006);
+    tg.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
+    thunk.connect(tg);
+    tg.connect(this.master);
+    this.thunkOsc.add(thunk);
+    thunk.start(now);
+    thunk.stop(now + 0.1);
+    thunk.onended = () => {
+      this.thunkOsc.delete(thunk);
+      try { thunk.disconnect(); tg.disconnect(); } catch { /* noop */ }
+    };
+
+    const pop = shiftPopAmount(up, fromRpm) * 0.11;
+    if (pop > 0.005 && this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.value = 900 + pop * 2600;
+      f.Q.value = 1.2;
+      const pg = ctx.createGain();
+      pg.gain.setValueAtTime(0.0001, now);
+      pg.gain.exponentialRampToValueAtTime(pop, now + 0.004);
+      pg.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+      src.connect(f);
+      f.connect(pg);
+      pg.connect(this.master);
+      src.onended = () => {
+        this.oneShots.delete(src);
+        try { f.disconnect(); pg.disconnect(); } catch { /* noop */ }
+      };
+      const offset = (this.oneShotSerial++ % 7) * 0.02;
+      src.start(now, offset, 0.09);
+      this.oneShots.add(src);
+    }
+  }
+
   reset(): void {
     this.scrapePulse = 0;
     this.hornOn = false;
@@ -368,6 +425,10 @@ export class CarAudio {
       try { src.stop(); } catch { /* sudah berhenti */ }
     }
     this.oneShots.clear();
+    for (const osc of this.thunkOsc) {
+      try { osc.stop(); } catch { /* sudah berhenti */ }
+    }
+    this.thunkOsc.clear();
   }
 
   /** Picu efek tabrakan dari event worker (scrape/hit/crash). */
@@ -495,7 +556,16 @@ export class CarAudio {
   /** Perbarui semua parameter suara dari state fisika (dipanggil tiap frame). */
   update(dt: number, state: DriveAudioState): void {
     const step = Math.max(0, Math.min(0.1, dt));
-    const tone = engineTone(state.rpm, state.throttle);
+    const cut = clamp01(state.shiftCut);
+    const blip = clamp01(state.blip);
+    // Kopling terbuka saat pindah gigi: mesin diredam; turun gigi memicu blip gas.
+    const tone = engineTone(state.rpm, Math.max(clamp01(state.throttle) * (1 - cut), blip));
+    if (cut > 0) {
+      const atten = cut * (1 - 0.7 * blip);
+      tone.gain *= 1 - 0.55 * atten;
+      tone.cutoff *= 1 - 0.35 * atten;
+      tone.exhaustGain *= 1 - 0.5 * atten;
+    }
     const road = roadNoise(state.speedMs);
     const wind = windNoise(state.speedMs);
     const squealTarget = tireSquealAmount({

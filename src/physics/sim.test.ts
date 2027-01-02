@@ -46,6 +46,7 @@ describe('Simulation', () => {
   it('snapshot: pack/unpack bolak-balik dan interpolasi di antara dua langkah', () => {
     const S = createState(1, 2, 0.3);
     S.u = 4; S.gear = 3; S.w = [1, 2, 3, 4]; S.slipRatio = -0.1;
+    S.shiftTimer = 0.1; S.shiftDir = -1; S.shiftRamp = 0.4;
     const buf = new Float64Array(STATE_LENGTH);
     packState(S, buf);
     const T = createState();

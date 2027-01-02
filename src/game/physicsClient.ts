@@ -18,6 +18,7 @@ export class PhysicsClient {
   sector: TrafficSector = 'kota';
   sectorNext: TrafficSector = 'terowongan';
   sectorRemainingM = 3000;
+  resetSeq = 0;
   private snap: Float64Array = new Float64Array(SNAPSHOT_LENGTH);
   private readonly latestTraffic: TrafficCar[] = [];
   private readonly renderTraffic: TrafficCar[] = [];
@@ -27,7 +28,7 @@ export class PhysicsClient {
 
   constructor() {
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => {
-      const { data, steps, traffic, trafficTimeMs, trafficPhase, trafficAhead, sector, sectorNext, sectorRemainingM, run, collisions } = e.data;
+      const { data, steps, traffic, trafficTimeMs, trafficPhase, trafficAhead, sector, sectorNext, sectorRemainingM, resetSeq, run, collisions } = e.data;
       unpackState(data, this.state);
       this.snap = data;
       this.steps = steps;
@@ -38,6 +39,7 @@ export class PhysicsClient {
       this.sector = sector;
       this.sectorNext = sectorNext;
       this.sectorRemainingM = sectorRemainingM;
+      this.resetSeq = resetSeq;
       this.run = run;
       this.collisions = collisions ?? [];
     };

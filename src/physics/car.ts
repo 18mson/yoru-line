@@ -52,6 +52,12 @@ export interface CarState {
   tcCut: number;
   /** kecepatan sudut roda [FL, FR, RL, RR] */
   w: [number, number, number, number];
+  /** sisa jeda pindah gigi (dtk); >0 = kopling terbuka & tenaga diputus */
+  shiftTimer: number;
+  /** arah pindah terakhir: +1 naik, -1 turun, 0 tidak ada */
+  shiftDir: number;
+  /** ramp tenaga setelah jeda pindah (0..1, smoothstep saat dipakai) */
+  shiftRamp: number;
 }
 
 export const DEFAULT_SPEC: CarSpec = {
@@ -80,24 +86,57 @@ export const STEER_V0 = 12;
 /** Torsi rem total (Nm) dibagi bias depan/belakang. Prototipe: 4800, jauh di atas batas kunci roda (~1,2 kNm per roda) sehingga ABS kewalahan. */
 export const BRAKE_TORQUE = 3000;
 
+/** Jeda pindah gigi (detik): tenaga diputus penuh sebelum masuk kembali. */
+export const SHIFT_DELAY_S = 0.15;
+/** Waktu ramp tenaga setelah jeda pindah agar masuk halus. */
+export const SHIFT_ENGAGE_S = 0.18;
+/** Tambahan putaran mesin untuk blip gas saat turun gigi (rpm). */
+export const SHIFT_BLIP_RPM = 650;
+
 export const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(b, v));
 
 export function createState(x = 0, z = 0, psi = 0): CarState {
   return {
     x, z, psi, u: 0, v: 0, r: 0, gear: 1, rpm: 1000, steer: 0,
     pitch: 0, dp: 0, roll: 0, dr: 0, cool: 0, slipFront: 0, slipRear: 0, slipRatio: 0, absCut: 1, tcCut: 1, w: [0, 0, 0, 0],
+    shiftTimer: 0, shiftDir: 0, shiftRamp: 1,
   };
 }
 
+/** Mulai perpindahan ke `target` dengan jeda kopling; abaikan jika gigi sama. */
+function shiftTo(s: CarState, target: number, cool: number): void {
+  if (target === s.gear) return;
+  const dir = target > s.gear ? 1 : -1;
+  s.gear = target;
+  s.shiftTimer = SHIFT_DELAY_S;
+  s.shiftDir = dir;
+  s.shiftRamp = 0;
+  s.cool = cool;
+}
+
+/** 0..1 intensitas blip gas saat turun gigi (puncak di tengah jeda). */
+export function shiftBlipAmount(s: CarState): number {
+  if (!(s.shiftDir < 0 && s.shiftTimer > 0 && s.gear > 0)) return 0;
+  const p = 1 - clamp(s.shiftTimer / SHIFT_DELAY_S, 0, 1);
+  return Math.sin(Math.PI * p);
+}
+
+/** 0..1 faktor tenaga dorong: 0 selama jeda pindah, lalu ramp smoothstep setelahnya. */
+export function shiftDriveFactor(s: CarState): number {
+  if (s.shiftTimer > 0) return 0;
+  const r = clamp(s.shiftRamp, 0, 1);
+  return r * r * (3 - 2 * r);
+}
+
 export function shift(s: CarState, d: number): void {
+  if (s.shiftTimer > 0) return;
   if (s.gear === -1) {
-    if (d > 0) s.gear = 1;
+    if (d > 0) shiftTo(s, 1, 0.4);
   } else if (s.gear === 1 && d < 0) {
-    if (Math.abs(s.u) < 1) s.gear = -1;
+    if (Math.abs(s.u) < 1) shiftTo(s, -1, 0.4);
   } else {
-    s.gear = clamp(s.gear + d, 1, 6);
+    shiftTo(s, clamp(s.gear + d, 1, 6), 0.4);
   }
-  s.cool = 0.4;
 }
 
 /** Posisi roda relatif titik berat: [depan, kiri] */
@@ -126,13 +165,25 @@ export function stepCar(
   const wheelRpm = rear * ratio * 9.549;
   S.rpm = clamp(wheelRpm, 1000, 7800);
   S.cool -= dt;
+  if (S.shiftTimer > 0) {
+    S.shiftTimer = Math.max(0, S.shiftTimer - dt);
+  } else if (S.shiftRamp < 1) {
+    S.shiftRamp = Math.min(1, S.shiftRamp + dt / SHIFT_ENGAGE_S);
+  }
   // Meluncur mundur di gigi maju: paksa gigi 1 segera agar gas memulihkan arah maju dan
   // indikator tidak pernah menunjukkan gigi 2-3 saat mobil bergerak mundur.
-  if (t.auto && S.gear > 1 && S.u < -0.5) { S.gear = 1; S.cool = 0.3; }
+  if (t.auto && S.gear > 1 && S.u < -0.5) shiftTo(S, 1, 0.3);
   if (t.auto && S.gear > 0 && S.cool < 0) {
-    if (S.rpm > 7000 && S.gear < 6) { S.gear++; S.cool = 0.5; }
-    else if (S.rpm < 3200 && S.gear > 1) { S.gear--; S.cool = 0.5; }
+    if (wheelRpm > 7000 && S.gear < 6) shiftTo(S, S.gear + 1, 0.5);
+    else if (wheelRpm < 3200 && S.gear > 1) shiftTo(S, S.gear - 1, 0.5);
   }
+  // RPM visual mengikuti gigi baru segera; perhitungan roda memakai rasio awal langkah.
+  const newWheelRpm = rear * spec.gears[S.gear] * spec.finalDrive * 9.549;
+  S.rpm = clamp(newWheelRpm + shiftBlipAmount(S) * SHIFT_BLIP_RPM, 1000, 7800);
+
+  // Tenaga dorong diputus penuh selama jeda pindah (dan masuk halus lewat smoothstep).
+  // Engine braking tetap bekerja saat melepas gas agar pengereman/ABS tidak berubah.
+  const engage = shiftDriveFactor(S);
 
   let thr = inp.thr;
   let tcCut = 1, absCut = 1;
@@ -156,6 +207,7 @@ export function stepCar(
       drive = (-Math.sign(rear) * clamp(wheelRpm, 1000, 7800) * 0.006 * Math.abs(ratio)) / 2;
     }
   }
+  if (inp.thr) drive *= engage;
 
   const down = 0.3 * S.u * S.u;
   const hL = (M * S.pitch * 0.5) / wheelbase;
@@ -236,12 +288,13 @@ export function bodySlip(S: CarState): number {
 }
 
 /** Urutan field untuk serialisasi state lintas worker (w diratakan jadi w0..w3). */
-export const STATE_LENGTH = 23;
+export const STATE_LENGTH = 26;
 
 export function packState(S: CarState, out: Float64Array, offset = 0): void {
   const a = [
     S.x, S.z, S.psi, S.u, S.v, S.r, S.gear, S.rpm, S.steer, S.pitch, S.dp, S.roll, S.dr, S.cool,
     S.slipFront, S.slipRear, S.slipRatio, S.absCut, S.tcCut, S.w[0], S.w[1], S.w[2], S.w[3],
+    S.shiftTimer, S.shiftDir, S.shiftRamp,
   ];
   for (let i = 0; i < STATE_LENGTH; i++) out[offset + i] = a[i];
 }
@@ -253,4 +306,5 @@ export function unpackState(a: ArrayLike<number>, S: CarState, offset = 0): void
   S.slipFront = g(14); S.slipRear = g(15); S.slipRatio = g(16);
   S.absCut = g(17); S.tcCut = g(18);
   S.w = [g(19), g(20), g(21), g(22)];
+  S.shiftTimer = g(23); S.shiftDir = g(24); S.shiftRamp = g(25);
 }

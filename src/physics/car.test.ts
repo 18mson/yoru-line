@@ -1,10 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import {
-  DEFAULT_SPEC, DEFAULT_TUNING, createState, shift, stepCar, type CarState, type Input,
+  DEFAULT_SPEC, DEFAULT_TUNING, SHIFT_BLIP_RPM, SHIFT_DELAY_S, SHIFT_ENGAGE_S,
+  createState, shift, shiftBlipAmount, stepCar, type CarState, type Input, type Tuning,
 } from './car';
 
 const DT = 1 / 240;
 const IDLE: Input = { thr: 0, brk: 0, steer: 0, hand: 0 };
+const MANUAL: Tuning = { ...DEFAULT_TUNING, auto: false };
+
+function movingAt(S: CarState, u: number, gear: number): void {
+  S.u = u;
+  S.gear = gear;
+  const w = u / DEFAULT_SPEC.wheelRadius;
+  S.w = [w, w, w, w];
+}
+
+function rpmFromWheels(S: CarState): number {
+  const ratio = DEFAULT_SPEC.gears[S.gear] * DEFAULT_SPEC.finalDrive;
+  return Math.max(1000, Math.min(7800, ((S.w[2] + S.w[3]) / 2) * ratio * 9.549));
+}
 
 function run(S: CarState, seconds: number, inp: Input | ((t: number) => Input)): void {
   const n = Math.round(seconds / DT);
@@ -65,11 +79,133 @@ describe('physics/car (port prototipe)', () => {
     const S = createState();
     shift(S, -1);
     expect(S.gear).toBe(-1);
+    run(S, SHIFT_DELAY_S + 0.02, IDLE);
     shift(S, 1);
     expect(S.gear).toBe(1);
+    run(S, SHIFT_DELAY_S + 0.02, IDLE);
     S.u = 10;
     shift(S, -1);
     expect(S.gear).toBe(1);
+  });
+
+  it('jeda pindah gigi: tenaga diputus 0,15 dtk lalu masuk halus', () => {
+    const S = createState();
+    movingAt(S, 30, 4);
+    stepCar(S, DT, { ...IDLE, thr: 1 }, MANUAL);
+    shift(S, 1);
+    expect(S.gear).toBe(5);
+    expect(S.shiftDir).toBe(1);
+    expect(S.shiftTimer).toBeCloseTo(SHIFT_DELAY_S, 9);
+    expect(S.shiftRamp).toBe(0);
+    expect(S.cool).toBeGreaterThan(0);
+
+    const u0 = S.u;
+    const thr: Input = { ...IDLE, thr: 1 };
+    const delaySteps = Math.ceil(SHIFT_DELAY_S / DT) - 1;
+    for (let i = 0; i < delaySteps; i++) stepCar(S, DT, thr, MANUAL);
+    expect(S.shiftTimer).toBeGreaterThan(0);
+    // Selama jeda kopling terbuka: penuh gas tidak menambah kecepatan.
+    expect(S.u).toBeLessThan(u0);
+    expect(S.shiftRamp).toBe(0);
+
+    // Setelah jeda, ramp tenaga naik bertahap (bukan lonjakan).
+    let rampSteps = 0;
+    while (S.shiftTimer > 0 && rampSteps < 100) { stepCar(S, DT, thr, MANUAL); rampSteps++; }
+    expect(S.shiftTimer).toBe(0);
+    expect(S.shiftRamp).toBeLessThan(0.1);
+    const uRampStart = S.u;
+    const halfSteps = Math.round((SHIFT_ENGAGE_S * 0.5) / DT);
+    for (let i = 0; i < halfSteps; i++) stepCar(S, DT, thr, MANUAL);
+    const earlyGain = S.u - uRampStart;
+    expect(S.shiftRamp).toBeGreaterThan(0.2);
+    expect(S.shiftRamp).toBeLessThan(0.8);
+    // Lanjutkan sampai ramp penuh; akselerasi setelahnya lebih besar dari awal ramp.
+    while (S.shiftRamp < 1) stepCar(S, DT, thr, MANUAL);
+    expect(S.shiftRamp).toBe(1);
+    const uFull = S.u;
+    const lateSteps = Math.round((SHIFT_ENGAGE_S * 0.5) / DT);
+    for (let i = 0; i < lateSteps; i++) stepCar(S, DT, thr, MANUAL);
+    expect(S.u - uFull).toBeGreaterThan(earlyGain + 0.05);
+    // Saat masih dalam jeda, pindah gigi manual berikutnya diabaikan.
+    shift(S, 1);
+    const S2 = createState();
+    movingAt(S2, 30, 3);
+    shift(S2, 1);
+    expect(S2.gear).toBe(4);
+    const gearNow = S2.gear;
+    shift(S2, 1);
+    expect(S2.gear).toBe(gearNow);
+  });
+
+  it('gigi mundur memutus tenaga selama jeda dan masuk bertahap', () => {
+    const powered = createState();
+    const coasting = createState();
+    shift(powered, -1);
+    shift(coasting, -1);
+    for (let i = 0; i < 35; i++) {
+      stepCar(powered, DT, { ...IDLE, thr: 1 }, MANUAL);
+      stepCar(coasting, DT, IDLE, MANUAL);
+      expect(powered.u).toBeCloseTo(coasting.u, 10);
+    }
+    expect(powered.shiftTimer).toBeGreaterThan(0);
+    for (let i = 0; i < 48; i++) stepCar(powered, DT, { ...IDLE, thr: 1 }, MANUAL);
+    expect(powered.shiftRamp).toBe(1);
+    expect(powered.u).toBeLessThan(-0.1);
+  });
+
+  it('naik gigi: RPM turun cepat mengikuti rasio baru', () => {
+    const S = createState();
+    movingAt(S, 35, 3);
+    stepCar(S, DT, { ...IDLE, thr: 1 }, MANUAL);
+    const rpmBefore = S.rpm;
+    expect(rpmBefore).toBeGreaterThan(6000);
+    shift(S, 1);
+    stepCar(S, DT, { ...IDLE, thr: 1 }, MANUAL);
+    expect(S.gear).toBe(4);
+    expect(S.rpm).toBeLessThan(rpmBefore - 1000);
+    expect(Math.abs(S.rpm - rpmFromWheels(S))).toBeLessThan(50);
+  });
+
+  it('turun gigi: ada blip gas sesaat di dalam jeda', () => {
+    const S = createState();
+    movingAt(S, 20, 4);
+    stepCar(S, DT, { ...IDLE, thr: 1 }, MANUAL);
+    shift(S, -1);
+    expect(S.gear).toBe(3);
+    expect(S.shiftDir).toBe(-1);
+    let maxExcess = 0;
+    let maxBlip = 0;
+    const steps = Math.ceil(SHIFT_DELAY_S / DT) + 2;
+    for (let i = 0; i < steps; i++) {
+      stepCar(S, DT, IDLE, MANUAL);
+      const blip = shiftBlipAmount(S);
+      maxBlip = Math.max(maxBlip, blip);
+      maxExcess = Math.max(maxExcess, S.rpm - rpmFromWheels(S));
+    }
+    expect(maxBlip).toBeGreaterThan(0.7);
+    expect(maxExcess).toBeGreaterThan(SHIFT_BLIP_RPM * 0.65);
+    expect(S.shiftTimer).toBe(0);
+    expect(shiftBlipAmount(S)).toBe(0);
+    expect(Math.abs(S.rpm - rpmFromWheels(S))).toBeLessThan(50);
+    expect(maxExcess).toBeLessThanOrEqual(SHIFT_BLIP_RPM + 5);
+  });
+
+  it('pindah gigi otomatis juga memakai jeda dan memutus tenaga', () => {
+    const S = createState();
+    movingAt(S, 40, 3);
+    const thr: Input = { ...IDLE, thr: 1 };
+    stepCar(S, DT, thr, DEFAULT_TUNING);
+    expect(S.gear).toBe(4);
+    expect(S.shiftDir).toBe(1);
+    expect(S.shiftTimer).toBeGreaterThan(0);
+    expect(S.shiftTimer).toBeLessThanOrEqual(SHIFT_DELAY_S);
+    const u0 = S.u;
+    const rpmAfterShift = S.rpm;
+    const delaySteps = Math.ceil(SHIFT_DELAY_S / DT) - 2;
+    for (let i = 0; i < delaySteps; i++) stepCar(S, DT, thr, DEFAULT_TUNING);
+    expect(S.u).toBeLessThan(u0);
+    expect(Math.abs(S.rpm - rpmFromWheels(S))).toBeLessThan(50);
+    expect(rpmAfterShift).toBeLessThan(6200);
   });
 
   it('meluncur mundur di gigi maju: rpm idle, auto paksa gigi 1, dan gas mendorong maju', () => {

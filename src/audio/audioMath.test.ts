@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   AUDIO_RPM_IDLE,
   AUDIO_RPM_REDLINE,
+  SHIFT_POP_RPM,
   clamp01,
   collisionSound,
   damp,
   engineTone,
   roadNoise,
+  shiftPopAmount,
   tireSquealAmount,
   volumeGain,
   windNoise,
@@ -113,5 +115,16 @@ describe('audio/audioMath', () => {
     expect(volumeGain(0.8)).toBeGreaterThan(volumeGain(0.5));
     expect(volumeGain(1)).toBeCloseTo(1.05, 9);
     expect(volumeGain(5)).toBeCloseTo(1.05, 9);
+  });
+
+  it('shiftPopAmount: letupan knalpot hanya saat naik gigi di RPM tinggi', () => {
+    expect(shiftPopAmount(false, 7800)).toBe(0);
+    expect(shiftPopAmount(true, SHIFT_POP_RPM - 500)).toBe(0);
+    expect(shiftPopAmount(true, SHIFT_POP_RPM)).toBe(0);
+    const mid = shiftPopAmount(true, (SHIFT_POP_RPM + AUDIO_RPM_REDLINE) / 2);
+    expect(mid).toBeGreaterThan(0);
+    expect(mid).toBeLessThan(1);
+    expect(shiftPopAmount(true, AUDIO_RPM_REDLINE)).toBeCloseTo(1, 9);
+    expect(shiftPopAmount(true, 99999)).toBeCloseTo(1, 9);
   });
 });

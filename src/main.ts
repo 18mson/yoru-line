@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { initAssetLoader } from './assets/loader';
-import { bodySlip, type Input } from './physics/car';
+import { bodySlip, shiftBlipAmount, shiftDriveFactor, type Input } from './physics/car';
 import { CameraRig, type CameraFrameResult } from './game/cameraRig';
 import { CollisionFx } from './game/collisionFx';
 import { FrameRenderer } from './game/frameRenderer';
@@ -163,6 +163,9 @@ async function main(): Promise<void> {
   fx.setFlashAllowed(initSt.cameraFlash);
 
   let screen: Screen = 'boot';
+  let lastGear = 1;
+  let lastRpm = 1000;
+  let lastResetSeq = 0;
   let sessionBest = loadRecordBoard().best;
   fx.setBestScore(sessionBest);
 
@@ -437,6 +440,21 @@ async function main(): Promise<void> {
       lastDentRevision = collisionFx.dentRevision;
       rig.setDents(collisionFx.playerDents);
     }
+    if (physics.resetSeq !== lastResetSeq) {
+      // Snapshot pertama setelah reset/ganti jalan: jangan anggap perubahan gigi sebagai shift.
+      lastResetSeq = physics.resetSeq;
+      lastGear = S.gear;
+    } else if (S.gear !== lastGear) {
+      if (screen === 'playing' && !physics.run.crashed) {
+        const up = S.gear > lastGear;
+        collisionFx.audio.onShift(up, lastRpm);
+        if (camState.cameraShake) {
+          collisionFx.feedback.triggerImpulse(up ? 0.035 : 0.028);
+        }
+      }
+      lastGear = S.gear;
+    }
+    lastRpm = S.rpm;
     const feedback = collisionFx.update(el, {
       rpm: S.rpm,
       throttle: physics.run.crashed ? 0 : inp.thr,
@@ -446,6 +464,8 @@ async function main(): Promise<void> {
       slipFront: S.slipFront,
       slipRear: S.slipRear,
       slipRatio: S.slipRatio,
+      shiftCut: 1 - shiftDriveFactor(S),
+      blip: shiftBlipAmount(S),
     }, camState.cameraFlash);
     cameraRig.update(cam, {
       x,

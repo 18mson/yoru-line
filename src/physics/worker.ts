@@ -69,6 +69,7 @@ let roadEnabled = false;
 let startS = 0;
 let spline = new RoadSpline({ seed: 2026, straightOnly: false, initialChunks: 8, route: 'fixed' });
 let hintS: number = SLICE_START.z;
+let resetSeq = 0;
 let trafficSame: number = TRAFFIC_CONFIG.defaultSameDir;
 let trafficOpp: number = TRAFFIC_CONFIG.defaultOppDir;
 let npcPassThrough = false;
@@ -231,6 +232,7 @@ const sim = new Simulation(SLICE_START, (S) => {
 let last = performance.now();
 
 function resetToRoadStart(): void {
+  resetSeq++;
   spline = new RoadSpline({
     seed: spline.seed,
     straightOnly: spline.straightOnly,
@@ -350,6 +352,7 @@ setInterval(() => {
     sector: span.sector,
     sectorNext: span.nextSector,
     sectorRemainingM: span.remainingM,
+    resetSeq,
     run: tracker.snapshot(),
     collisions: snapshotCollisionRing(collisionRing),
   };
