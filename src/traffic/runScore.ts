@@ -2,6 +2,7 @@ import type { RoadSpline } from '../road/spline';
 import type { CarState } from '../physics/car';
 import type { NearMissEvent, RunStatus } from '../physics/protocol';
 import { obbGap, playerObb, trafficObb } from './collision';
+import { computeTrafficPose } from './laneKinematics';
 import type { TrafficCar } from './traffic';
 
 export const SCORE_MIN_KMH = 80;
@@ -152,17 +153,9 @@ export class RunTracker {
       if (!cs) { cs = newCarState(); this.near.set(car.id, cs); }
       cs.seen = true;
 
-      let nvx: number;
-      let nvz: number;
-      if (spline) {
-        const sample = spline.sampleAt(Math.max(0, car.s));
-        nvx = sample.tx * car.v;
-        nvz = sample.tz * car.v;
-      } else {
-        nvx = 0;
-        nvz = car.v;
-      }
-      const relKmh = Math.hypot(pvx - nvx, pvz - nvz) * 3.6;
+      const sample = spline ? spline.sampleAt(Math.max(0, car.s)) : null;
+      const pose = computeTrafficPose(car, sample);
+      const relKmh = Math.hypot(pvx - pose.vx, pvz - pose.vz) * 3.6;
       const gap = obbGap(player, trafficObb(car, spline));
 
       if (gap <= 1e-6) {

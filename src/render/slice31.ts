@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { MANIFEST } from '../assets/manifest';
 import { HIGHWAY, OUTER_BARRIER_X, leftLaneCenterX, rightLaneCenterX } from '../road/slice500';
 import type { TrafficCar } from '../traffic/traffic';
+import { computeTrafficPose, emptyTrafficPose } from '../traffic/laneKinematics';
 import { createNightBackgroundNode, createNightIBL, RollingStreetLights, wrapPjuPhase } from './lighting34';
 import {
   bodyPlayerD, bodyPjuLateral, bodyPjuPhase, bodyPjuStripStrength, bodyPjuTunnel,
@@ -513,6 +514,7 @@ export function buildSlice31World(
   let splineStartS = 0;
   let splineRandom = false;
   let currentTraffic: readonly TrafficCar[] = [];
+  const shadowPoseScratch = emptyTrafficPose();
   let curOriginX = 0;
   let curOriginZ = 0;
   const splineRoad = new SplineRoadManager(
@@ -900,12 +902,8 @@ export function buildSlice31World(
       if (trafficHeadlightsOn) {
         for (const c of currentTraffic) {
           const sp = spline ? spline.sampleAt(Math.max(0, c.s)) : null;
-          const yawFlat = c.dir === 1 ? 0 : Math.PI;
-          const wx = sp ? sp.x + c.d * sp.nx : c.d;
-          const wz = sp ? sp.z + c.d * sp.nz : c.s;
-          const yaw = (sp ? sp.yaw + (c.dir === 1 ? 0 : Math.PI) : yawFlat)
-            + (c.wrecked ? c.wreckYaw : 0);
-          npcs.push({ x: wx, z: wz, yaw });
+          const pose = computeTrafficPose(c, sp, shadowPoseScratch);
+          npcs.push({ x: pose.x, z: pose.z, yaw: pose.yaw });
         }
       }
       return computeDynamicShadowTarget(
@@ -925,26 +923,17 @@ export function buildSlice31World(
       for (const c of currentTraffic) {
         const speed = Math.abs(c.v);
         if (speed < 4) continue;
-        let x: number;
-        let y: number;
-        let z: number;
-        let fx: number;
-        let fz: number;
-        if (spline) {
-          const sp = spline.sampleAt(Math.max(0, c.s));
-          x = sp.x + c.d * sp.nx;
-          y = sp.y;
-          z = sp.z + c.d * sp.nz;
-          fx = sp.tx * c.dir;
-          fz = sp.tz * c.dir;
-        } else {
-          x = c.d;
-          y = 0;
-          z = c.s;
-          fx = 0;
-          fz = c.dir === 1 ? 1 : -1;
-        }
-        out.push({ id: c.id, x, y, z, fx, fz, speed });
+        const sp = spline ? spline.sampleAt(Math.max(0, c.s)) : null;
+        const pose = computeTrafficPose(c, sp, shadowPoseScratch);
+        out.push({
+          id: c.id,
+          x: pose.x,
+          y: pose.y,
+          z: pose.z,
+          fx: Math.sin(pose.yaw),
+          fz: Math.cos(pose.yaw),
+          speed,
+        });
       }
     },
     setExpStreak(enabled: boolean, lengthM: number, intensity: number) {

@@ -14,6 +14,7 @@ import {
 } from '../traffic/lampDamage';
 import { MAX_NPC_DENTS } from '../traffic/dentDamage';
 import { blinkerOnAt } from '../traffic/blinker';
+import { computeTrafficPose, emptyTrafficPose, type TrafficPose } from '../traffic/laneKinematics';
 import { createContactShadowMesh } from './contactShadow';
 import { CONTACT_SHADOW_RENDER_ORDER } from './contactShadowMath';
 import { NPC_LAMPS, upgradeCarMaterials } from './carMaterials';
@@ -29,6 +30,7 @@ import {
 
 const MAX_TRAFFIC = 64;
 const AXIS_Y = new THREE.Vector3(0, 1, 0);
+const AXIS_Z = new THREE.Vector3(0, 0, 1);
 
 /** Posisi lampu belakang (relatif origin model) untuk ke-10 model GLB. */
 export const TAILLIGHT_OFFSETS: Record<AssetId, { x: number; y: number; z: number }> = {
@@ -81,6 +83,8 @@ interface PrimitiveInstancer {
   /** Fase 6.6: atribut per instance penyok bodi di ruang world (pasangan center+radius, offset). */
   dentCenters?: THREE.InstancedBufferAttribute[];
   dentOffsets?: THREE.InstancedBufferAttribute[];
+  /** Mesh roda depan yang ikut berbelok sesuai sudut setir kinematika. */
+  frontWheel: boolean;
 }
 
 interface ModelInstancer {
@@ -121,9 +125,12 @@ export class TrafficRenderer {
   private readonly carQuat = new THREE.Quaternion();
   private readonly mirrorQuat = new THREE.Quaternion();
   private readonly wreckQuat = new THREE.Quaternion();
+  private readonly steerQuat = new THREE.Quaternion();
   private readonly surfaceQuat = new THREE.Quaternion();
   private readonly tmpT = new THREE.Matrix4();
   private readonly tmpS = new THREE.Matrix4();
+  private readonly steerMat = new THREE.Matrix4();
+  private readonly pose: TrafficPose = emptyTrafficPose();
   private readonly tmpScale = new THREE.Vector3(1, 1, 1);
   private readonly one = new THREE.Vector3(1, 1, 1);
 
@@ -234,14 +241,48 @@ export class TrafficRenderer {
     this.mirrorGroup.add(this.mirrorOccMesh, this.mirrorTlMesh, this.mirrorStreakMesh);
 
     // Preload seluruh 10 model GLB. Primitive yang berbagi material di-merge menjadi satu
-    // geometry agar tiap model hanya 4 InstancedMesh (body/kaca/optics/roda), bukan 7-11.
+    // geometry agar tiap model hanya sedikit InstancedMesh (body/kaca/optics/roda), sedangkan
+    // roda depan dipisah agar bisa berbelok mengikuti sudut setir kinematika.
     for (const id of TRAFFIC_MODEL_IDS) {
       void loadCar(id).then((loaded) => {
         loaded.root.updateMatrixWorld(true);
+        const frontNodes = loaded.wheels.length === 4 ? [loaded.wheels[0], loaded.wheels[1]] : [];
+        const frontMeshNode = new Map<THREE.Mesh, THREE.Object3D>();
+        for (const node of frontNodes) {
+          node.updateMatrixWorld(true);
+          node.traverse((o) => {
+            const m = o as THREE.Mesh;
+            if (m.isMesh) frontMeshNode.set(m, node);
+          });
+        }
+
         const rawByMat = new Map<THREE.Material, { geo: THREE.BufferGeometry; matrix: THREE.Matrix4 }[]>();
+        const frontGroups = new Map<
+          THREE.Object3D,
+          Map<THREE.Material, { geo: THREE.BufferGeometry; matrix: THREE.Matrix4 }[]>
+        >();
         loaded.root.traverse((o) => {
           const m = o as THREE.Mesh;
           if (!m.isMesh || Array.isArray(m.material)) return;
+          const frontNode = frontMeshNode.get(m);
+          if (frontNode) {
+            const localMatrix = new THREE.Matrix4()
+              .copy(frontNode.matrixWorld)
+              .invert()
+              .multiply(m.matrixWorld);
+            let byMat = frontGroups.get(frontNode);
+            if (!byMat) {
+              byMat = new Map();
+              frontGroups.set(frontNode, byMat);
+            }
+            let arr = byMat.get(m.material);
+            if (!arr) {
+              arr = [];
+              byMat.set(m.material, arr);
+            }
+            arr.push({ geo: m.geometry, matrix: localMatrix });
+            return;
+          }
           let arr = rawByMat.get(m.material);
           if (!arr) {
             arr = [];
@@ -251,7 +292,12 @@ export class TrafficRenderer {
         });
 
         const primitives: PrimitiveInstancer[] = [];
-        for (const [srcMat, entries] of rawByMat) {
+        const buildPrimitive = (
+          srcMat: THREE.Material,
+          entries: { geo: THREE.BufferGeometry; matrix: THREE.Matrix4 }[],
+          relMatrix: THREE.Matrix4,
+          frontWheel: boolean,
+        ): void => {
           const srcName = (srcMat.name ?? '').toLowerCase();
           const isOptics = srcName.includes('optics');
           const transformed = entries.map(({ geo, matrix }) => {
@@ -263,7 +309,7 @@ export class TrafficRenderer {
           if (merged && merged !== transformed[0]) {
             for (const g of transformed) g.dispose();
           }
-          if (!merged) continue;
+          if (!merged) return;
           let opticsAttr: THREE.InstancedBufferAttribute | undefined;
           if (isOptics) {
             opticsAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_TRAFFIC), 1);
@@ -302,12 +348,22 @@ export class TrafficRenderer {
           this.group.add(inst);
           primitives.push({
             mesh: inst,
-            relMatrix: new THREE.Matrix4(),
+            relMatrix,
             origMaterial: origMat,
             opticsAttr,
             dentCenters,
             dentOffsets,
+            frontWheel,
           });
+        };
+
+        for (const [srcMat, entries] of rawByMat) {
+          buildPrimitive(srcMat, entries, new THREE.Matrix4(), false);
+        }
+        for (const [node, byMat] of frontGroups) {
+          for (const [srcMat, entries] of byMat) {
+            buildPrimitive(srcMat, entries, node.matrixWorld.clone(), true);
+          }
         }
         this.models.set(id, { primitives, count: 0 });
       });
@@ -437,21 +493,24 @@ export class TrafficRenderer {
       if (relS < TRAFFIC_VISIBLE_BACK || relS > TRAFFIC_VISIBLE_FRONT) continue;
 
       const sp = spline ? spline.sampleAt(Math.max(0, c.s)) : null;
-      const yawFlat = c.dir === 1 ? 0 : Math.PI;
-      const tx = sp ? sp.tx : Math.sin(yawFlat);
-      const tz = sp ? sp.tz : Math.cos(yawFlat);
-      const nx = sp ? sp.nx : Math.cos(yawFlat);
-      const nz = sp ? sp.nz : -Math.sin(yawFlat);
-      const slope = sp ? sp.slope : 0;
-      const roadY = sp ? sp.y : 0;
-      const wx = sp ? sp.x + c.d * sp.nx : c.d;
-      const wz = sp ? sp.z + c.d * sp.nz : c.s;
+      computeTrafficPose(c, sp, this.pose);
+      const pose = this.pose;
+      const tx = pose.tx;
+      const tz = pose.tz;
+      const nx = pose.nx;
+      const nz = pose.nz;
+      const slope = pose.slope;
+      const roadY = pose.y;
+      const wx = pose.x;
+      const wz = pose.z;
+      const yawOffset = pose.slip + (c.wrecked ? c.wreckYaw : 0);
 
       setRoadFrameQuaternion(this.carQuat, tx, tz, nx, nz, slope, c.dir);
-      if (c.wrecked && c.wreckYaw !== 0) {
-        this.carQuat.multiply(this.wreckQuat.setFromAxisAngle(AXIS_Y, c.wreckYaw));
-      } else if (!c.wrecked && c.laneYaw !== 0) {
-        this.carQuat.multiply(this.wreckQuat.setFromAxisAngle(AXIS_Y, c.laneYaw));
+      if (yawOffset !== 0) {
+        this.carQuat.multiply(this.wreckQuat.setFromAxisAngle(AXIS_Y, yawOffset));
+      }
+      if (pose.roll !== 0) {
+        this.carQuat.multiply(this.wreckQuat.setFromAxisAngle(AXIS_Z, pose.roll));
       }
       this.tmpPos.set(wx, roadY, wz);
       this.carMat.compose(this.tmpPos, this.carQuat, this.one);
@@ -460,7 +519,13 @@ export class TrafficRenderer {
       if (model && model.count < MAX_TRAFFIC) {
         const slotIdx = model.count++;
         for (const p of model.primitives) {
-          this.instMat.multiplyMatrices(this.carMat, p.relMatrix);
+          if (p.frontWheel) {
+            this.steerQuat.setFromAxisAngle(AXIS_Y, pose.steer);
+            this.steerMat.makeRotationFromQuaternion(this.steerQuat);
+            this.instMat.multiplyMatrices(this.carMat, p.relMatrix).multiply(this.steerMat);
+          } else {
+            this.instMat.multiplyMatrices(this.carMat, p.relMatrix);
+          }
           p.mesh.setMatrixAt(slotIdx, this.instMat);
           if (p.opticsAttr) p.opticsAttr.array[slotIdx] = c.lampBroken;
           if (p.dentCenters && p.dentOffsets) {
@@ -522,10 +587,11 @@ export class TrafficRenderer {
       // Frame cermin: geometri sudah dibalik di sumbu Y lokal, jadi pakai arah jalan.
       // slope dibagi MIRROR_STRETCH_Y untuk mengompensasi scale.y global mirrorScene.
       setRoadFrameQuaternion(this.mirrorQuat, tx, tz, nx, nz, slope / MIRROR_STRETCH_Y, c.dir);
-      if (c.wrecked && c.wreckYaw !== 0) {
-        this.mirrorQuat.multiply(this.wreckQuat.setFromAxisAngle(AXIS_Y, c.wreckYaw));
-      } else if (!c.wrecked && c.laneYaw !== 0) {
-        this.mirrorQuat.multiply(this.wreckQuat.setFromAxisAngle(AXIS_Y, c.laneYaw));
+      if (yawOffset !== 0) {
+        this.mirrorQuat.multiply(this.wreckQuat.setFromAxisAngle(AXIS_Y, yawOffset));
+      }
+      if (pose.roll !== 0) {
+        this.mirrorQuat.multiply(this.wreckQuat.setFromAxisAngle(AXIS_Z, -pose.roll));
       }
       this.tmpPos.set(wx, roadY / MIRROR_STRETCH_Y, wz);
       this.mirrorMat.compose(this.tmpPos, this.mirrorQuat, this.one);

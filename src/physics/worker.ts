@@ -176,7 +176,14 @@ const sim = new Simulation(SLICE_START, (S) => {
   const pvz = S.u * Math.cos(psi) - S.v * Math.sin(psi);
   const playerVs = splineSample ? pvx * splineSample.tx + pvz * splineSample.tz : pvz;
   const playerVd = splineSample ? pvx * splineSample.nx + pvz * splineSample.nz : pvx;
-  trafficMgr.update(PHYSICS_DT, playerS, playerD, playerVs, playerVd);
+  trafficMgr.update(
+    PHYSICS_DT,
+    playerS,
+    playerD,
+    playerVs,
+    playerVd,
+    roadEnabled ? (s) => spline.sampleAt(Math.max(0, s)).curvature : undefined,
+  );
 
   for (const [id, t] of contactCooldown) {
     const next = t - PHYSICS_DT;

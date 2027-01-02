@@ -1,6 +1,7 @@
 import { MANIFEST, type AssetId } from '../assets/manifest.data';
 import { DEFAULT_SPEC, clamp, type CarSpec, type CarState } from '../physics/car';
 import type { RoadSpline } from '../road/spline';
+import { computeTrafficPose } from './laneKinematics';
 import { HIT_MIN_KMH } from './collisionEvents';
 import { MAX_NPC_DENTS, addDent, makeContactDent } from './dentDamage';
 import { LAMP_BREAK_MIN_KMH, applyLampDamage, worldOffsetToLocal } from './lampDamage';
@@ -273,57 +274,35 @@ export function playerObb(S: CarState, halfW?: number, halfL?: number): Obb2D {
 
 /** OBB NPC di dunia dari koordinat spline (s, d) atau garis lurus (x = d, z = s). */
 export function trafficObb(car: TrafficCar, spline?: RoadSpline): Obb2D {
-  const wreckYaw = car.wrecked ? car.wreckYaw : 0;
-  if (spline) {
-    const sp = spline.sampleAt(Math.max(0, car.s));
-    return {
-      x: sp.x + car.d * sp.nx,
-      z: sp.z + car.d * sp.nz,
-      halfW: car.halfW,
-      halfL: car.halfL,
-      yaw: sp.yaw + (car.dir === -1 ? Math.PI : 0) + wreckYaw,
-    };
-  }
+  const sp = spline ? spline.sampleAt(Math.max(0, car.s)) : null;
+  const pose = computeTrafficPose(car, sp);
   return {
-    x: car.d,
-    z: car.s,
+    x: pose.x,
+    z: pose.z,
     halfW: car.halfW,
     halfL: car.halfL,
-    yaw: (car.dir === -1 ? Math.PI : 0) + wreckYaw,
+    yaw: pose.yaw,
   };
 }
 
 function trafficPose(car: TrafficCar, spline?: RoadSpline): BodyPose {
-  const wreckYaw = car.wrecked ? car.wreckYaw : 0;
-  if (spline) {
-    const sp = spline.sampleAt(Math.max(0, car.s));
-    return {
-      obb: {
-        x: sp.x + car.d * sp.nx,
-        z: sp.z + car.d * sp.nz,
-        halfW: car.halfW,
-        halfL: car.halfL,
-        yaw: sp.yaw + (car.dir === -1 ? Math.PI : 0) + wreckYaw,
-      },
-      vx: sp.tx * car.v + sp.nx * car.wreckVd,
-      vz: sp.tz * car.v + sp.nz * car.wreckVd,
-      yawRate: sp.curvature * car.v + car.wreckYawRate,
-      tx: sp.tx,
-      tz: sp.tz,
-      nx: sp.nx,
-      nz: sp.nz,
-    };
-  }
-  const yaw = (car.dir === -1 ? Math.PI : 0) + wreckYaw;
+  const sp = spline ? spline.sampleAt(Math.max(0, car.s)) : null;
+  const pose = computeTrafficPose(car, sp);
   return {
-    obb: { x: car.d, z: car.s, halfW: car.halfW, halfL: car.halfL, yaw },
-    vx: car.wreckVd,
-    vz: car.v,
-    yawRate: car.wreckYawRate,
-    tx: 0,
-    tz: 1,
-    nx: 1,
-    nz: 0,
+    obb: {
+      x: pose.x,
+      z: pose.z,
+      halfW: car.halfW,
+      halfL: car.halfL,
+      yaw: pose.yaw,
+    },
+    vx: pose.vx,
+    vz: pose.vz,
+    yawRate: pose.yawRate,
+    tx: pose.tx,
+    tz: pose.tz,
+    nx: pose.nx,
+    nz: pose.nz,
   };
 }
 
@@ -417,6 +396,8 @@ function resolveHit(
         car.blinker = 0;
         car.blinkerTimer = 0;
         car.laneChangeProgress = 0;
+        car.laneChangeLength = 0;
+        car.laneYaw = 0;
         car.targetLane = car.lane;
         car.fromD = car.d;
         car.toD = car.d;
