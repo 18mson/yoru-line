@@ -207,6 +207,7 @@ async function main(): Promise<void> {
     physics.setFreeze(false);
     physics.setAttract(true);
     physics.reset();
+    cameraRig.resetLook(true);
     collisionFx.reset(cam.position);
     hud.reset();
     sessionBest = loadRecordBoard().best;
@@ -288,6 +289,7 @@ async function main(): Promise<void> {
     document.body.dataset.screen = 'menu';
     physics.setAttract(true);
     physics.reset();
+    cameraRig.resetLook(true);
     collisionFx.reset(cam.position);
     hud.reset();
     sessionBest = loadRecordBoard().best;
@@ -311,6 +313,7 @@ async function main(): Promise<void> {
       physics.setFreeze(false);
       physics.setAttract(true);
       physics.reset();
+      cameraRig.resetLook(true);
       collisionFx.reset(cam.position);
       sessionBest = loadRecordBoard().best;
       fx.setBestScore(sessionBest);
@@ -726,7 +729,8 @@ async function main(): Promise<void> {
       speedMs: Math.abs(S.u),
       dt: sceneDt,
       timeSec: t,
-      sideInput: input.sideView(),
+      sideInput: screen === 'menu' ? 0 : input.sideView(),
+      cinematic: screen === 'menu',
       state: camState,
       feedbackShake: feedback.shake,
       feedbackFovKick: feedback.fovKick,

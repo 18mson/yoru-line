@@ -2,6 +2,7 @@ import type * as THREE from 'three/webgpu';
 import type { SplineProjection } from '../road/spline';
 import { OUTER_BARRIER_X } from '../road/slice500';
 import { SIDE_CAM_HEIGHT, sideCamOffset, smoothSideBlend } from './sideCamera';
+import { computeCinematicMenuCamera } from './cinematicCamera';
 
 export interface CameraState {
   cameraMode: 0 | 1;
@@ -21,6 +22,7 @@ export interface CameraFrameInput {
   dt: number;
   timeSec: number;
   sideInput: number;
+  cinematic?: boolean;
   state: CameraState;
   /** Getaran & tendangan FOV dari CollisionFeedback (sebelumnya dikali toggle cameraShake). */
   feedbackShake: number;
@@ -35,14 +37,16 @@ export interface CameraFrameResult {
   expOn: boolean;
 }
 
-/** Kamera chase/eksperimental/samping + getaran halus berbasis waktu. */
+/** Kamera chase/eksperimental/samping/sinematik + getaran halus berbasis waktu. */
 export class CameraRig {
   private look = 0;
   private sideBlend = 0;
+  private cinematicBlend = 0;
 
-  /** Bekukan arah pandang saat ganti jalan/reset (sudah menjadi perilaku lama). */
-  resetLook(): void {
+  /** Bekukan arah pandang saat ganti jalan/reset. */
+  resetLook(cinematic = false): void {
     this.look = 0;
+    this.cinematicBlend = cinematic ? 1 : 0;
   }
 
   update(cam: THREE.PerspectiveCamera, frame: CameraFrameInput, out: CameraFrameResult): CameraFrameResult {
@@ -97,9 +101,51 @@ export class CameraRig {
     const lookGroundY = lookProj ? lookProj.sample.y : roadY;
     const baseLookY = lookGroundY + (camMode ? 1.2 : expOn ? 0.75 : 0.9);
     const lookY = baseLookY + (roadY + 0.85 - baseLookY) * side.weight;
-    cam.lookAt(lookX, lookY, lookZ);
     const fovKick = state.cameraShake ? frame.feedbackFovKick : 0;
-    cam.fov = (expOn ? state.expCamFov : 65) + Math.min(22, speed * 0.3) + fovKick;
+    let finalFov = (expOn ? state.expCamFov : 65) + Math.min(22, speed * 0.3) + fovKick;
+    let finalLookX = lookX;
+    let finalLookY = lookY;
+    let finalLookZ = lookZ;
+
+    const cinTarget = frame.cinematic ? 1 : 0;
+    const step = Math.min(1, Math.max(0, dt));
+    this.cinematicBlend += (cinTarget - this.cinematicBlend) * (1 - Math.exp(-4.5 * step));
+    if (Math.abs(this.cinematicBlend - cinTarget) < 0.001) this.cinematicBlend = cinTarget;
+
+    if (this.cinematicBlend > 0.001) {
+      const cin = computeCinematicMenuCamera({
+        carX: x,
+        carY: roadY,
+        carZ: z,
+        carPsi: psi,
+        timeSec: t,
+      });
+      let cx = cin.camX;
+      let cz = cin.camZ;
+      const cinProj = projectSpline(cx, cz);
+      const maxD = OUTER_BARRIER_X - 0.6;
+      if (cinProj && Math.abs(cinProj.d) > maxD) {
+        const clampedD = Math.sign(cinProj.d) * maxD;
+        cx = cinProj.sample.x + clampedD * cinProj.sample.nx;
+        cz = cinProj.sample.z + clampedD * cinProj.sample.nz;
+      }
+      const cinProjFinal = projectSpline(cx, cz);
+      const cy = (cinProjFinal ? cinProjFinal.sample.y - roadY : 0) + cin.camY;
+      const w = this.cinematicBlend;
+      const eased = w * w * (3 - 2 * w);
+      const baseCamY = cam.position.y;
+      camX = camX + (cx - camX) * eased;
+      const camY = baseCamY + (cy - baseCamY) * eased;
+      camZ = camZ + (cz - camZ) * eased;
+      cam.position.set(camX, camY, camZ);
+      finalLookX = lookX + (cin.lookX - lookX) * eased;
+      finalLookY = lookY + (cin.lookY - lookY) * eased;
+      finalLookZ = lookZ + (cin.lookZ - lookZ) * eased;
+      finalFov = finalFov + (cin.fov - finalFov) * eased;
+    }
+
+    cam.lookAt(finalLookX, finalLookY, finalLookZ);
+    cam.fov = finalFov;
     cam.updateProjectionMatrix();
     out.camX = camX;
     out.camZ = camZ;

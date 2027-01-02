@@ -76,6 +76,7 @@ let trafficOpp: number = TRAFFIC_CONFIG.defaultOppDir;
 let npcPassThrough = false;
 let npcWreck = true;
 let collisionDamage = true;
+let playerTuningAuto = false;
 let attractEnabled = false;
 let frozen = false;
 let tutorialEnabled = false;
@@ -294,7 +295,10 @@ const ctx = self as unknown as {
 ctx.onmessage = (e) => {
   const m = e.data;
   if (m.type === 'input') sim.input = (tracker.crashed && !tutorialEnabled) ? { ...CRASH_INPUT } : m.input;
-  else if (m.type === 'tuning') sim.tuning = m.tuning;
+  else if (m.type === 'tuning') {
+    playerTuningAuto = m.tuning.auto;
+    sim.tuning = attractEnabled ? { ...m.tuning, auto: true } : m.tuning;
+  }
   else if (m.type === 'shift') sim.shift(m.d);
   else if (m.type === 'horn') trafficMgr.setHorn(m.held);
   else if (m.type === 'reset') resetToRoadStart();
@@ -333,6 +337,7 @@ ctx.onmessage = (e) => {
     if (!slowmoEnabled) slowmoRemaining = 0;
   } else if (m.type === 'attract') {
     attractEnabled = m.enabled;
+    sim.tuning = { ...sim.tuning, auto: attractEnabled ? true : playerTuningAuto };
     if (attractEnabled) {
       sim.input = { thr: 0, brk: 0, steer: 0, hand: 0 };
     }
@@ -409,13 +414,25 @@ function retryTutorialStep(speedMs: number, laneX?: number): void {
 
 const clampUnit = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 
-/** Setir otomatis pelan untuk latar Home: jaga lajur & kecepatan rendah. */
+/** Setir otomatis untuk latar Home: jaga lajur & kecepatan jelajah sinematik tanpa menabrak NPC. */
 function attractInput(): { thr: number; brk: number; steer: number; hand: number } {
-  if (!roadEnabled) return { thr: 0.18, brk: 0, steer: 0, hand: 0 };
   const S = sim.state;
+  let targetSpeed = 20.5;
+  for (const c of trafficMgr.cars) {
+    if (c.dir !== 1 || Math.abs(c.d - SLICE_START.x) > 2.3) continue;
+    const ahead = c.s - currentPlayerS;
+    if (ahead > 0 && ahead < 45) {
+      targetSpeed = Math.min(targetSpeed, Math.max(8, c.v - 1.5));
+    }
+  }
+  if (!roadEnabled) {
+    const thr = S.u < targetSpeed ? 0.36 : 0;
+    const brk = S.u > targetSpeed + 4 ? 0.14 : 0;
+    return { thr, brk, steer: 0, hand: 0 };
+  }
   while (hintS + 750 > spline.totalLength) spline.appendChunk();
   const proj = spline.project(S.x, S.z, hintS);
-  const lookS = Math.min(proj.s + 14 + Math.abs(S.u) * 0.8, spline.totalLength - 1);
+  const lookS = Math.min(proj.s + 16 + Math.abs(S.u) * 0.8, spline.totalLength - 1);
   const target = spline.sampleAt(lookS);
   const dTarget = SLICE_START.x;
   const tx = target.x + target.nx * dTarget;
@@ -425,9 +442,8 @@ function attractInput(): { thr: number; brk: number; steer: number; hand: number
   while (err > Math.PI) err -= Math.PI * 2;
   while (err < -Math.PI) err += Math.PI * 2;
   const steer = clampUnit(err * 1.8, -0.75, 0.75);
-  const speed = 10.5;
-  const thr = S.u < speed ? 0.2 : 0;
-  const brk = S.u > speed + 4 ? 0.08 : 0;
+  const thr = S.u < targetSpeed ? 0.38 : 0;
+  const brk = S.u > targetSpeed + 4 ? 0.14 : 0;
   return { thr, brk, steer, hand: 0 };
 }
 

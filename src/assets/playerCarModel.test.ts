@@ -71,7 +71,30 @@ describe('model mobil pemain (car_player.glb)', () => {
         for (let i = 0; i < pos.length; i++) expect(Number.isFinite(pos[i])).toBe(true);
       }
     }
-    expect(totalTris).toBe(64597);
+    expect(totalTris).toBe(69229);
+
+    const bboxCenterAndSizeYZ = (prim: Primitive) => {
+      const pos = prim.getAttribute('POSITION')!.getArray()!;
+      let minX = Infinity, maxX = -Infinity;
+      let minY = Infinity, maxY = -Infinity;
+      let minZ = Infinity, maxZ = -Infinity;
+      for (let i = 0; i < pos.length; i += 3) {
+        if (pos[i] < minX) minX = pos[i];
+        if (pos[i] > maxX) maxX = pos[i];
+        if (pos[i + 1] < minY) minY = pos[i + 1];
+        if (pos[i + 1] > maxY) maxY = pos[i + 1];
+        if (pos[i + 2] < minZ) minZ = pos[i + 2];
+        if (pos[i + 2] > maxZ) maxZ = pos[i + 2];
+      }
+      return {
+        minX,
+        maxX,
+        cy: (minY + maxY) / 2,
+        cz: (minZ + maxZ) / 2,
+        sy: maxY - minY,
+        sz: maxZ - minZ,
+      };
+    };
 
     const radialRange = (prim: Primitive) => {
       const pos = prim.getAttribute('POSITION')!.getArray()!;
@@ -87,22 +110,50 @@ describe('model mobil pemain (car_player.glb)', () => {
       const prims = wheel.getMesh()!.listPrimitives();
       const tire = prims.find((p) => p.getMaterial()!.getName() === 'Tire');
       const rim = prims.find((p) => p.getMaterial()!.getName() === 'Rim');
+      const brake = prims.find((p) => p.getMaterial()!.getName() === 'Brake');
       expect(tire).toBeTruthy();
       expect(rim).toBeTruthy();
+      expect(brake).toBeTruthy();
       // Ban sumber utuh (dinding samping + seluruh tapak), bukan sisa decimation.
       expect(tire!.getIndices()!.getCount() / 3).toBe(2400);
-      const arr = tire!.getAttribute('POSITION')!.getArray()!;
-      let minX = Infinity, maxX = -Infinity;
-      for (let i = 0; i < arr.length; i += 3) {
-        minX = Math.min(minX, arr[i]);
-        maxX = Math.max(maxX, arr[i]);
-      }
+      const tireBox = bboxCenterAndSizeYZ(tire!);
+      const rimBox = bboxCenterAndSizeYZ(rim!);
+      const brakeBox = bboxCenterAndSizeYZ(brake!);
+      const minX = tireBox.minX, maxX = tireBox.maxX;
       widths.push(maxX - minX);
+
+      // Tire, Rim, dan Brake wajib konsentris tepat di pivot putar (0, 0) (< 0,05 mm)
+      // dan velg tidak boleh terdistorsi oval oleh regangan lebar bodi XS.
+      expect(Math.hypot(tireBox.cy, tireBox.cz)).toBeLessThan(0.00005);
+      expect(Math.hypot(rimBox.cy, rimBox.cz)).toBeLessThan(0.00005);
+      expect(Math.hypot(brakeBox.cy, brakeBox.cz)).toBeLessThan(0.00005);
+      expect(Math.abs(rimBox.sy - rimBox.sz)).toBeLessThan(0.0001);
+
+      // Bibir luar velg krom wajib bulat penuh 360° (selisih puncak 36 sektor < 0,1 mm)
+      // dan tegak lurus sumbu putar lokal X (< 0,05°).
+      const rimPos = rim!.getAttribute('POSITION')!.getArray()!;
+      const rimRad = radialRange(rim!);
+      const isLeft = wheel.getName().endsWith('l');
+      const isOuterLip = (x: number, r: number) =>
+        r >= rimRad.max * 0.96 && (isLeft ? x >= rimBox.maxX - 0.025 : x <= rimBox.minX + 0.025);
+      const bins = Array.from({ length: 36 }, () => 0);
+      for (let i = 0; i < rimPos.length; i += 3) {
+        const x = rimPos[i], y = rimPos[i + 1], z = rimPos[i + 2];
+        const r = Math.hypot(y, z);
+        if (!isOuterLip(x, r)) continue;
+        const b = Math.floor(((Math.atan2(z, y) + Math.PI) / (2 * Math.PI)) * 36) % 36;
+        if (r > bins[b]) bins[b] = r;
+      }
+      expect(bins.every((r) => r > 0)).toBe(true);
+      expect(Math.max(...bins) - Math.min(...bins)).toBeLessThan(0.0001);
+      const rimOuterEdgePred = isLeft
+        ? (x: number) => x >= rimBox.maxX - 0.002
+        : (x: number) => x <= rimBox.minX + 0.002;
+      expect(planeNormalTiltDeg(rim!, rimOuterEdgePred)).toBeLessThan(0.05);
 
       // Dinding samping dipertebal dari 46 mm (sumber low-profile) ke ~67 mm tanpa
       // mengubah diameter luar ban; bibir pelek tetap menutup bead ban.
       const tireRad = radialRange(tire!);
-      const rimRad = radialRange(rim!);
       expect(tireRad.max).toBeGreaterThan(0.266);
       expect(tireRad.max).toBeLessThan(0.272);
       const sidewall = tireRad.max - rimRad.max;

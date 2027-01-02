@@ -46,14 +46,15 @@ const WHEEL_MATS = new Set([
 /** Rasio & batas error decimation per material sumber; material kecil tidak disentuh. */
 const SIMPLIFY = {
   body: { ratio: 0.25, error: 0.02 },
-  RK_chrome: { ratio: 0.12, error: 0.02 },
+  RK_chrome_OUTER: { ratio: 0.25, error: 0.002, weld: 'position' },
+  RK_chrome_INNER: { ratio: 0.08, error: 0.015, weld: 'position' },
   INTERIOR_LOD0: { ratio: 0.07, error: 0.2 },
   plastic2: { ratio: 0.15, error: 0.05 },
   NODAMAGE_LOD0: { ratio: 0.15, error: 0.1 },
   LIGHTS_lod0: { ratio: 0.24, error: 0.02 },
-  BRAKES_DISC: { ratio: 0.3, error: 0.005 },
+  BRAKES_DISC: { ratio: 0.65, error: 0.003, weld: 'position' },
   BRAKES_CALIPER: { ratio: 0.05, error: 0.08 },
-  'rim.002': { ratio: 0.18, error: 0.02 },
+  'rim.002': { ratio: 0.32, error: 0.005, weld: 'position' },
   'plastic.002': { ratio: 0.27, error: 0.02 },
   'rubber_trim.002': { ratio: 0.1, error: 0.1 },
   chrome: { ratio: 0.42, error: 0.02 },
@@ -61,17 +62,17 @@ const SIMPLIFY = {
   black: { ratio: 0.3, error: 0.03 },
   'chrome.002': { ratio: 0.42, error: 0.02 },
   undercarriage: { ratio: 0.2, error: 0.08 },
-  'Material.002': { ratio: 0.25, error: 0.03 },
+  'Material.002': { ratio: 0.15, error: 0.04 },
   redglass: { ratio: 0.35, error: 0.02 },
   'glass2.001': { ratio: 0.45, error: 0.02 },
   'window.001': { ratio: 0.55, error: 0.02 },
   black_glass: { ratio: 0.5, error: 0.02 },
-  'inner_rim.001': { ratio: 0.3, error: 0.03 },
-  'Material.003': { ratio: 0.2, error: 0.03 },
+  'inner_rim.001': { ratio: 0.35, error: 0.01, weld: 'position' },
+  'Material.003': { ratio: 0.25, error: 0.02 },
   'Material.000': { ratio: 0.5, error: 0.02 },
   wood: { ratio: 0.4, error: 0.02 },
   detail_glass_red: { ratio: 0.55, error: 0.02 },
-  RK_rubber_black: { ratio: 0.05, error: 0.02 },
+  RK_rubber_black: { ratio: 0.05, error: 0.04 },
 };
 
 /** Peta material sumber (body, non-roda) -> material tujuan. */
@@ -545,135 +546,201 @@ async function main() {
   const centerZ = (allMinZ + allMaxZ) / 2;
   console.log(`skala S=${S.toFixed(5)} X=${XS.toFixed(5)} | bodi ${(rawBodyWidth * S * XS).toFixed(2)} × ${(rawLength * S).toFixed(2)} m, tinggi ${((allMaxY - allMinY) * S).toFixed(2)} m`);
 
+  const uniPos = (x, y, z) => [
+    (x - bodyCenterX) * S,
+    (y - allMinY) * S,
+    (z - centerZ) * S,
+  ];
+
   const finalPos = (x, y, z) => [
     (x - bodyCenterX) * S * XS,
     (y - allMinY) * S,
     (z - centerZ) * S,
   ];
 
-  // Ban sumber punya camber (~5,5°) sehingga sumbu roda tidak sejajar sumbu X mobil.
-  // Memutar roda seperti itu mengelilingi X membuat roda bergoyang (presesi). Cari
-  // sumbu sebenarnya tiap roda dari normal bidang kedua dinding samping ban, luruskan
-  // geometri ke sumbu X lokal, lalu simpan rotasi aslinya di node roda (wheelBase) agar
-  // tampilan diam tetap sama sedangkan putaran terjadi tepat di poros roda.
+  // Pisahkan cakram rem (berputar) dari kaliper (diam di body) sebelum pengukuran & decimation.
+  const preSplitItems = [];
+  for (const it of items) {
+    if (it.matName !== 'BRAKES') { preSplitItems.push(it); continue; }
+    const discTris = [], caliperTris = [];
+    for (const comp of componentsOf(it)) {
+      const isDisc = Math.max(comp.maxY - comp.minY, comp.maxZ - comp.minZ) >= 0.85;
+      (isDisc ? discTris : caliperTris).push(...comp.tris);
+    }
+    preSplitItems.push({ ...subsetItem(it, discTris), matName: 'BRAKES_DISC' });
+    preSplitItems.push({ ...subsetItem(it, caliperTris), matName: 'BRAKES_CALIPER' });
+  }
+
+  // Roda sumber punya camber tepat ±5,00° sehingga sumbu roda tidak sejajar sumbu X mobil.
+  // Ukur poros silinder roda dari barrel velg krom (`RK_chrome`) di ruang skala seragam (`uniPos`)
+  // SEBELUM regangan lebar bodi `XS`, agar penampang lingkaran tidak terdistorsi menjadi elips.
+  // Pusatkan juga Tire, Rim, dan Brake secara konsentris ke sumbu putar yang sama.
   const WHEEL_NAMES = ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr'];
   const wheelAlign = new Map();
-  // Arah poros diukur dari geometri ban sumber dalam ruang skala seragam (sebelum
-  // regangan lebar bodi XS). Semua ban sumber punya kemiringan camber yang sama
-  // (~5,5° dari X) dan simetris kiri-kanan.
-  const rawTire = new Map(WHEEL_NAMES.map((w) => [w, []]));
-  const finalTire = new Map(WHEEL_NAMES.map((w) => [w, []]));
-  for (const it of items) {
-    if (it.matName !== 'emzone_padanga') continue;
+  const uniRim = new Map(WHEEL_NAMES.map((w) => [w, []]));
+  const uniTire = new Map(WHEEL_NAMES.map((w) => [w, []]));
+  const uniDisc = new Map(WHEEL_NAMES.map((w) => [w, []]));
+  for (const it of preSplitItems) {
+    const dest = it.matName === 'RK_chrome'
+      ? uniRim
+      : it.matName === 'emzone_padanga'
+        ? uniTire
+        : it.matName === 'BRAKES_DISC'
+          ? uniDisc
+          : null;
+    if (!dest) continue;
     for (let i = 0; i < it.pos.length; i += 3) {
-      const rx = it.pos[i], ry = it.pos[i + 1], rz = it.pos[i + 2];
-      const p = finalPos(rx, ry, rz);
-      const wheel = wheelKeyFor(p[0], p[2]);
-      rawTire.get(wheel).push(rx, ry, rz);
-      finalTire.get(wheel).push(p[0], p[1], p[2]);
+      const u = uniPos(it.pos[i], it.pos[i + 1], it.pos[i + 2]);
+      dest.get(wheelKeyFor(u[0], u[2])).push(u[0], u[1], u[2]);
     }
   }
+
+  const rotateArr = (rot, arr) => {
+    const out = new Float32Array(arr.length);
+    for (let i = 0; i < arr.length; i += 3) {
+      const x = arr[i], y = arr[i + 1], z = arr[i + 2];
+      out[i] = rot[0] * x + rot[1] * y + rot[2] * z;
+      out[i + 1] = rot[3] * x + rot[4] * y + rot[5] * z;
+      out[i + 2] = rot[6] * x + rot[7] * y + rot[8] * z;
+    }
+    return out;
+  };
+
   for (const wheel of WHEEL_NAMES) {
-    const raw = rawTire.get(wheel);
-    const fin = finalTire.get(wheel);
-    if (raw.length < 9) throw new Error(`Geometri ban ${wheel} tidak ditemukan`);
-    const nr = raw.length / 3;
-    // Dua dinding samping ban adalah cincin bidang tipis yang penuh 360°; normal
-    // bidangnya = poros roda. Temukan batas dinding samping vs tapak dari dua celah
-    // terbesar koordinat aksial (X), lalu rata-ratakan normal kedua dinding.
-    const xs = new Float32Array(nr);
-    for (let i = 0; i < nr; i++) xs[i] = raw[i * 3];
-    xs.sort();
-    let gap1 = -1, gap1i = 0, gap2 = -1, gap2i = 0;
-    for (let i = 1; i < nr; i++) {
-      const gap = xs[i] - xs[i - 1];
-      if (gap > gap1) { gap2 = gap1; gap2i = gap1i; gap1 = gap; gap1i = i; }
-      else if (gap > gap2) { gap2 = gap; gap2i = i; }
+    const rimPts = uniRim.get(wheel);
+    const tirePts = uniTire.get(wheel);
+    const discPts = uniDisc.get(wheel);
+    if (rimPts.length < 9 || tirePts.length < 9) {
+      throw new Error(`Geometri roda ${wheel} tidak lengkap`);
     }
-    const splitLo = Math.min(gap1i, gap2i), splitHi = Math.max(gap1i, gap2i);
-    const xInMax = (xs[splitLo - 1] + xs[splitLo]) / 2;
-    const xOutMin = (xs[splitHi - 1] + xs[splitHi]) / 2;
-    const plainCov = (pred) => {
-      let cx = 0, cy = 0, cz = 0, n = 0;
-      for (let i = 0; i < nr; i++) {
-        if (!pred(raw[i * 3])) continue;
-        cx += raw[i * 3]; cy += raw[i * 3 + 1]; cz += raw[i * 3 + 2]; n++;
-      }
-      if (n < 3) return null;
-      cx /= n; cy /= n; cz /= n;
-      const cov = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
-      for (let i = 0; i < nr; i++) {
-        if (!pred(raw[i * 3])) continue;
-        const d = [raw[i * 3] - cx, raw[i * 3 + 1] - cy, raw[i * 3 + 2] - cz];
-        for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) cov[a][b] += d[a] * d[b] / n;
-      }
-      let ax = minEigenvector3(cov);
-      if (ax[0] < 0) ax = [-ax[0], -ax[1], -ax[2]];
-      return ax;
-    };
-    const axIn = gap1 > 0 && gap2 > 0 ? plainCov((x) => x <= xInMax) : null;
-    const axOut = gap1 > 0 && gap2 > 0 ? plainCov((x) => x >= xOutMin) : null;
-    let axleRaw;
-    if (axIn && axOut) {
-      const l = Math.hypot(axIn[0] + axOut[0], axIn[1] + axOut[1], axIn[2] + axOut[2]) || 1;
-      axleRaw = [(axIn[0] + axOut[0]) / l, (axIn[1] + axOut[1]) / l, (axIn[2] + axOut[2]) / l];
-      if (axleRaw[0] < 0) axleRaw = [-axleRaw[0], -axleRaw[1], -axleRaw[2]];
-    } else {
-      axleRaw = plainCov(() => true);
+    const nr = rimPts.length / 3;
+    let cx = 0, cy = 0, cz = 0;
+    for (let i = 0; i < rimPts.length; i += 3) {
+      cx += rimPts[i]; cy += rimPts[i + 1]; cz += rimPts[i + 2];
     }
-    // Regangan akhir mobil (sumbu X × XS) memetakan normal bidang roda sebagai D^-T n.
-    const ax = axleRaw[0] / XS, ay = axleRaw[1], az = axleRaw[2];
-    const al = Math.hypot(ax, ay, az) || 1;
-    const axle = [ax / al, ay / al, az / al];
-    const rot = rotationBetween(axle, [1, 0, 0]);
-    // Pusat roda = titik tengah bbox seluruh ban dalam kerangka yang sudah diluruskan.
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    for (let i = 0; i < fin.length; i += 3) {
-      const dx = fin[i], dy = fin[i + 1], dz = fin[i + 2];
-      const q0 = rot[0] * dx + rot[1] * dy + rot[2] * dz;
-      const q1 = rot[3] * dx + rot[4] * dy + rot[5] * dz;
-      const q2 = rot[6] * dx + rot[7] * dy + rot[8] * dz;
-      if (q0 < minX) minX = q0; if (q0 > maxX) maxX = q0;
-      if (q1 < minY) minY = q1; if (q1 > maxY) maxY = q1;
-      if (q2 < minZ) minZ = q2; if (q2 > maxZ) maxZ = q2;
+    cx /= nr; cy /= nr; cz /= nr;
+    const cov = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    for (let i = 0; i < rimPts.length; i += 3) {
+      const d = [rimPts[i] - cx, rimPts[i + 1] - cy, rimPts[i + 2] - cz];
+      for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) cov[a][b] += (d[a] * d[b]) / nr;
     }
-    const localC = [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
-    // Kembalikan pusat ke kerangka dunia akhir (rot = matriks ortogonal, balik = transpos).
-    const center = [
-      rot[0] * localC[0] + rot[3] * localC[1] + rot[6] * localC[2],
-      rot[1] * localC[0] + rot[4] * localC[1] + rot[7] * localC[2],
-      rot[2] * localC[0] + rot[5] * localC[1] + rot[8] * localC[2],
+    let axleUni = minEigenvector3(cov);
+    if (axleUni[0] < 0) axleUni = [-axleUni[0], -axleUni[1], -axleUni[2]];
+    const rot = rotationBetween(axleUni, [1, 0, 0]);
+
+    const tireBox = bboxOf(rotateArr(rot, tirePts));
+    const rimBox = bboxOf(rotateArr(rot, rimPts));
+    const tireCenter = [
+      (tireBox.minX + tireBox.maxX) / 2,
+      (tireBox.minY + tireBox.maxY) / 2,
+      (tireBox.minZ + tireBox.maxZ) / 2,
     ];
-    // Node roda menerapkan rotasi kebalikan (lokal -> pose asli di mobil).
-    const inv = [rot[0], rot[3], rot[6], rot[1], rot[4], rot[7], rot[2], rot[5], rot[8]];
-    const tiltDeg = (Math.acos(Math.min(1, Math.abs(axle[0]))) * 180) / Math.PI;
+    const rimCenterYZ = [(rimBox.minY + rimBox.maxY) / 2, (rimBox.minZ + rimBox.maxZ) / 2];
+    const discCenterYZ = discPts.length >= 9
+      ? (() => {
+          const db = bboxOf(rotateArr(rot, discPts));
+          return [(db.minY + db.maxY) / 2, (db.minZ + db.maxZ) / 2];
+        })()
+      : rimCenterYZ;
+
+    // Kembalikan pusat ban ke ruang mobil seragam, lalu geser posisi X dengan faktor track XS.
+    const worldUni = [
+      rot[0] * tireCenter[0] + rot[3] * tireCenter[1] + rot[6] * tireCenter[2],
+      rot[1] * tireCenter[0] + rot[4] * tireCenter[1] + rot[7] * tireCenter[2],
+      rot[2] * tireCenter[0] + rot[5] * tireCenter[1] + rot[8] * tireCenter[2],
+    ];
+    const center = [worldUni[0] * XS, worldUni[1], worldUni[2]];
+
+    // Kemiringan camber node di ruang mobil yang sudah dilebarkan XS (selaras garis fender).
+    const ax = axleUni[0] / XS, ay = axleUni[1], az = axleUni[2];
+    const al = Math.hypot(ax, ay, az) || 1;
+    const axleCar = [ax / al, ay / al, az / al];
+    const rotCar = rotationBetween([1, 0, 0], axleCar);
+    const tiltDeg = (Math.acos(Math.min(1, Math.abs(axleCar[0]))) * 180) / Math.PI;
     console.log(`${wheel} poros miring ${tiltDeg.toFixed(2)}° dari X; pusat ${center.map((v) => v.toFixed(3)).join(', ')}`);
-    wheelAlign.set(wheel, { center, rot, quat: quatFromMat(inv) });
-    rawTire.get(wheel).length = 0;
-    finalTire.get(wheel).length = 0;
+    wheelAlign.set(wheel, {
+      center,
+      rot,
+      tireCenterX: tireCenter[0],
+      centerYZByRole: {
+        Tire: [tireCenter[1], tireCenter[2]],
+        Rim: rimCenterYZ,
+        Brake: discCenterYZ,
+      },
+      quat: quatFromMat(rotCar),
+    });
+  }
+
+  // Pecah material roda per-roda (dan pisahkan bibir luar vs barrel dalam RK_chrome)
+  // SEBELUM decimation agar toleransi error meshoptimizer berlaku pada skala satu roda
+  // (bukan bentang 4 roda) sehingga keliling bibir velg tetap bulat & simetris.
+  const workItems = [];
+  for (const it of preSplitItems) {
+    if (WHEEL_MATS.has(it.matName) || it.matName === 'BRAKES_DISC') {
+      const byWheel = new Map(WHEEL_NAMES.map((w) => [w, []]));
+      const triCount = it.idx.length / 3;
+      for (let t = 0; t < triCount; t++) {
+        const v = it.idx[t * 3];
+        const u = uniPos(it.pos[v * 3], it.pos[v * 3 + 1], it.pos[v * 3 + 2]);
+        byWheel.get(wheelKeyFor(u[0], u[2])).push(t);
+      }
+      for (const [wheel, tris] of byWheel) {
+        if (!tris.length) continue;
+        const sub = subsetItem(it, tris);
+        if (it.matName === 'RK_chrome') {
+          const comps = componentsOf(sub);
+          if (comps.length >= 2) {
+            const absX = (c) => Math.abs((c.minX + c.maxX) / 2 - bodyCenterX);
+            comps.sort((a, b) => absX(b) - absX(a));
+            workItems.push({ ...subsetItem(sub, comps[0].tris), matName: 'RK_chrome_OUTER', wheel, role: 'Rim' });
+            const innerTris = [];
+            for (let ci = 1; ci < comps.length; ci++) innerTris.push(...comps[ci].tris);
+            workItems.push({ ...subsetItem(sub, innerTris), matName: 'RK_chrome_INNER', wheel, role: 'Rim' });
+            continue;
+          }
+        }
+        const role = it.matName === 'emzone_padanga'
+          ? 'Tire'
+          : it.matName === 'BRAKES_DISC'
+            ? 'Brake'
+            : 'Rim';
+        workItems.push({ ...sub, wheel, role });
+      }
+    } else {
+      workItems.push(it);
+    }
   }
 
   // Sederhanakan lalu kelompokkan segitiga ke bucket "body:<Mat>" / "wheel_xx:<Mat>".
   const buckets = new Map();
-  const addTri = (bucket, item, t, align) => {
+  const addTri = (bucket, item, t, align, role) => {
     let g = buckets.get(bucket);
     if (!g) { g = { pos: [], nrm: [], uv: [], idx: [], verts: new Map() }; buckets.set(bucket, g); }
     for (let k = 0; k < 3; k++) {
       const v = item.idx[t * 3 + k];
-      let p = finalPos(item.pos[v * 3], item.pos[v * 3 + 1], item.pos[v * 3 + 2]);
-      let nx = item.nrm[v * 3] / XS, ny = item.nrm[v * 3 + 1], nz = item.nrm[v * 3 + 2];
+      let p;
+      let nx, ny, nz;
       if (align) {
-        const dx = p[0] - align.center[0], dy = p[1] - align.center[1], dz = p[2] - align.center[2];
+        const u = uniPos(item.pos[v * 3], item.pos[v * 3 + 1], item.pos[v * 3 + 2]);
         const r = align.rot;
+        const ux = r[0] * u[0] + r[1] * u[1] + r[2] * u[2];
+        const uy = r[3] * u[0] + r[4] * u[1] + r[5] * u[2];
+        const uz = r[6] * u[0] + r[7] * u[1] + r[8] * u[2];
+        const cyz = align.centerYZByRole[role];
         p = [
-          r[0] * dx + r[1] * dy + r[2] * dz + align.center[0],
-          r[3] * dx + r[4] * dy + r[5] * dz + align.center[1],
-          r[6] * dx + r[7] * dy + r[8] * dz + align.center[2],
+          align.center[0] + (ux - align.tireCenterX) * XS,
+          align.center[1] + (uy - cyz[0]),
+          align.center[2] + (uz - cyz[1]),
         ];
-        const tx = r[0] * nx + r[1] * ny + r[2] * nz;
-        const ty = r[3] * nx + r[4] * ny + r[5] * nz;
-        const tz = r[6] * nx + r[7] * ny + r[8] * nz;
-        nx = tx; ny = ty; nz = tz;
+        const rnx = item.nrm[v * 3], rny = item.nrm[v * 3 + 1], rnz = item.nrm[v * 3 + 2];
+        nx = (r[0] * rnx + r[1] * rny + r[2] * rnz) / XS;
+        ny = r[3] * rnx + r[4] * rny + r[5] * rnz;
+        nz = r[6] * rnx + r[7] * rny + r[8] * rnz;
+      } else {
+        p = finalPos(item.pos[v * 3], item.pos[v * 3 + 1], item.pos[v * 3 + 2]);
+        nx = item.nrm[v * 3] / XS;
+        ny = item.nrm[v * 3 + 1];
+        nz = item.nrm[v * 3 + 2];
       }
       const nl = Math.hypot(nx, ny, nz) || 1;
       const n = [nx / nl, ny / nl, nz / nl];
@@ -691,40 +758,16 @@ async function main() {
     }
   };
 
-  // Pisahkan cakram rem (berputar) dari kaliper (diam di body) sebelum decimation.
-  const workItems = [];
-  for (const it of items) {
-    if (it.matName !== 'BRAKES') { workItems.push(it); continue; }
-    const discTris = [], caliperTris = [];
-    for (const comp of componentsOf(it)) {
-      const isDisc = Math.max(comp.maxY - comp.minY, comp.maxZ - comp.minZ) >= 0.85;
-      (isDisc ? discTris : caliperTris).push(...comp.tris);
-    }
-    workItems.push({ ...subsetItem(it, discTris), matName: 'BRAKES_DISC' });
-    workItems.push({ ...subsetItem(it, caliperTris), matName: 'BRAKES_CALIPER' });
-  }
-
   for (const rawItem of workItems) {
     const simp = SIMPLIFY[rawItem.matName];
     const item = simp ? simplifyItem(rawItem, simp.ratio, simp.error, simp.weld) : rawItem;
     const triCount = item.idx.length / 3;
     const matName = item.matName;
 
-    if (WHEEL_MATS.has(matName)) {
-      const role = matName === 'emzone_padanga' ? 'Tire' : 'Rim';
+    if (rawItem.wheel) {
+      const align = wheelAlign.get(rawItem.wheel);
       for (let t = 0; t < triCount; t++) {
-        const v = item.idx[t * 3];
-        // Kunci roda memakai koordinat sumber (sebelum rotasi penyelarasan).
-        const p0 = finalPos(item.pos[v * 3], item.pos[v * 3 + 1], item.pos[v * 3 + 2]);
-        const wheel = wheelKeyFor(p0[0], p0[2]);
-        addTri(`${wheel}:${role}`, item, t, wheelAlign.get(wheel));
-      }
-    } else if (matName === 'BRAKES_DISC') {
-      for (const comp of componentsOf(item)) {
-        const cx = (comp.minX + comp.maxX) / 2;
-        const cz = (comp.minZ + comp.maxZ) / 2;
-        const wheel = wheelKeyFor(cx, cz);
-        for (const t of comp.tris) addTri(`${wheel}:Brake`, item, t, wheelAlign.get(wheel));
+        addTri(`${rawItem.wheel}:${rawItem.role}`, item, t, align, rawItem.role);
       }
     } else if (matName === 'BRAKES_CALIPER') {
       for (let t = 0; t < triCount; t++) addTri('body:Trim', item, t);
