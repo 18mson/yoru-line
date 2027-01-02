@@ -773,6 +773,7 @@ async function main(): Promise<void> {
     const st = uiStore.getState();
     const features = presetFeatures(st.preset);
     const flags = frameRenderer.prepareFrame({
+      ao: features.ao,
       motionBlur: st.motionBlur,
       taa: features.taa,
       bloom: st.bloom,

@@ -13,6 +13,7 @@ export interface FrameContext {
 }
 
 export interface FrameSettings {
+  ao: boolean;
   motionBlur: boolean;
   taa: boolean;
   bloom: boolean;
@@ -21,6 +22,7 @@ export interface FrameSettings {
 }
 
 export interface FrameFlags {
+  aoOn: boolean;
   mirrorActive: boolean;
   motionBlurOn: boolean;
   taaOn: boolean;
@@ -41,6 +43,7 @@ export class FrameRenderer {
     const mirrorActive = this.ctx.activeReflMode() === 'mirror';
     this.ctx.world.setMirrorDepthOcclusion(mirrorActive);
     return {
+      aoOn: state.ao,
       mirrorActive,
       motionBlurOn: state.motionBlur,
       taaOn: state.taa,
@@ -55,6 +58,7 @@ export class FrameRenderer {
     this.ctx.renderer.info.reset();
     this.gpuTimer.begin();
     this.ctx.pipeline.render({
+      ao: flags.aoOn,
       mirrorActive: flags.mirrorActive,
       motionBlur: flags.motionBlurOn,
       taa: flags.taaOn,

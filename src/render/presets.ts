@@ -3,6 +3,7 @@
 export type GraphicsPreset = 'low' | 'medium' | 'high';
 
 export interface FinalImagePresetFlags {
+  ao: boolean;
   motionBlur: boolean;
   taa: boolean;
   bloom: boolean;
@@ -11,12 +12,13 @@ export interface FinalImagePresetFlags {
 }
 
 /**
- * Low: hanya grading + tone mapping (tanpa TAA, bloom, hujan).
- * Medium: bloom + hujan + grading (tanpa TAA).
- * High: TAA + bloom + hujan + grading + motion blur (Fase 4.4).
+ * Low: hanya grading + tone mapping (tanpa AO, TAA, bloom, hujan).
+ * Medium: bloom + hujan + grading (tanpa AO & TAA).
+ * High: AO + TAA + bloom + hujan + grading + motion blur.
  */
 export function presetFeatures(preset: GraphicsPreset): FinalImagePresetFlags {
   return {
+    ao: preset === 'high',
     motionBlur: preset === 'high',
     taa: preset === 'high',
     bloom: preset !== 'low',

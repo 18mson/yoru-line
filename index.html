@@ -38,7 +38,7 @@ a{color:var(--amber)}a:hover{color:#FFD6A6}
 /* ===================== STAGE (desain 1440x810, skala seragam) ===================== */
 #stage{position:fixed;left:50%;top:50%;width:1440px;height:810px;transform:translate(-50%,-50%) scale(var(--ui-scale,1));transform-origin:center center;overflow:hidden;pointer-events:none;z-index:20;font-family:var(--font-ui);font-variant-numeric:tabular-nums;text-shadow:0 1px 8px rgba(0,0,0,.8);color:var(--ink)}
 #stage > *{pointer-events:none}
-#menu:not([hidden]),#runEnd:not([hidden]),#settings:not([hidden]),#tutorialOverlay:not([hidden]) button{pointer-events:auto}
+#menu:not([hidden]),#runEnd:not([hidden]),#settings:not([hidden]),#scoresPanel:not([hidden]),#tutorialOverlay:not([hidden]) button{pointer-events:auto}
 
 /* ===================== MENU / HOME ===================== */
 #menu{position:absolute;inset:0;z-index:10;overflow:hidden;color:var(--ink)}
@@ -89,6 +89,20 @@ kbd{font-family:inherit;font-size:13px;font-weight:500;line-height:1;padding:5px
 .aboutNote{font-size:14px;color:var(--muted);margin:20px 0 0;font-weight:300}
 .setClose{position:absolute;left:64px;top:724px;width:200px;height:48px;border-radius:24px;border:1px solid var(--amber);background:transparent;font-size:16px;font-weight:500;color:var(--ink)}
 .setClose.focus{background:rgba(255,185,104,.16)}
+
+/* ===================== PAPAN SKOR ===================== */
+#scoresPanel{position:absolute;inset:0;z-index:12;overflow:hidden;color:var(--ink)}
+.scoresGlass{position:absolute;left:64px;top:140px;width:760px;height:552px;background:rgba(8,10,18,.55);border:1px solid var(--hair);border-radius:14px;padding:28px 34px;display:flex;flex-direction:column}
+.scoresBestRow{display:flex;justify-content:space-between;align-items:baseline;padding-bottom:16px;border-bottom:1px solid rgba(255,255,255,.12);margin-bottom:12px}
+.scoresBestLabel{font-size:12px;font-weight:600;letter-spacing:3px;color:var(--muted)}
+#scoresBest{font-size:42px;font-weight:200;color:var(--amber);line-height:1}
+#scoresList{display:flex;flex-direction:column;gap:8px;flex:1 1 auto}
+.scoreRow{display:grid;grid-template-columns:46px 46px 1fr auto;align-items:center;gap:14px;height:72px;padding:0 16px;border-radius:10px;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.03)}
+.scorePos{font-size:16px;font-weight:500;color:var(--muted)}
+.scoreRank{width:38px;height:38px;border-radius:50%;border:1px solid var(--amber);display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:500;color:var(--ink)}
+.scoreVal{font-size:30px;font-weight:200;color:var(--ink)}
+.scoreMeta{font-size:14px;color:var(--muted);white-space:nowrap}
+.scoreEmpty{margin:auto 0;text-align:center;font-size:17px;font-weight:300;color:var(--muted)}
 
 /* ===================== HUD ===================== */
 #hudLayer{position:absolute;inset:0;z-index:1;overflow:hidden;font-family:var(--font-ui);font-variant-numeric:tabular-nums}
@@ -457,7 +471,7 @@ body[data-screen="result"] #debug{top:12px;right:12px;bottom:auto}
       <button type="button" class="menuBtn menuPrimary" data-menu-btn="start" data-menu-item><span>Mulai jalan</span><span class="mbHint">ENTER</span><span class="sheen" aria-hidden="true"></span></button>
       <button type="button" class="menuBtn" data-menu-btn="tutorial" data-menu-item><span>Tutorial</span><span class="mbHint"></span><span class="sheen" aria-hidden="true"></span></button>
       <button type="button" class="menuBtn" data-menu-btn="garage" data-menu-item disabled><span>Garasi</span><span class="mbHint">SEGERA</span></button>
-      <button type="button" class="menuBtn" data-menu-btn="scores" data-menu-item disabled><span>Papan skor</span><span class="mbHint">SEGERA</span></button>
+      <button type="button" class="menuBtn" data-menu-btn="scores" data-menu-item><span>Papan skor</span><span class="mbHint"></span><span class="sheen" aria-hidden="true"></span></button>
       <button type="button" class="menuBtn" data-menu-btn="settings" data-menu-item><span>Pengaturan</span><span class="mbHint"></span><span class="sheen" aria-hidden="true"></span></button>
     </nav>
     <div class="homeRecord" data-menu-item>
@@ -517,6 +531,21 @@ body[data-screen="result"] #debug{top:12px;right:12px;bottom:auto}
       </section>
     </div>
     <button type="button" id="settingsClose" class="setClose">Lanjut (Esc)</button>
+  </div>
+
+  <!-- PAPAN SKOR -->
+  <div id="scoresPanel" hidden role="dialog" aria-modal="true" aria-label="Papan skor">
+    <div class="settingsBackdrop" aria-hidden="true"></div>
+    <h2 class="settingsTitle">Papan skor</h2>
+    <div class="settingsRule" aria-hidden="true"></div>
+    <div class="scoresGlass glassBlur">
+      <div class="scoresBestRow">
+        <span class="scoresBestLabel">REKOR TERBAIK</span>
+        <span id="scoresBest">0</span>
+      </div>
+      <div id="scoresList"></div>
+    </div>
+    <button type="button" id="scoresClose" class="setClose">Kembali (Esc)</button>
   </div>
 </div>
 

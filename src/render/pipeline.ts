@@ -14,6 +14,7 @@ export type { GraphicsPreset } from './presets';
 export const ROAD_MASK_LAYER = 5;
 
 export interface RenderOptions {
+  ao: boolean;
   mirrorActive: boolean;
   motionBlur: boolean;
   taa: boolean;
@@ -58,17 +59,17 @@ export function createScenePipeline(
   let bloomThreshold = 1.0;
   let active: CacheEntry | null = null;
   const cache = new Map<string, CacheEntry>();
-  const MAX_CACHE = 4;
+  const MAX_CACHE = 8;
   const drawSize = new THREE.Vector2();
   const jitterMatrix = new THREE.Matrix4();
 
   interface CacheEntry {
     key: string;
     pipeline: THREE.RenderPipeline;
-    aoPass: ReturnType<typeof ssao>;
+    aoPass: ReturnType<typeof ssao> | null;
     bloomPass: ReturnType<typeof bloom> | null;
     taaNode: ReturnType<typeof traa> | null;
-    mirrorWeight: THREE.UniformNode<'float', number>;
+    mirrorWeight: THREE.UniformNode<'float', number> | null;
     blurStrength: THREE.UniformNode<'float', number> | null;
     maskCamera: THREE.PerspectiveCamera | null;
     /** Indeks jitter TAA per entri; disinkronkan dengan `TRAANode._jitterIndex`. */
@@ -78,6 +79,8 @@ export function createScenePipeline(
   }
 
   interface BuildConfig {
+    ao: boolean;
+    mirror: boolean;
     motionBlur: boolean;
     taa: boolean;
     bloom: boolean;
@@ -91,25 +94,29 @@ export function createScenePipeline(
     const scenePass = pass(scene, camera, passOptions);
     disposeList.push(() => scenePass.renderTarget.dispose());
 
-    const prePassNode = pass(scene, camera, passOptions);
-    prePassNode.transparent = false;
-    prePassNode.setMRT(mrt({ output: normalView }));
-    const prePassNormalNode = prePassNode.getTextureNode();
-    const prePassDepthNode = prePassNode.getTextureNode('depth');
-    const aoPass = ssao(prePassDepthNode, prePassNormalNode, camera);
-    aoPass.radius.value = 0.55;
-    aoPass.intensity.value = 1.45;
-    aoPass.bias.value = 0.025;
-    aoPass.blurEnabled = true;
-    aoPass.blurSharpness.value = 4.0;
-    aoPass.resolutionScale = 0.5;
-    aoPass.samples.value = 8;
-    disposeList.push(() => {
-      prePassNode.renderTarget.dispose();
-      aoPass.dispose();
-    });
-    const aoOutput = aoPass.getTextureNode();
-    scenePass.contextNode = builtinAOContext(aoOutput.sample(screenUV).r);
+    let aoPass: ReturnType<typeof ssao> | null = null;
+    if (cfg.ao) {
+      const prePassNode = pass(scene, camera, passOptions);
+      prePassNode.transparent = false;
+      prePassNode.setMRT(mrt({ output: normalView }));
+      const prePassNormalNode = prePassNode.getTextureNode();
+      const prePassDepthNode = prePassNode.getTextureNode('depth');
+      aoPass = ssao(prePassDepthNode, prePassNormalNode, camera);
+      aoPass.radius.value = 0.55;
+      aoPass.intensity.value = 1.45;
+      aoPass.bias.value = 0.025;
+      aoPass.blurEnabled = true;
+      aoPass.blurSharpness.value = 4.0;
+      aoPass.resolutionScale = 0.5;
+      aoPass.samples.value = 8;
+      const aoRef = aoPass;
+      disposeList.push(() => {
+        prePassNode.renderTarget.dispose();
+        aoRef.dispose();
+      });
+      const aoOutput = aoPass.getTextureNode();
+      scenePass.contextNode = builtinAOContext(aoOutput.sample(screenUV).r);
+    }
 
     const needsVelocity = cfg.motionBlur || cfg.taa;
     if (needsVelocity) {
@@ -121,10 +128,10 @@ export function createScenePipeline(
     const scenePassDepth = scenePass.getTextureNode('depth');
     const velocityTex = needsVelocity ? scenePass.getTextureNode('velocity') : null;
 
-    // Pass depth khusus dek jalan (layer ROAD_MASK_LAYER) untuk oklusi cermin di jalur AO.
+    // Pass depth khusus dek jalan (layer ROAD_MASK_LAYER) untuk oklusi cermin hanya saat cermin aktif.
     let maskCamera: THREE.PerspectiveCamera | null = null;
     let applyMask: () => void = () => {};
-    if (setMirrorDepthMask) {
+    if (cfg.mirror && setMirrorDepthMask) {
       const mc = camera.clone();
       mc.layers.set(ROAD_MASK_LAYER);
       maskCamera = mc;
@@ -144,14 +151,15 @@ export function createScenePipeline(
       applyMask = () => setMirrorDepthMask(roadMask);
     }
 
-    const mirrorPass = pass(mirrorScene, camera, passOptions);
-    disposeList.push(() => mirrorPass.renderTarget.dispose());
-    const mirrorWeight = uniform(1.0);
-    const scenePassRGB = scenePassColor.rgb;
-    const mirrorPassColor = mirrorPass.getTextureNode('output');
-    const combinedColor = vec4(scenePassRGB.add(mirrorPassColor.rgb.mul(mirrorWeight)), scenePassColor.a);
-
-    let color: THREE.Node<'vec4'> = combinedColor;
+    let color: THREE.Node<'vec4'> = scenePassColor;
+    let mirrorWeight: THREE.UniformNode<'float', number> | null = null;
+    if (cfg.mirror) {
+      const mirrorPass = pass(mirrorScene, camera, passOptions);
+      disposeList.push(() => mirrorPass.renderTarget.dispose());
+      mirrorWeight = uniform(1.0);
+      const mirrorPassColor = mirrorPass.getTextureNode('output');
+      color = vec4(scenePassColor.rgb.add(mirrorPassColor.rgb.mul(mirrorWeight)), scenePassColor.a);
+    }
 
     let taaNode: ReturnType<typeof traa> | null = null;
     if (cfg.taa && velocityTex) {
@@ -215,7 +223,7 @@ export function createScenePipeline(
         for (const fn of disposeList) fn();
       },
     };
-    if (setMirrorDepthMask) applyMask();
+    if (cfg.mirror && setMirrorDepthMask) applyMask();
     return entry;
   }
 
@@ -229,15 +237,21 @@ export function createScenePipeline(
 
   return {
     render(opts: RenderOptions) {
-      const key = `${opts.motionBlur ? 1 : 0}${opts.taa ? 1 : 0}${opts.bloom ? 1 : 0}${opts.grade ? 1 : 0}`;
+      const key = `${opts.ao ? 1 : 0}${opts.mirrorActive ? 1 : 0}${opts.motionBlur ? 1 : 0}${opts.taa ? 1 : 0}${opts.bloom ? 1 : 0}${opts.grade ? 1 : 0}`;
       let entry = cache.get(key);
-      if (!entry) {
+      if (entry) {
+        // Segarkan urutan LRU supaya preset yang sering dipakai tidak tergusur.
+        cache.delete(key);
+        cache.set(key, entry);
+      } else {
         while (cache.size >= MAX_CACHE) {
           const oldest = cache.keys().next().value as string | undefined;
           if (oldest === undefined) break;
           evict(oldest);
         }
         entry = buildEntry({
+          ao: opts.ao,
+          mirror: opts.mirrorActive,
           motionBlur: opts.motionBlur,
           taa: opts.taa,
           bloom: opts.bloom,
@@ -249,10 +263,10 @@ export function createScenePipeline(
 
       if (active !== entry) {
         active = entry;
-        if (setMirrorDepthMask) entry.applyMask();
+        if (opts.mirrorActive && setMirrorDepthMask) entry.applyMask();
       }
-      entry.aoPass.blurEnabled = true;
-      entry.mirrorWeight.value = opts.mirrorActive ? 1.0 : 0.0;
+      if (entry.aoPass) entry.aoPass.blurEnabled = true;
+      if (entry.mirrorWeight) entry.mirrorWeight.value = opts.mirrorActive ? 1.0 : 0.0;
       if (entry.bloomPass) {
         entry.bloomPass.strength.value = bloomStrength;
         entry.bloomPass.threshold.value = bloomThreshold;
