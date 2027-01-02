@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { MANIFEST } from '../assets/manifest.data';
 import { OUTER_BARRIER_X } from '../road/slice500';
-import { BLINKER_PERIOD_S, BLINKER_TIME_S, blinkerOnAt } from './blinker';
+import {
+  BLINKER_PERIOD_S, BLINKER_TIME_S, HORN_BLINKER_TIME_S, LANE_CHANGE_CONFIG, blinkerOnAt,
+} from './blinker';
 import { obbOverlap, trafficObb } from './collision';
 import {
   HORN_ACCEL_MS2, HORN_COOLDOWN_S, HORN_IGNORE_CHANCE, HORN_RANGE_M,
@@ -83,29 +85,33 @@ describe('TrafficManager (Langkah 5.1)', () => {
     expect(follower.blinkerTimer).toBeCloseTo(BLINKER_TIME_S - 0.05, 6);
     expect(BLINKER_TIME_S).toBeGreaterThanOrEqual(1.0);
 
-    // Selama fase sein (26 langkah lagi = total 1,35 dtk) mobil belum bergeser sama sekali.
-    for (let k = 0; k < 26; k++) {
+    // Selama fase sein (3 kedipan penuh = 2,1 dtk) mobil belum bergeser sama sekali.
+    const signalSteps = Math.round((BLINKER_TIME_S - 0.05) / 0.05);
+    for (let k = 0; k < signalSteps - 1; k++) {
       tm.update(0.05, 0, laneCenterD(1, 2), 20);
       expect(follower.d).toBeCloseTo(laneCenterD(1, 0), 6);
       expect(follower.blinker).not.toBe(0);
     }
 
-    // Setelah sein selesai (1,4 dtk), baru mulai bergeser; sein tetap menyala selama pindah.
-    for (let k = 0; k < 10; k++) {
+    // Setelah sein selesai, baru mulai bergeser; sein tetap menyala selama pindah.
+    for (let k = 0; k < 30; k++) {
       tm.update(0.05, 0, laneCenterD(1, 2), 20);
       expect(follower.blinker).not.toBe(0);
     }
     expect(follower.d).toBeGreaterThan(laneCenterD(1, 0) + 0.5);
 
     // Setelah selesai pindah lajur baru sein mati
-    for (let k = 0; k < 40; k++) tm.update(0.05, 0, laneCenterD(1, 2), 20);
+    for (let k = 0; k < 60; k++) tm.update(0.05, 0, laneCenterD(1, 2), 20);
     expect(follower.lane).toBe(1);
     expect(follower.blinker).toBe(0);
   });
 
-  it('sein NPC berkedip minimal 2 kali sebelum bergeser untuk semua fase waktu', () => {
-    // 2 kedip penuh butuh 4/3 dtk; BLINKER_TIME_S = 1,4 dtk aman di fase global mana pun.
-    expect(BLINKER_TIME_S).toBeGreaterThanOrEqual(BLINKER_PERIOD_S * 2);
+  it('sein NPC berkedip 3 kali penuh (~2,1 dtk) sebelum bergeser untuk semua fase waktu', () => {
+    // 3 kedipan penuh x 0,7 dtk = 2,1 dtk; aman di fase global mana pun.
+    expect(BLINKER_TIME_S).toBeCloseTo(LANE_CHANGE_CONFIG.blinkerPeriodS * 3, 9);
+    expect(BLINKER_TIME_S).toBeGreaterThanOrEqual(BLINKER_PERIOD_S * 3);
+    expect(BLINKER_TIME_S).toBeGreaterThan(2.0);
+    expect(BLINKER_TIME_S).toBeLessThan(2.2);
     for (let phase = 0; phase < BLINKER_PERIOD_S; phase += BLINKER_PERIOD_S / 12) {
       let flashes = 0;
       let prev = false;
@@ -114,7 +120,7 @@ describe('TrafficManager (Langkah 5.1)', () => {
         if (on && !prev) flashes++;
         prev = on;
       }
-      expect(flashes).toBeGreaterThanOrEqual(2);
+      expect(flashes).toBeGreaterThanOrEqual(3);
     }
 
     // Simulasi nyata: hitung tepi naik sein selama fase sein sebelum d mulai bergeser.
@@ -142,8 +148,114 @@ describe('TrafficManager (Langkah 5.1)', () => {
     }
     expect(signalStart).toBeGreaterThanOrEqual(0);
     expect(moveStart).toBeGreaterThanOrEqual(0);
-    expect(moveStart - signalStart).toBeGreaterThanOrEqual(1.0);
-    expect(flashes).toBeGreaterThanOrEqual(2);
+    expect(moveStart - signalStart).toBeGreaterThanOrEqual(BLINKER_TIME_S);
+    expect(moveStart - signalStart).toBeLessThanOrEqual(BLINKER_TIME_S + 0.1);
+    expect(flashes).toBeGreaterThanOrEqual(3);
+  });
+
+  it('pindah lajur 2,0-2,5 dtk (truk 2,5-3,0) dengan ease-in-out dan hidung mengikuti gerak samping', () => {
+    const cases = [
+      { truck: false, min: 2.0, max: 2.5 },
+      { truck: true, min: 2.5, max: 3.0 },
+    ];
+    for (const { truck, min, max } of cases) {
+      const tm = new TrafficManager({ seed: 99, sameDirCount: 2, oppDirCount: 0 }, 0);
+      const [lead, follower] = tm.cars;
+      lead.lane = 0; lead.targetLane = 0;
+      lead.d = laneCenterD(1, 0); lead.fromD = lead.d; lead.toD = lead.d;
+      lead.s = 130; lead.v = 18; lead.targetSpeed = 18;
+      if (truck) {
+        follower.modelId = 'car.pickup';
+        const [w, , l] = MANIFEST['car.pickup'].size;
+        follower.halfW = w * 0.5;
+        follower.halfL = l * 0.5;
+      }
+      follower.lane = 0; follower.targetLane = 0;
+      follower.d = laneCenterD(1, 0); follower.fromD = follower.d; follower.toD = follower.d;
+      follower.s = 100; follower.v = 20; follower.targetSpeed = 33;
+      const dt = 0.02;
+      let t = 0;
+      let moveStart = -1;
+      let doneAt = -1;
+      const ds: number[] = [];
+      const yaws: number[] = [];
+      for (let step = 0; step < 400; step++) {
+        tm.update(dt, 0, laneCenterD(1, 2), 20);
+        t += dt;
+        if (moveStart < 0 && follower.laneChangeProgress > 0) moveStart = t;
+        if (moveStart >= 0) {
+          ds.push(follower.d);
+          yaws.push(follower.laneYaw);
+        }
+        if (moveStart >= 0 && (follower.lane as number) === 1 && (follower.targetLane as number) === 1 && follower.blinker === 0) {
+          doneAt = t;
+          break;
+        }
+      }
+      expect(moveStart).toBeGreaterThanOrEqual(0);
+      expect(doneAt).toBeGreaterThanOrEqual(0);
+      const duration = doneAt - moveStart;
+      expect(duration).toBeGreaterThanOrEqual(min);
+      expect(duration).toBeLessThanOrEqual(max);
+      expect(Math.abs(follower.d - laneCenterD(1, 1))).toBeLessThan(1e-9);
+
+      // Kecepatan samping nol di awal & akhir; puncak di tengah (ease-in-out).
+      const speeds: number[] = [];
+      for (let i = 1; i < ds.length; i++) speeds.push(Math.abs(ds[i] - ds[i - 1]) / dt);
+      const peak = Math.max(...speeds);
+      expect(peak).toBeGreaterThan(1.0);
+      expect(speeds[0]).toBeLessThan(peak * 0.15);
+      expect(speeds[speeds.length - 1]).toBeLessThan(peak * 0.15);
+      const peakIdx = speeds.indexOf(peak);
+      expect(peakIdx / speeds.length).toBeGreaterThan(0.35);
+      expect(peakIdx / speeds.length).toBeLessThan(0.65);
+
+      // Arah hidung halus mengikuti gerak samping (bukan lonjakan yaw).
+      const maxYaw = Math.max(...yaws.map((y) => Math.abs(y)));
+      expect(maxYaw).toBeGreaterThan(0.02);
+      expect(yaws[0]).toBeLessThan(maxYaw * 0.35);
+      let maxYawStep = 0;
+      for (let i = 1; i < yaws.length; i++) {
+        maxYawStep = Math.max(maxYawStep, Math.abs(yaws[i] - yaws[i - 1]));
+      }
+      expect(maxYawStep).toBeLessThan(maxYaw * 0.5);
+      for (let k = 0; k < 30; k++) tm.update(dt, 0, laneCenterD(1, 2), 20);
+      expect(Math.abs(follower.laneYaw)).toBeLessThan(0.01);
+      expect(tm.cars[0].laneYaw).toBe(0);
+    }
+  });
+
+  it('tidak memulai pindah lajur jika pemain akan tiba di lajur tujuan sebelum manuver selesai', () => {
+    const run = (playerBumperGapM: number): TrafficCar => {
+      const tm = new TrafficManager({ seed: 99, sameDirCount: 2, oppDirCount: 0 }, 0);
+      const [lead, follower] = tm.cars;
+      lead.lane = 0; lead.targetLane = 0;
+      lead.d = laneCenterD(1, 0); lead.fromD = lead.d; lead.toD = lead.d;
+      lead.s = 130; lead.v = 18; lead.targetSpeed = 18;
+      follower.lane = 0; follower.targetLane = 0;
+      follower.d = laneCenterD(1, 0); follower.fromD = follower.d; follower.toD = follower.d;
+      follower.s = 100; follower.v = 20; follower.targetSpeed = 33;
+      let playerS = follower.s - (follower.halfL + PLAYER_L * 0.5 + playerBumperGapM);
+      const playerV = 30;
+      const playerD = laneCenterD(1, 1);
+      for (let step = 0; step < 5; step++) {
+        tm.update(0.02, playerS, playerD, playerV);
+        playerS += playerV * 0.02;
+      }
+      expect(follower.lane).toBe(0);
+      expect(lead.v).toBeGreaterThan(0);
+      return follower;
+    };
+    // Selisih kecepatan 10 m/s, jarak 12 m -> tiba ~1,2 dtk (< durasi manuver 2,2 dtk): jangan mulai.
+    const blocked = run(12);
+    expect(blocked.blinker).toBe(0);
+    expect(blocked.targetLane).toBe(0);
+    expect(blocked.laneChangeProgress).toBe(0);
+    // Jarak 80 m -> tiba ~8 dtk (setelah manuver selesai): boleh menyalakan sein & bersiap pindah.
+    const allowed = run(80);
+    expect(allowed.blinker).not.toBe(0);
+    expect(allowed.targetLane).toBe(1);
+    expect(allowed.blinkerTimer).toBeGreaterThan(0);
   });
 
   it('celah lajur tujuan diperiksa ulang tepat sebelum bergeser; batal jika tertutup', () => {
@@ -195,6 +307,7 @@ describe('TrafficManager (Langkah 5.1)', () => {
     tm.cars[0].braking = true;
     tm.cars[1].blinker = -1;
     tm.cars[2].laneChangeProgress = 0.4;
+    tm.cars[2].laneYaw = 0.12;
     tm.cars[3].wrecked = true;
     tm.cars[3].wreckVd = -1.5;
     tm.cars[3].wreckYaw = 0.7;
@@ -393,8 +506,8 @@ describe('TrafficManager (Langkah 5.1)', () => {
     expect(brakeStep).toBeGreaterThanOrEqual(0);
     expect(blinkStep).toBeGreaterThanOrEqual(0);
     expect(brakeStep).toBeLessThanOrEqual(blinkStep);
-    // Sein menyala ±1,1 dtk sebelum mulai bergeser lateral.
-    expect(moveStep - blinkStep).toBeGreaterThan(18);
+    // Sein menyala ~2,1 dtk (3 kedipan penuh) sebelum mulai bergeser lateral.
+    expect(moveStep - blinkStep).toBeGreaterThanOrEqual(Math.round(BLINKER_TIME_S / 0.05) - 2);
     expect(c.lane).not.toBe(1);
     expect(c.s).toBeGreaterThan(playerS);
   });
@@ -507,6 +620,7 @@ describe('TrafficManager (Langkah 5.1)', () => {
     let t = 0;
     let signalAt = -1;
     let moveAt = -1;
+    let doneAt = -1;
     let stayedOnWhileMoving = true;
     let finished = false;
     const laneNow = (): number => c.lane;
@@ -517,15 +631,21 @@ describe('TrafficManager (Langkah 5.1)', () => {
       if (step === 0) tm.setHorn(false);
       if (signalAt < 0 && c.blinker !== 0) signalAt = t;
       if (signalAt >= 0 && c.blinker === 0 && laneNow() !== 1) stayedOnWhileMoving = false;
-      if (signalAt >= 0 && moveAt < 0 && Math.abs(c.d - laneCenterD(1, 2)) > 0.02) moveAt = t;
+      if (signalAt >= 0 && moveAt < 0 && c.laneChangeProgress > 0) moveAt = t;
       if (laneNow() === 1 && targetLaneNow() === 1 && c.blinker === 0) {
+        if (moveAt >= 0 && doneAt < 0) doneAt = t;
         finished = true;
         break;
       }
     }
     expect(signalAt).toBeGreaterThanOrEqual(HORN_REACTION_MIN_S - 0.02);
     expect(signalAt).toBeLessThanOrEqual(HORN_REACTION_MAX_S + 0.02);
-    expect(moveAt).toBeGreaterThanOrEqual(signalAt + 0.5);
+    expect(moveAt).toBeGreaterThanOrEqual(signalAt);
+    // Khusus klakson: 1 kedipan penuh (0,7 dtk) lalu geser 1,4 dtk.
+    expect(moveAt - signalAt).toBeGreaterThanOrEqual(HORN_BLINKER_TIME_S - 0.03);
+    expect(moveAt - signalAt).toBeLessThanOrEqual(HORN_BLINKER_TIME_S + 0.03);
+    expect(doneAt - moveAt).toBeGreaterThanOrEqual(LANE_CHANGE_CONFIG.hornLaneChangeS - 0.03);
+    expect(doneAt - moveAt).toBeLessThanOrEqual(LANE_CHANGE_CONFIG.hornLaneChangeS + 0.03);
     expect(stayedOnWhileMoving).toBe(true);
     expect(finished).toBe(true);
     expect(c.d).toBeCloseTo(laneCenterD(1, 1), 6);

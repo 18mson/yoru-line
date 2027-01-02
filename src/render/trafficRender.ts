@@ -450,6 +450,8 @@ export class TrafficRenderer {
       setRoadFrameQuaternion(this.carQuat, tx, tz, nx, nz, slope, c.dir);
       if (c.wrecked && c.wreckYaw !== 0) {
         this.carQuat.multiply(this.wreckQuat.setFromAxisAngle(AXIS_Y, c.wreckYaw));
+      } else if (!c.wrecked && c.laneYaw !== 0) {
+        this.carQuat.multiply(this.wreckQuat.setFromAxisAngle(AXIS_Y, c.laneYaw));
       }
       this.tmpPos.set(wx, roadY, wz);
       this.carMat.compose(this.tmpPos, this.carQuat, this.one);
@@ -522,6 +524,8 @@ export class TrafficRenderer {
       setRoadFrameQuaternion(this.mirrorQuat, tx, tz, nx, nz, slope / MIRROR_STRETCH_Y, c.dir);
       if (c.wrecked && c.wreckYaw !== 0) {
         this.mirrorQuat.multiply(this.wreckQuat.setFromAxisAngle(AXIS_Y, c.wreckYaw));
+      } else if (!c.wrecked && c.laneYaw !== 0) {
+        this.mirrorQuat.multiply(this.wreckQuat.setFromAxisAngle(AXIS_Y, c.laneYaw));
       }
       this.tmpPos.set(wx, roadY / MIRROR_STRETCH_Y, wz);
       this.mirrorMat.compose(this.tmpPos, this.mirrorQuat, this.one);

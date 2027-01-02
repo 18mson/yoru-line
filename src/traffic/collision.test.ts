@@ -32,6 +32,7 @@ function makeCar(over: Partial<TrafficCar> = {}): TrafficCar {
     laneChangeProgress: 0,
     fromD: 6.325,
     toD: 6.325,
+    laneYaw: 0,
     braking: false,
     wrecked: false,
     wreckVd: 0,

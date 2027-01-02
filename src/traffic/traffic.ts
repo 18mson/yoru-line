@@ -1,7 +1,12 @@
 import { MANIFEST, type AssetId } from '../assets/manifest.data';
 import { clamp } from '../physics/car';
 import { HIGHWAY, OUTER_BARRIER_X, leftLaneCenterX, rightLaneCenterX } from '../road/slice500';
-import { BLINKER_TIME_S } from './blinker';
+import {
+  BLINKER_TIME_S,
+  HORN_BLINKER_TIME_S,
+  LANE_CHANGE_CONFIG,
+  easeLaneChange,
+} from './blinker';
 import { MAX_NPC_DENTS, emptyDent, writeDent, type Dent } from './dentDamage';
 import {
   TRAFFIC_CONFIG,
@@ -28,7 +33,6 @@ const FOLLOW_EMERGENCY_DECEL = 12.5;
 const PLAYER_LAT_MARGIN = 0.45;
 const PLAYER_LATERAL_HORIZON_S = 0.9;
 const PLAYER_LONG_HORIZON_S = 3.0;
-const LANE_CHANGE_TIME_S = 1.6;
 /** Klakson pemain: NPC searah di lajur pemain sampai jarak ini di depan bereaksi. */
 export const HORN_RANGE_M = 40;
 export const HORN_LATERAL_M = 2.2;
@@ -91,6 +95,8 @@ interface CarAiState {
   /** Tambahan kecepatan halus aktif (m/s), meluruh linear. */
   hornBoost: number;
   hornBoostDecay: number;
+  /** Durasi manuver pindah lajur aktif (dtk); ditetapkan saat mulai. */
+  laneChangeDurationS: number;
 }
 
 function newAiState(): CarAiState {
@@ -102,6 +108,7 @@ function newAiState(): CarAiState {
     hornDelay: 0,
     hornBoost: 0,
     hornBoostDecay: 0,
+    laneChangeDurationS: LANE_CHANGE_CONFIG.laneChangeS,
   };
 }
 
@@ -165,6 +172,8 @@ export interface TrafficCar {
   laneChangeProgress: number;
   fromD: number;
   toD: number;
+  /** Yaw lokal halus mengikuti gerak lateral saat pindah lajur (rad). */
+  laneYaw: number;
   braking: boolean;
   /** Fase 6.5: NPC terpental setelah benturan (state wreck datar agar packing & reuse tanpa alokasi). */
   wrecked: boolean;
@@ -246,6 +255,7 @@ export function stepWreckCar(c: TrafficCar, dt: number): void {
   }
   c.fromD = c.d;
   c.toD = c.d;
+  c.laneYaw = 0;
   c.blinker = 0;
   c.blinkerTimer = 0;
   c.laneChangeProgress = 0;
@@ -391,7 +401,7 @@ export function hasThreeLaneWall(
   return false;
 }
 
-export const TRAFFIC_PACK_STRIDE = 23 + MAX_NPC_DENTS * 8;
+export const TRAFFIC_PACK_STRIDE = 24 + MAX_NPC_DENTS * 8;
 
 /** Serialisasi state traffic ke buffer datar untuk dikirim worker → main thread. */
 export function packTrafficCars(cars: readonly TrafficCar[]): Float64Array {
@@ -421,9 +431,10 @@ export function packTrafficCars(cars: readonly TrafficCar[]): Float64Array {
     out[o + 19] = c.wreckYaw;
     out[o + 20] = c.wreckYawRate;
     out[o + 21] = c.lampBroken;
-    out[o + 22] = c.dents.length;
+    out[o + 22] = c.laneYaw;
+    out[o + 23] = c.dents.length;
     for (let j = 0; j < MAX_NPC_DENTS; j++) {
-      const base = o + 23 + j * 8;
+      const base = o + 24 + j * 8;
       const d = c.dents[j];
       if (d) {
         out[base] = d.x;
@@ -461,6 +472,7 @@ function emptyTrafficCar(): TrafficCar {
     laneChangeProgress: 0,
     fromD: 0,
     toD: 0,
+    laneYaw: 0,
     braking: false,
     wrecked: false,
     wreckVd: 0,
@@ -501,11 +513,12 @@ export function unpackTrafficCars(data: ArrayLike<number>, out: TrafficCar[]): v
     c.wreckYaw = data[o + 19];
     c.wreckYawRate = data[o + 20];
     c.lampBroken = data[o + 21] | 0;
-    const dentCount = Math.max(0, Math.min(MAX_NPC_DENTS, Math.floor(data[o + 22])));
+    c.laneYaw = data[o + 22];
+    const dentCount = Math.max(0, Math.min(MAX_NPC_DENTS, Math.floor(data[o + 23])));
     while (c.dents.length < dentCount) c.dents.push(emptyDent());
     if (c.dents.length > dentCount) c.dents.length = dentCount;
     for (let j = 0; j < dentCount; j++) {
-      const base = o + 23 + j * 8;
+      const base = o + 24 + j * 8;
       const d = c.dents[j];
       d.x = data[base];
       d.y = data[base + 1];
@@ -550,6 +563,7 @@ export function extrapolateTrafficCars(
     c.laneChangeProgress = s.laneChangeProgress;
     c.fromD = s.fromD;
     c.toD = s.toD;
+    c.laneYaw = s.laneYaw;
     c.braking = s.braking;
     c.wrecked = s.wrecked;
     c.wreckVd = s.wreckVd;
@@ -661,6 +675,7 @@ export class TrafficManager {
       laneChangeProgress: 0,
       fromD: d,
       toD: d,
+      laneYaw: 0,
       braking: false,
       wrecked: false,
       wreckVd: 0,
@@ -974,6 +989,7 @@ export class TrafficManager {
     c.d = laneCenterD(dir, lane);
     c.fromD = c.d;
     c.toD = c.d;
+    c.laneYaw = 0;
     c.v = dir * targetSpeed;
     c.targetSpeed = targetSpeed;
     c.blinker = 0;
@@ -1155,7 +1171,15 @@ export class TrafficManager {
       s.hornDelay = 0;
       s.hornBoost = 0;
       s.hornBoostDecay = 0;
+      s.laneChangeDurationS = LANE_CHANGE_CONFIG.laneChangeS;
     }
+  }
+
+  /** Lama manuver pindah lajur normal untuk model ini (truk lebih lambat). */
+  private laneChangeTimeFor(c: TrafficCar): number {
+    return isTruckModel(c.modelId)
+      ? LANE_CHANGE_CONFIG.truckLaneChangeS
+      : LANE_CHANGE_CONFIG.laneChangeS;
   }
 
   private hornHeld = false;
@@ -1197,11 +1221,15 @@ export class TrafficManager {
     if (c.lane === c.targetLane && c.blinker === 0 && ai.laneChangeCooldown <= 0) {
       const candidates: (0 | 1 | 2)[] = c.lane === 0 ? [1] : c.lane === 2 ? [1] : [0, 2];
       for (const nextLane of candidates) {
-        if (!this.isLaneClearFor(c, carIdx, nextLane, playerS, playerD, playerDfut, playerV)) continue;
+        if (!this.isLaneClearFor(
+          c, carIdx, nextLane, playerS, playerD, playerDfut, playerV,
+          LANE_CHANGE_CONFIG.hornLaneChangeS,
+        )) continue;
         if (this.createsWallAt(carIdx, c.dir, laneCenterD(c.dir, nextLane), c.s, c.halfW, c.halfL)) continue;
         c.targetLane = nextLane;
         c.blinker = ((nextLane - c.lane) * c.dir > 0 ? 1 : -1) as -1 | 1;
-        c.blinkerTimer = BLINKER_TIME_S;
+        c.blinkerTimer = HORN_BLINKER_TIME_S;
+        ai.laneChangeDurationS = LANE_CHANGE_CONFIG.hornLaneChangeS;
         c.laneChangeProgress = 0;
         c.fromD = c.d;
         c.toD = laneCenterD(c.dir, nextLane);
@@ -1225,6 +1253,7 @@ export class TrafficManager {
     playerD: number,
     playerDfut: number,
     playerV: number,
+    maneuverS: number,
   ): boolean {
     const nextD = laneCenterD(c.dir, nextLane);
     const margin = c.halfL + PLAYER_HALF_L + 6.0;
@@ -1257,6 +1286,18 @@ export class TrafficManager {
       const lo = Math.min(relNow, relFut);
       const hi = Math.max(relNow, relFut);
       if (lo < margin && hi > -margin) return false;
+
+      // Pemain di belakang yang lebih cepat: hitung waktu tiba di posisi mobil dari jarak
+      // dan selisih kecepatan. Jangan mulai/melanjutkan bergeser jika ia akan sampai di
+      // lajur tujuan sebelum manuver selesai.
+      const closingByPlayer = playerV - c.v;
+      if (c.dir === 1 && closingByPlayer > 0.05) {
+        const bumperGap = c.s - playerS - (c.halfL + PLAYER_HALF_L);
+        if (bumperGap > 0) {
+          const arrivalS = bumperGap / closingByPlayer;
+          if (arrivalS <= maneuverS + LANE_CHANGE_CONFIG.playerArrivalMarginS) return false;
+        }
+      }
     }
     return true;
   }
@@ -1270,6 +1311,8 @@ export class TrafficManager {
     c.laneChangeProgress = 0;
     c.fromD = c.d;
     c.toD = c.d;
+    c.laneYaw = 0;
+    ai.laneChangeDurationS = LANE_CHANGE_CONFIG.laneChangeS;
     ai.laneChangeCooldown = 1.2;
   }
 
@@ -1335,6 +1378,7 @@ export class TrafficManager {
           resetWreck(c);
           c.fromD = c.d;
           c.toD = c.d;
+          c.laneYaw = 0;
           this.resetAi(c.id);
         } else {
           stepWreckCar(c, stepDt);
@@ -1475,13 +1519,15 @@ export class TrafficManager {
         && roomToSignal
       ) {
         const candidates: (0 | 1 | 2)[] = c.lane === 0 ? [1] : c.lane === 2 ? [1] : [0, 2];
+        const durationS = this.laneChangeTimeFor(c);
         for (const nextLane of candidates) {
-          if (!this.isLaneClearFor(c, i, nextLane, playerS, playerD, playerDfut, playerV)) continue;
+          if (!this.isLaneClearFor(c, i, nextLane, playerS, playerD, playerDfut, playerV, durationS)) continue;
           if (this.createsWallAt(i, c.dir, laneCenterD(c.dir, nextLane), c.s, c.halfW, c.halfL)) continue;
           c.targetLane = nextLane;
           // Untuk searah (dir=1), lane 0->1->2 bergerak ke +d (kiri); untuk lawan arah (dir=-1), kebalikannya
           c.blinker = ((nextLane - c.lane) * c.dir > 0 ? 1 : -1) as -1 | 1;
           c.blinkerTimer = BLINKER_TIME_S;
+          ai.laneChangeDurationS = durationS;
           c.laneChangeProgress = 0;
           c.fromD = c.d;
           c.toD = laneCenterD(c.dir, nextLane);
@@ -1491,21 +1537,23 @@ export class TrafficManager {
 
       // 5. Eksekusi fase sein -> geser lateral halus (batal jika lajur tujuan terhalang saat sein,
       // dan celah diperiksa ulang tepat sebelum mulai bergeser)
+      const dBeforeLane = c.d;
       if (c.lane !== c.targetLane) {
+        const durationS = Math.max(0.05, ai.laneChangeDurationS);
         if (c.blinkerTimer > 0) {
-          if (!this.isLaneClearFor(c, i, c.targetLane, playerS, playerD, playerDfut, playerV)) {
+          if (!this.isLaneClearFor(c, i, c.targetLane, playerS, playerD, playerDfut, playerV, durationS)) {
             this.cancelLaneChange(c, ai);
           } else {
             c.blinkerTimer = Math.max(0, c.blinkerTimer - stepDt);
           }
         } else if (
           c.laneChangeProgress === 0
-          && !this.isLaneClearFor(c, i, c.targetLane, playerS, playerD, playerDfut, playerV)
+          && !this.isLaneClearFor(c, i, c.targetLane, playerS, playerD, playerDfut, playerV, durationS)
         ) {
           this.cancelLaneChange(c, ai);
         } else {
-          const nextProgress = Math.min(1, c.laneChangeProgress + stepDt / LANE_CHANGE_TIME_S);
-          const smooth = nextProgress * nextProgress * (3 - 2 * nextProgress);
+          const nextProgress = Math.min(1, c.laneChangeProgress + stepDt / durationS);
+          const smooth = easeLaneChange(nextProgress);
           const nextD = c.fromD + (c.toD - c.fromD) * smooth;
           const blockedByWall = this.createsWallAt(i, c.dir, nextD, c.s, c.halfW, c.halfL)
             && !this.createsWallAt(i, c.dir, c.d, c.s, c.halfW, c.halfL);
@@ -1522,6 +1570,17 @@ export class TrafficManager {
           }
         }
       }
+      // Arah hidung mengikuti kecepatan samping aktual, dihaluskan agar tanpa hentakan.
+      const laneVLat = (c.d - dBeforeLane) / stepDt;
+      const laneVLong = Math.max(Math.abs(c.v), LANE_CHANGE_CONFIG.minLaneYawSpeedMs);
+      const laneYawTarget = clamp(
+        Math.atan2(c.dir * laneVLat, laneVLong),
+        -LANE_CHANGE_CONFIG.maxLaneYawRad,
+        LANE_CHANGE_CONFIG.maxLaneYawRad,
+      );
+      const laneYawK = 1 - Math.exp(-stepDt / LANE_CHANGE_CONFIG.laneYawTauS);
+      c.laneYaw += (laneYawTarget - c.laneYaw) * laneYawK;
+      if (Math.abs(c.laneYaw) < 1e-4) c.laneYaw = 0;
 
       // 6. Mundur menjauh dulu jika berhenti terlalu mepet di belakang pemain & lajur tidak bisa pindah
       let reverseNow = false;
